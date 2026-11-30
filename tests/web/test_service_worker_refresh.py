@@ -10,6 +10,8 @@ from typing import Any
 
 import pytest
 
+from tests.web.sw_core_assets import assert_mutable_paths_not_in_core_assets
+
 ROOT = Path(__file__).resolve().parents[2]
 SW_PATH = ROOT / "apps" / "web" / "sw.js"
 APP_JS_PATH = ROOT / "packages" / "renderer-shell" / "app.js"
@@ -574,26 +576,5 @@ def test_no_store_mutable_fetch_never_writes_cache_storage() -> None:
 
 
 def test_core_assets_exclude_mutable_workspace_and_default_config() -> None:
-    source = SW_PATH.read_text(encoding="utf-8")
-    core_assets_start = source.index("const CORE_ASSETS = [")
-    core_assets_end = source.index("];", core_assets_start)
-    core_assets_block = source[core_assets_start:core_assets_end]
-    assert "workspace.json" not in core_assets_block
-    assert "default.json" not in core_assets_block
-
-
-def test_core_assets_do_not_match_rg_acceptance_pattern() -> None:
-    """Acceptance mirror: mutable paths must not appear inside CORE_ASSETS."""
-    source = SW_PATH.read_text(encoding="utf-8")
-    core_assets_start = source.index("const CORE_ASSETS = [")
-    core_assets_end = source.index("];", core_assets_start)
-    core_assets_block = source[core_assets_start:core_assets_end]
-    forbidden = (
-        "./data/workspace.json",
-        "./config/default.json",
-        "data/workspace.json",
-        "config/default.json",
-    )
-    for line in core_assets_block.splitlines():
-        for needle in forbidden:
-            assert needle not in line, f"CORE_ASSETS must not reference {needle}"
+    """Acceptance mirror: ``rg`` must find no mutable JSON paths inside ``CORE_ASSETS``."""
+    assert_mutable_paths_not_in_core_assets(SW_PATH)
