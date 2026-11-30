@@ -450,6 +450,44 @@ def test_conflicted_plan_period_does_not_disable_metric_history_for_other_plan(
     assert versions["doc:conflict:b"]["normalized_value"] == pytest.approx(0.8)
 
 
+def test_funding_trend_nulls_yoy_delta_across_unresolved_prior_year(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from tests.api.test_artifact_data import (
+        _write_conflicting_fy2024_runs,
+        _write_gap_plan_base_years,
+    )
+
+    artifact_root = tmp_path / "artifacts"
+    plan_id = _write_gap_plan_base_years(artifact_root)
+    _write_conflicting_fy2024_runs(artifact_root, plan_id)
+
+    monkeypatch.setenv("PENSION_DATA_DATA_ZONE", "proprietary")
+    monkeypatch.setenv("PENSION_DATA_QUERY_ARTIFACT_ROOT", str(artifact_root))
+    client, secret = _client_with_query_key()
+    headers = {"Authorization": f"Bearer {secret}"}
+
+    history_response = client.get(f"/api/metric-history/{plan_id}", headers=headers)
+    assert history_response.status_code == 200
+    funded_rows = [
+        row for row in history_response.json()["rows"] if row["metric_name"] == "funded_ratio"
+    ]
+    fy2024_rows = [row for row in funded_rows if row["plan_period"] == "FY2024"]
+    assert len(fy2024_rows) == 2
+    assert {row["source_document_id"] for row in fy2024_rows} == {
+        "doc:gap:fy2024-a",
+        "doc:gap:fy2024-b",
+    }
+
+    trend_response = client.get("/api/saved-views/funding-trend", headers=headers)
+    assert trend_response.status_code == 200
+    payload = trend_response.json()
+    gap_rows = [row for row in payload["rows"] if row["plan_id"] == plan_id]
+    gap_fy2025 = next(row for row in gap_rows if row["plan_period"] == "FY2025")
+    assert gap_fy2025["funded_ratio_change"] is None
+    assert payload["unresolved_periods"][0]["plan_period"] == "FY2024"
+
+
 def test_authenticated_query_reports_missing_artifact_root(monkeypatch) -> None:
     monkeypatch.setenv("PENSION_DATA_DATA_ZONE", "proprietary")
     monkeypatch.delenv("PENSION_DATA_QUERY_ARTIFACT_ROOT", raising=False)

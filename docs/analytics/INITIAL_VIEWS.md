@@ -31,6 +31,7 @@ parser's vocabulary to recognize additional monetary table labels.
 Assumptions:
 - `plan_period` values are fiscal-year sortable tokens (for example `FY2024`, `FY2025`).
 - `benefit_payments_usd` is modeled as outflow and subtracted from net external flow.
+- `funded_ratio_change` is year-over-year only: null when the prior fiscal year is missing from trend rows or listed under `unresolved_periods`.
 
 Revision and conflict policy:
 - Metric-history rows always retain every ingested version; funding-trend projection never drops history from `/api/metric-history`.
