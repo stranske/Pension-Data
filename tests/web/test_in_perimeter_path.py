@@ -18,7 +18,6 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 import pytest
-
 from tests.web.sw_core_assets import assert_mutable_paths_not_in_core_assets
 
 ROOT = Path(__file__).resolve().parents[2]
