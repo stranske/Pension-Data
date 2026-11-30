@@ -14,6 +14,7 @@ def _metric_row(
     *,
     fact_id: str = "fact:funded",
     plan_id: str = "SYN-PLAN",
+    plan_period: str = "FY2024",
     normalized_value: float = 0.784,
     confidence: float = 0.9,
     source_document_id: str = "doc:syn-plan",
@@ -22,7 +23,7 @@ def _metric_row(
     return {
         "fact_id": fact_id,
         "plan_id": plan_id,
-        "plan_period": "FY2024",
+        "plan_period": plan_period,
         "metric_family": "funded",
         "metric_name": "funded_ratio",
         "as_reported_value": normalized_value * 100,
@@ -721,6 +722,169 @@ def test_load_query_data_snapshot_keeps_revised_rows_and_marks_cross_document_co
         version.source_document_id: version.review_context.to_dict()
         for version in unresolved.conflicts[0].versions
     } == contexts_by_doc
+
+
+def _write_gap_plan_base_years(tmp_path: Path) -> str:
+    plan_id = "GAP-PLAN"
+    _write_run(
+        tmp_path,
+        "run-fy2023",
+        [
+            _metric_row(
+                plan_id=plan_id,
+                plan_period="FY2023",
+                normalized_value=0.70,
+                fact_id="fact:fy2023",
+                source_document_id="doc:gap:fy2023",
+            )
+        ],
+        plan_id=plan_id,
+        plan_period="FY2023",
+        source_document_id="doc:gap:fy2023",
+    )
+    _write_run(
+        tmp_path,
+        "run-fy2025",
+        [
+            _metric_row(
+                plan_id=plan_id,
+                plan_period="FY2025",
+                normalized_value=0.80,
+                fact_id="fact:fy2025",
+                source_document_id="doc:gap:fy2025",
+            )
+        ],
+        plan_id=plan_id,
+        plan_period="FY2025",
+        source_document_id="doc:gap:fy2025",
+    )
+    _write_run(
+        tmp_path,
+        "run-clean-other",
+        [_metric_row(plan_id="OTHER-PLAN", fact_id="fact:other")],
+        plan_id="OTHER-PLAN",
+    )
+    return plan_id
+
+
+def _write_conflicting_fy2024_runs(tmp_path: Path, plan_id: str) -> None:
+    _write_run(
+        tmp_path,
+        "run-fy2024-a",
+        [
+            _metric_row(
+                plan_id=plan_id,
+                plan_period="FY2024",
+                normalized_value=0.75,
+                fact_id="fact:fy2024-a",
+                source_document_id="doc:gap:fy2024-a",
+            )
+        ],
+        plan_id=plan_id,
+        plan_period="FY2024",
+        source_document_id="doc:gap:fy2024-a",
+    )
+    _write_run(
+        tmp_path,
+        "run-fy2024-b",
+        [
+            _metric_row(
+                plan_id=plan_id,
+                plan_period="FY2024",
+                normalized_value=0.76,
+                fact_id="fact:fy2024-b",
+                source_document_id="doc:gap:fy2024-b",
+                ingestion_date="2026-02-01",
+            )
+        ],
+        plan_id=plan_id,
+        plan_period="FY2024",
+        source_document_id="doc:gap:fy2024-b",
+    )
+
+
+def test_funding_trend_nulls_delta_when_prior_year_unresolved(tmp_path: Path) -> None:
+    from pension_data.query.saved_views.service import execute_funding_trend_view
+
+    plan_id = _write_gap_plan_base_years(tmp_path)
+    _write_conflicting_fy2024_runs(tmp_path, plan_id)
+    snapshot = load_query_data_snapshot(tmp_path)
+
+    fy2024_history = [
+        row
+        for row in snapshot.metric_history_rows
+        if row.entity_id == plan_id and row.plan_period == "FY2024"
+    ]
+    assert len(fy2024_history) == 2
+    assert {row.source_document_id for row in fy2024_history} == {
+        "doc:gap:fy2024-a",
+        "doc:gap:fy2024-b",
+    }
+    assert len(snapshot.funding_trend_unresolved_periods) == 1
+    unresolved = snapshot.funding_trend_unresolved_periods[0]
+    assert unresolved.entity_id == plan_id
+    assert unresolved.plan_period == "FY2024"
+
+    trend_rows = execute_funding_trend_view(list(snapshot.funding_trend_inputs))
+    assert [(row.plan_id, row.plan_period) for row in trend_rows] == [
+        ("GAP-PLAN", "FY2023"),
+        ("GAP-PLAN", "FY2025"),
+        ("OTHER-PLAN", "FY2024"),
+    ]
+    gap_fy2025 = next(
+        row for row in trend_rows if row.plan_id == plan_id and row.plan_period == "FY2025"
+    )
+    assert gap_fy2025.funded_ratio_change is None
+    other_fy2024 = next(
+        row for row in trend_rows if row.plan_id == "OTHER-PLAN" and row.plan_period == "FY2024"
+    )
+    assert other_fy2024.funded_ratio_change is None
+
+
+def test_funding_trend_restores_delta_when_prior_year_becomes_resolved(tmp_path: Path) -> None:
+    from pension_data.query.saved_views.service import execute_funding_trend_view
+
+    plan_id = _write_gap_plan_base_years(tmp_path)
+    snapshot_before = load_query_data_snapshot(tmp_path)
+    before_rows = execute_funding_trend_view(list(snapshot_before.funding_trend_inputs))
+    gap_fy2025_before = next(
+        row for row in before_rows if row.plan_id == plan_id and row.plan_period == "FY2025"
+    )
+    assert gap_fy2025_before.funded_ratio_change is None
+
+    _write_run(
+        tmp_path,
+        "run-fy2024-bridge",
+        [
+            _metric_row(
+                plan_id=plan_id,
+                plan_period="FY2024",
+                normalized_value=0.75,
+                fact_id="fact:fy2024-bridge",
+                source_document_id="doc:gap:fy2024-bridge",
+            )
+        ],
+        plan_id=plan_id,
+        plan_period="FY2024",
+        source_document_id="doc:gap:fy2024-bridge",
+    )
+    snapshot_after = load_query_data_snapshot(tmp_path)
+    after_rows = execute_funding_trend_view(list(snapshot_after.funding_trend_inputs))
+    assert [(row.plan_id, row.plan_period) for row in after_rows] == [
+        ("GAP-PLAN", "FY2023"),
+        ("GAP-PLAN", "FY2024"),
+        ("GAP-PLAN", "FY2025"),
+        ("OTHER-PLAN", "FY2024"),
+    ]
+    gap_fy2025_after = next(
+        row for row in after_rows if row.plan_id == plan_id and row.plan_period == "FY2025"
+    )
+    assert gap_fy2025_after.funded_ratio_change == pytest.approx(0.05)
+    assert [(row.plan_id, row.plan_period) for row in before_rows] == [
+        ("GAP-PLAN", "FY2023"),
+        ("GAP-PLAN", "FY2025"),
+        ("OTHER-PLAN", "FY2024"),
+    ]
 
 
 @pytest.mark.parametrize("other_ingestion_date", ["2026-01-01", "2026-02-01"])
