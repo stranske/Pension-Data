@@ -64,6 +64,12 @@ Then open `http://127.0.0.1:8766/`. The browser loads the SPA assets from `apps/
 ## Reviewer Checks
 
 - Confirm the data-origin badge reads generated or live, not fixture/demo.
-- Confirm `GET /data/workspace.json` returns the expected generated/live bundle.
-- Confirm `GET /config/default.json` has `apiBaseUrl` empty and `artifactBaseUrl` relative or loopback.
+- Confirm `GET /data/workspace.json` returns the expected generated/live bundle and
+  `Cache-Control: no-store` (reload the same loopback URL after a new
+  `serve_local` run; you should see updated bundle data, not a stale install cache).
+- Confirm `GET /config/default.json` has `apiBaseUrl` empty and `artifactBaseUrl`
+  relative or loopback, with `Cache-Control: no-store`.
+- If you disconnect the network after a successful load, confirm the status badge
+  reads "Using offline cached workspace bundle." when the service worker serves
+  the offline marker header, not "Using packaged workspace bundle."
 - Confirm the browser network panel shows no requests to public SaaS domains while loading the workspace.
