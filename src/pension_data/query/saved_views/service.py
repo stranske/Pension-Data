@@ -77,6 +77,13 @@ def _period_key(period: str) -> tuple[int, str]:
     return (int(digits) if digits else -1, period)
 
 
+def _fiscal_year(period: str) -> int | None:
+    digits = "".join(ch for ch in period if ch.isdigit())
+    if not digits:
+        return None
+    return int(digits)
+
+
 def _net_external_flow(row: FundingTrendInput) -> float | None:
     components = [
         row.employer_contributions_usd,
@@ -101,10 +108,17 @@ def execute_funding_trend_view(rows: list[FundingTrendInput]) -> list[FundingTre
 
     output: list[FundingTrendRow] = []
     for plan_id in sorted(by_plan):
+        previous_year: int | None = None
         previous_ratio: float | None = None
         for row in sorted(by_plan[plan_id], key=lambda item: _period_key(item.plan_period)):
+            year = _fiscal_year(row.plan_period)
             ratio_change = None
-            if previous_ratio is not None:
+            if (
+                previous_ratio is not None
+                and previous_year is not None
+                and year is not None
+                and year == previous_year + 1
+            ):
                 ratio_change = round(row.funded_ratio - previous_ratio, 6)
             output.append(
                 FundingTrendRow(
@@ -115,6 +129,8 @@ def execute_funding_trend_view(rows: list[FundingTrendInput]) -> list[FundingTre
                     net_external_cash_flow_usd=_net_external_flow(row),
                 )
             )
+            if year is not None:
+                previous_year = year
             previous_ratio = row.funded_ratio
     return output
 

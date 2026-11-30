@@ -276,6 +276,75 @@ def test_funding_trend_view_outputs_stable_order_and_ratio_deltas() -> None:
     assert output[1].net_external_cash_flow_usd == 15_000_000.0
 
 
+def test_funding_trend_view_nulls_delta_across_missing_year() -> None:
+    _cash_none = (None, None, None)
+    gap_rows = [
+        FundingTrendInput("GAP-PLAN", "FY2023", 0.70, *_cash_none),
+        FundingTrendInput("GAP-PLAN", "FY2025", 0.80, *_cash_none),
+    ]
+    gap_output = execute_funding_trend_view(gap_rows)
+    gap_fy2025 = next(row for row in gap_output if row.plan_period == "FY2025")
+    assert gap_fy2025.funded_ratio_change is None
+
+    adjacent_rows = [
+        FundingTrendInput("GAP-PLAN", "FY2024", 0.75, *_cash_none),
+        FundingTrendInput("GAP-PLAN", "FY2025", 0.80, *_cash_none),
+    ]
+    adjacent_output = execute_funding_trend_view(adjacent_rows)
+    adjacent_fy2025 = next(row for row in adjacent_output if row.plan_period == "FY2025")
+    assert adjacent_fy2025.funded_ratio_change == pytest.approx(0.05)
+
+    restored_output = execute_funding_trend_view(
+        [
+            FundingTrendInput("GAP-PLAN", "FY2023", 0.70, *_cash_none),
+            FundingTrendInput("GAP-PLAN", "FY2024", 0.75, *_cash_none),
+            FundingTrendInput("GAP-PLAN", "FY2025", 0.80, *_cash_none),
+        ]
+    )
+    restored_fy2025 = next(row for row in restored_output if row.plan_period == "FY2025")
+    assert restored_fy2025.funded_ratio_change == pytest.approx(0.05)
+
+    definitions = load_saved_view_definitions(
+        config_dir=Path(__file__).resolve().parents[2] / "config" / "saved_queries"
+    )
+    funding_sql = definitions["funding_trend:v1"].sql
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.executescript("""
+            CREATE TABLE plan_funding_metrics (
+                plan_id TEXT NOT NULL,
+                plan_period TEXT NOT NULL,
+                funded_ratio REAL NOT NULL,
+                employer_contributions_usd REAL,
+                employee_contributions_usd REAL,
+                benefit_payments_usd REAL
+            );
+            """)
+        connection.executemany(
+            "INSERT INTO plan_funding_metrics (plan_id, plan_period, funded_ratio,"
+            " employer_contributions_usd, employee_contributions_usd, benefit_payments_usd)"
+            " VALUES (?, ?, ?, NULL, NULL, NULL)",
+            [
+                ("GAP-PLAN", "FY2023", 0.70),
+                ("GAP-PLAN", "FY2025", 0.80),
+            ],
+        )
+        sql_rows = {(row[0], row[1]): row[3] for row in connection.execute(funding_sql).fetchall()}
+        assert sql_rows[("GAP-PLAN", "FY2023")] is None
+        assert sql_rows[("GAP-PLAN", "FY2025")] is None
+
+        connection.execute(
+            "INSERT INTO plan_funding_metrics VALUES (?, ?, ?, NULL, NULL, NULL)",
+            ("GAP-PLAN", "FY2024", 0.75),
+        )
+        sql_rows_with_bridge = {
+            (row[0], row[1]): row[3] for row in connection.execute(funding_sql).fetchall()
+        }
+        assert sql_rows_with_bridge[("GAP-PLAN", "FY2025")] == pytest.approx(0.05)
+    finally:
+        connection.close()
+
+
 def test_allocation_peer_compare_view_computes_peer_stats() -> None:
     rows = [
         AllocationPeerInput("CA-PERS", "FY2025", "large_public", "public_equity", 0.52),
