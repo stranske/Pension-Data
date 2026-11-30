@@ -18,6 +18,7 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 import pytest
+from tests.web.sw_core_assets import assert_mutable_paths_not_in_core_assets
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVE_LOCAL_PATH = ROOT / "scripts" / "web" / "serve_local.py"
@@ -75,6 +76,11 @@ def _fetch_header(url: str, header: str) -> str:
     return value
 
 
+def _assert_served_mutable_json_no_store(base_url: str) -> None:
+    for endpoint in ("/data/workspace.json", "/config/default.json"):
+        assert _fetch_header(f"{base_url}{endpoint}", "Cache-Control") == "no-store"
+
+
 def test_local_server_serves_generated_bundle_and_non_external_config(tmp_path: Path) -> None:
     bundle = serve_local.load_workspace_bundle(_generated_bundle(tmp_path))
     config = serve_local.build_runtime_config(artifact_base_url="/artifacts")
@@ -94,6 +100,8 @@ def test_local_server_serves_generated_bundle_and_non_external_config(tmp_path: 
         workspace = _fetch_json(f"{base_url}/data/workspace.json")
         served_config = _fetch_json(f"{base_url}/config/default.json")
         csp = _fetch_header(f"{base_url}/", "Content-Security-Policy")
+        _assert_served_mutable_json_no_store(base_url)
+        assert_mutable_paths_not_in_core_assets()
     finally:
         server.shutdown()
         thread.join(timeout=5)
@@ -177,6 +185,8 @@ def test_local_server_serves_artifact_links_from_configured_root(
             assert response.headers["Content-Security-Policy"] == serve_local.CSP_HEADER
             assert response.headers["Referrer-Policy"] == "no-referrer"
             assert response.headers["Cache-Control"] == "no-store"
+        _assert_served_mutable_json_no_store(base_url)
+        assert_mutable_paths_not_in_core_assets()
         with urlopen(Request(artifact_url, method="HEAD"), timeout=5) as response:
             assert response.status == 200
             assert response.read() == b""
@@ -612,6 +622,8 @@ def test_pilot_default_document_id_citation_serves_source_pdf(tmp_path: Path) ->
         base_url = f"http://127.0.0.1:{server.server_port}"
         runtime_config = _fetch_json(f"{base_url}/config/runtime.json")
         workspace = _fetch_json(f"{base_url}/data/workspace.json")
+        _assert_served_mutable_json_no_store(base_url)
+        assert_mutable_paths_not_in_core_assets()
         with urlopen(f"{base_url}/renderer-shell/app.js", timeout=5) as app_response:
             app_js_source = app_response.read().decode("utf-8")
         citation_href = _render_citation_href_from_shell(

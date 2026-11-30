@@ -9,6 +9,7 @@ const PLOTLY_VENDOR_PATH = "./vendor/plotly-2.35.2.min.js";
 const PLOTLY_LOAD_ERROR_TEXT =
   "Chart rendering unavailable because the offline Plotly bundle did not load. Rebuild or re-serve the web bundle with apps/web/vendor/plotly-2.35.2.min.js included.";
 const RUNTIME_CONTRACT_VERSION = "1.0.0";
+const OFFLINE_RESPONSE_HEADER = "X-Pension-Data-Offline";
 const REQUIRED_CONFIG_KEYS = ["environment", "apiBaseUrl", "artifactBaseUrl"];
 const DATA_ORIGIN_LABELS = {
   fixture: "Demo data - not live",
@@ -247,13 +248,20 @@ function applyWorkspaceBundle(payload, sourceLabel) {
 }
 
 async function loadPackagedWorkspaceBundle() {
-  const payload = normalizeWorkspaceBundle(await loadJson(WORKSPACE_DATA_PATH));
+  const response = await fetch(WORKSPACE_DATA_PATH, { cache: "no-store" });
+  if (!response.ok) {
+    throw new Error(`failed to load resource: ${WORKSPACE_DATA_PATH}`);
+  }
+  const offline = response.headers.get(OFFLINE_RESPONSE_HEADER) === "1";
+  const payload = normalizeWorkspaceBundle(await response.json());
   state.packagedWorkspace = payload;
-  persistOfflineWorkspace(
-    payload,
-    payload.data_origin === "fixture" ? "packaged bundle (fixture demo)" : "packaged bundle"
-  );
-  return payload;
+  if (!offline) {
+    persistOfflineWorkspace(
+      payload,
+      payload.data_origin === "fixture" ? "packaged bundle (fixture demo)" : "packaged bundle"
+    );
+  }
+  return { payload, offline };
 }
 
 function loadSavedViews() {
@@ -774,9 +782,12 @@ async function handleLocalBundleLoad() {
 
 async function handleReloadPackagedBundle() {
   try {
-    const payload = state.packagedWorkspace || (await loadPackagedWorkspaceBundle());
-    applyWorkspaceBundle(payload, "packaged bundle");
-    setBundleStatus("Reloaded packaged workspace bundle.", "ok");
+    const { payload, offline } = await loadPackagedWorkspaceBundle();
+    applyWorkspaceBundle(payload, offline ? "offline cache" : "packaged bundle");
+    setBundleStatus(
+      offline ? "Using offline cached workspace bundle." : "Reloaded packaged workspace bundle.",
+      offline ? "warn" : "ok"
+    );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     setBundleStatus(`Could not reload packaged bundle: ${message}`, "error");
@@ -1151,9 +1162,12 @@ async function init() {
 
   let workspaceLoaded = false;
   try {
-    const packaged = await loadPackagedWorkspaceBundle();
-    applyWorkspaceBundle(packaged, "packaged bundle");
-    setBundleStatus("Using packaged workspace bundle.", "ok");
+    const { payload, offline } = await loadPackagedWorkspaceBundle();
+    applyWorkspaceBundle(payload, offline ? "offline cache" : "packaged bundle");
+    setBundleStatus(
+      offline ? "Using offline cached workspace bundle." : "Using packaged workspace bundle.",
+      offline ? "warn" : "ok"
+    );
     workspaceLoaded = true;
   } catch (error) {
     console.warn("Packaged workspace bundle unavailable.", error);
