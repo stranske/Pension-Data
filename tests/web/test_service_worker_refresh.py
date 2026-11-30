@@ -343,6 +343,40 @@ def test_mutable_workspace_refreshes_from_network_without_caching_no_store() -> 
     assert workspace_url not in outcome["_snapshot"]["caches"].get(cache_name, [])
 
 
+def test_default_config_refreshes_without_writing_no_store_to_cache() -> None:
+    cache_name_match = __import__("re").search(
+        r'const CACHE_NAME = "(pension-data-web-[0-9a-f]{12})";',
+        SW_PATH.read_text(encoding="utf-8"),
+    )
+    assert cache_name_match is not None
+    cache_name = cache_name_match.group(1)
+
+    config_a = _runtime_config("/artifacts")
+    config_b = _runtime_config("/review/evidence")
+    default_url = "http://127.0.0.1:8766/config/default.json"
+
+    script = f"""
+  const defaultUrl = {json.dumps(default_url)};
+  const cache = await caches.open({json.dumps(cache_name)});
+  await cache.put(defaultUrl, makeResponse({json.dumps(config_a)}));
+  configureNetwork(
+    defaultUrl,
+    makeResponse({json.dumps(config_b)}, {{
+      headers: {{ "Cache-Control": "no-store" }},
+    }})
+  );
+  await dispatchInstall();
+  await dispatchActivate();
+  const response = await dispatchFetch(makeRequest(defaultUrl));
+  const body = JSON.parse(response.body);
+  result = {{ artifactBaseUrl: body.artifactBaseUrl }};
+"""
+    outcome = _run_sw_harness(script_body=script)
+    assert outcome["artifactBaseUrl"] == "/review/evidence"
+    assert outcome["_snapshot"]["fetchCalls"] >= 1
+    assert default_url not in outcome["_snapshot"]["caches"].get(cache_name, [])
+
+
 def test_runtime_config_refresh_and_artifact_base_url_path_is_mutable() -> None:
     cache_name_match = __import__("re").search(
         r'const CACHE_NAME = "(pension-data-web-[0-9a-f]{12})";',
