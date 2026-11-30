@@ -2,12 +2,27 @@
 
 from __future__ import annotations
 
+import csv
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 from pension_data.ops.foundation import run_foundation_fixture_pipeline
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
+
+
+def _subprocess_env() -> dict[str, str]:
+    env = dict(os.environ)
+    pythonpath_entries = [str(REPO_ROOT / "src"), str(REPO_ROOT)]
+    existing = env.get("PYTHONPATH")
+    if existing:
+        pythonpath_entries.append(existing)
+    env["PYTHONPATH"] = os.pathsep.join(pythonpath_entries)
+    return env
 
 
 def _load_fixture_payload(name: str) -> dict[str, object]:
@@ -38,17 +53,89 @@ def test_fixture_pipeline_runs_registry_to_coverage_and_writes_artifacts(tmp_pat
         "discovery_rows_json",
         "ingestion_summary_json",
         "coverage_readiness_json",
+        "readiness_rows_csv",
         "latest_run_ledger_json",
         "run_ledger_jsonl",
     ):
         path = Path(artifact_paths[key])
         assert path.exists(), f"missing artifact file for key: {key}"
 
+    expected_readiness_csv = tmp_path / "coverage" / "readiness_rows.csv"
+    assert Path(artifact_paths["readiness_rows_csv"]) == expected_readiness_csv
+
     coverage_payload = json.loads(
         Path(artifact_paths["coverage_readiness_json"]).read_text(encoding="utf-8")
     )
     assert len(coverage_payload["readiness_rows"]) == 3
     assert coverage_payload["summary_by_cohort"][0]["cohort"] == "state"
+
+    with expected_readiness_csv.open("r", encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        assert reader.fieldnames is not None
+        assert {"plan_id", "plan_period", "is_extraction_ready"} <= set(reader.fieldnames)
+        csv_rows = list(reader)
+
+    expected_rows = [
+        (
+            str(row["plan_id"]),
+            str(row["plan_period"]),
+            str(row["is_extraction_ready"]),
+        )
+        for row in coverage_payload["readiness_rows"]
+    ]
+    actual_rows = [
+        (row["plan_id"], row["plan_period"], row["is_extraction_ready"]) for row in csv_rows
+    ]
+    assert actual_rows == expected_rows
+
+
+def test_fixture_pipeline_cli_emits_readiness_csv_under_output_root(tmp_path: Path) -> None:
+    output_root = tmp_path / "foundation-cli-out"
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "tools" / "foundation" / "run_fixture_pipeline.py"),
+            "--fixture",
+            str(FIXTURE_DIR / "foundation_fixture_success.json"),
+            "--output-root",
+            str(output_root),
+            "--run-id",
+            "fixture-cli-success-run",
+        ],
+        cwd=REPO_ROOT,
+        env=_subprocess_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    cli_payload = json.loads(completed.stdout)
+    assert cli_payload["status"] == "success"
+
+    expected_readiness_csv = (output_root / "coverage" / "readiness_rows.csv").resolve()
+    assert cli_payload["artifacts"]["readiness_rows_csv"] == str(expected_readiness_csv)
+    assert expected_readiness_csv.is_file()
+
+    coverage_payload = json.loads(
+        Path(cli_payload["artifacts"]["coverage_readiness_json"]).read_text(encoding="utf-8")
+    )
+    with expected_readiness_csv.open("r", encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        assert reader.fieldnames is not None
+        assert {"plan_id", "plan_period", "is_extraction_ready"} <= set(reader.fieldnames)
+        csv_rows = list(reader)
+
+    assert [
+        (row["plan_id"], row["plan_period"], row["is_extraction_ready"]) for row in csv_rows
+    ] == [
+        (
+            str(row["plan_id"]),
+            str(row["plan_period"]),
+            str(row["is_extraction_ready"]),
+        )
+        for row in coverage_payload["readiness_rows"]
+    ]
 
 
 def test_fixture_pipeline_classifies_robots_restriction_and_skips_downstream_stages(
@@ -80,6 +167,8 @@ def test_fixture_pipeline_classifies_robots_restriction_and_skips_downstream_sta
     )
     assert latest_ledger["status"] == "failed"
     assert latest_ledger["failures"][0]["category"] == "robots_restriction"
+    assert "readiness_rows_csv" not in artifact_paths
+    assert not (tmp_path / "coverage" / "readiness_rows.csv").exists()
 
 
 def test_fixture_pipeline_domain_validation_allows_source_urls_with_port(tmp_path: Path) -> None:

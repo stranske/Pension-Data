@@ -9,13 +9,29 @@ The first static UI and LangChain artifact slice is `extraction_quality_dashboar
 - Generator command: `uv run reviewable-findings-artifact`
 - Direct script fallback: `python scripts/langchain/build_reviewable_findings_artifact.py`
 
-The generator reads real extraction persistence and readiness outputs and derives finding rows
-from that data. The required source artifact paths are passed as CLI arguments:
+The generator reads two separate upstream inputs — an extraction persistence contract and a
+source-authority readiness CSV — and derives finding rows from that data. The required source
+artifact paths are passed as CLI arguments:
 
 - `--persistence-contract` (default `extraction_persistence/persistence_contract.json`): the
-  contract JSON written by `write_extraction_persistence_artifacts()` after an extraction run.
-- `--readiness-csv` (default `coverage/readiness_rows.csv`): the readiness CSV
-  written by `write_coverage_artifacts()` (or an equivalent source-authority readiness export).
+  separate extraction persistence contract JSON written by
+  `write_extraction_persistence_artifacts()` after an extraction run (for example, the
+  `persistence_contract_json` emitted by `one-pdf-pilot` under
+  `<pilot-output-root>/one_pdf_pilot/<run_id>/extraction_persistence/persistence_contract.json`).
+  The foundation pipeline does **not** emit an extraction persistence contract; pass this path
+  explicitly from the extraction run.
+- `--readiness-csv` (default `artifacts/coverage/readiness_rows.csv`): the readiness CSV
+  emitted by the foundation coverage stage via `write_coverage_artifacts()` (or an equivalent
+  source-authority readiness export). Running:
+
+  ```bash
+  python tools/foundation/run_fixture_pipeline.py --output-root <root>
+  ```
+
+  emits the CSV at output-root-relative path `coverage/readiness_rows.csv`
+  (`<root>/coverage/readiness_rows.csv`, recorded as `readiness_rows_csv` in the run's
+  `artifacts` manifest; the default `--output-root artifacts` writes
+  `artifacts/coverage/readiness_rows.csv`).
 
 When either source artifact is missing, unreadable, or fails to parse the generator raises
 `ReviewableFindingsArtifactError` and exits non-zero; it does not silently fall back to a
@@ -24,11 +40,14 @@ sample for static UI hosting and reviewer workflows, but it is not the productio
 In-process callers must also provide both source paths; calling the builder without source artifacts
 is treated as a contract error.
 
-The `.github/workflows/foundation-fixture-e2e.yml` `Foundation Fixture E2E` workflow prepares those
-source artifacts under `artifacts/`, runs the generator with
-`artifacts/extraction_persistence/persistence_contract.json` and
-`artifacts/coverage/readiness_rows.csv`, validates the generated dashboard artifact, and uploads
-`artifacts/reviewable-findings/` for review.
+The `.github/workflows/foundation-fixture-e2e.yml` `Foundation Fixture E2E` workflow runs
+`python tools/foundation/run_fixture_pipeline.py --output-root artifacts` to emit
+`artifacts/coverage/readiness_rows.csv`, separately runs `one-pdf-pilot` on the committed CalPERS
+excerpt PDF fixture to obtain its `persistence_contract_json`, passes both paths explicitly to
+`scripts/langchain/build_reviewable_findings_artifact.py`, validates the generated dashboard
+artifact, and uploads `artifacts/reviewable-findings/` for review. Fixture runs prove the
+producer-to-consumer contract on checked-in fixtures rather than live multi-plan ingestion or
+production acceptance.
 
 The persistence contract is used to validate that the source data describes required readiness
 columns before findings are derived from the readiness CSV. Real-data generation includes

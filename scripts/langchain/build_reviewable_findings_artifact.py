@@ -14,7 +14,7 @@ from pension_data.langchain.review_artifact import (
 )
 
 DEFAULT_PERSISTENCE_CONTRACT_PATH = "extraction_persistence/persistence_contract.json"
-DEFAULT_READINESS_CSV_PATH = "coverage/readiness_rows.csv"
+DEFAULT_READINESS_CSV_PATH = "artifacts/coverage/readiness_rows.csv"
 
 
 def parse_args() -> argparse.Namespace:
@@ -54,8 +54,9 @@ def parse_args() -> argparse.Namespace:
         "--readiness-csv",
         default=DEFAULT_READINESS_CSV_PATH,
         help=(
-            "Path to the readiness CSV written by write_coverage_artifacts() "
-            "(or equivalent source-authority readiness output)."
+            "Path to the readiness CSV written by tools/foundation/run_fixture_pipeline.py "
+            "(at <output-root>/coverage/readiness_rows.csv via write_coverage_artifacts()) "
+            "or an equivalent source-authority readiness output."
         ),
     )
     return parser.parse_args()
