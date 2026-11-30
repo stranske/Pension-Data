@@ -400,13 +400,18 @@ def test_default_config_refreshes_without_writing_no_store_to_cache() -> None:
   );
   await dispatchInstall();
   await dispatchActivate();
+  const putsBefore = cachePuts;
   const response = await dispatchFetch(makeRequest(defaultUrl));
   const body = JSON.parse(response.body);
-  result = {{ artifactBaseUrl: body.artifactBaseUrl }};
+  result = {{
+    artifactBaseUrl: body.artifactBaseUrl,
+    putsDelta: cachePuts - putsBefore,
+  }};
 """
     outcome = _run_sw_harness(script_body=script)
     assert outcome["artifactBaseUrl"] == "/review/evidence"
     assert outcome["_snapshot"]["fetchCalls"] >= 1
+    assert outcome["putsDelta"] == 0
     assert default_url not in outcome["_snapshot"]["caches"].get(cache_name, [])
 
 
