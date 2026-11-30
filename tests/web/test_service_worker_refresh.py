@@ -343,6 +343,38 @@ def test_mutable_workspace_refreshes_from_network_without_caching_no_store() -> 
     assert workspace_url not in outcome["_snapshot"]["caches"].get(cache_name, [])
 
 
+def test_activate_purges_mutable_cache_entries_when_cache_name_unchanged() -> None:
+    """Activate must drop stale workspace/config cache rows even when CACHE_NAME is stable."""
+    cache_name_match = __import__("re").search(
+        r'const CACHE_NAME = "(pension-data-web-[0-9a-f]{12})";',
+        SW_PATH.read_text(encoding="utf-8"),
+    )
+    assert cache_name_match is not None
+    cache_name = cache_name_match.group(1)
+    workspace_url = "http://127.0.0.1:8766/data/workspace.json"
+    default_url = "http://127.0.0.1:8766/config/default.json"
+    bundle = _bundle("stale-precache")
+
+    script = f"""
+  const workspaceUrl = {json.dumps(workspace_url)};
+  const defaultUrl = {json.dumps(default_url)};
+  const cache = await caches.open({json.dumps(cache_name)});
+  await cache.put(workspaceUrl, makeResponse({json.dumps(bundle)}));
+  await cache.put(defaultUrl, makeResponse({json.dumps(_runtime_config())}));
+  if ((await cache.match(workspaceUrl)) === undefined) {{
+    throw new Error("expected stale workspace row before activate");
+  }}
+  await dispatchActivate();
+  result = {{
+    workspacePurged: (await cache.match(workspaceUrl)) === undefined,
+    configPurged: (await cache.match(defaultUrl)) === undefined,
+  }};
+"""
+    outcome = _run_sw_harness(script_body=script)
+    assert outcome["workspacePurged"] is True
+    assert outcome["configPurged"] is True
+
+
 def test_default_config_refreshes_without_writing_no_store_to_cache() -> None:
     cache_name_match = __import__("re").search(
         r'const CACHE_NAME = "(pension-data-web-[0-9a-f]{12})";',
