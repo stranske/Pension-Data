@@ -409,6 +409,40 @@ def test_default_config_refreshes_without_writing_no_store_to_cache() -> None:
     assert default_url not in outcome["_snapshot"]["caches"].get(cache_name, [])
 
 
+def test_mutable_artifact_path_refreshes_from_network_without_caching_no_store() -> None:
+    """Configured artifact URL roots must follow the same network-first / no-store rules."""
+    cache_name_match = __import__("re").search(
+        r'const CACHE_NAME = "(pension-data-web-[0-9a-f]{12})";',
+        SW_PATH.read_text(encoding="utf-8"),
+    )
+    assert cache_name_match is not None
+    cache_name = cache_name_match.group(1)
+
+    artifact_url = "http://127.0.0.1:8766/artifacts/documents/report.pdf"
+    stale_body = "stale-evidence"
+    fresh_body = "fresh-evidence"
+
+    script = f"""
+  const artifactUrl = {json.dumps(artifact_url)};
+  const cache = await caches.open({json.dumps(cache_name)});
+  await cache.put(artifactUrl, makeResponse({json.dumps(stale_body)}));
+  configureNetwork(
+    artifactUrl,
+    makeResponse({json.dumps(fresh_body)}, {{
+      headers: {{ "Cache-Control": "no-store" }},
+    }})
+  );
+  await dispatchInstall();
+  await dispatchActivate();
+  const response = await dispatchFetch(makeRequest(artifactUrl));
+  result = {{ body: response.body }};
+"""
+    outcome = _run_sw_harness(script_body=script)
+    assert outcome["body"] == fresh_body
+    assert outcome["_snapshot"]["fetchCalls"] >= 1
+    assert artifact_url not in outcome["_snapshot"]["caches"].get(cache_name, [])
+
+
 def test_runtime_config_refresh_and_artifact_base_url_path_is_mutable() -> None:
     cache_name_match = __import__("re").search(
         r'const CACHE_NAME = "(pension-data-web-[0-9a-f]{12})";',
