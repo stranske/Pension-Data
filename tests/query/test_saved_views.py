@@ -336,9 +336,25 @@ def test_funding_trend_view_nulls_delta_across_missing_year() -> None:
         assert sql_rows[("GAP-PLAN", "FY2023")] is None
         assert sql_rows[("GAP-PLAN", "FY2025")] is None
 
+        connection.execute("DELETE FROM plan_funding_metrics")
+        connection.executemany(
+            "INSERT INTO plan_funding_metrics (plan_id, plan_period, funded_ratio,"
+            " employer_contributions_usd, employee_contributions_usd, benefit_payments_usd)"
+            " VALUES (?, ?, ?, NULL, NULL, NULL)",
+            [
+                ("GAP-PLAN", "FY2024", 0.75),
+                ("GAP-PLAN", "FY2025", 0.80),
+            ],
+        )
+        sql_adjacent = {
+            (row[0], row[1]): row[3] for row in connection.execute(funding_sql).fetchall()
+        }
+        assert sql_adjacent[("GAP-PLAN", "FY2024")] is None
+        assert sql_adjacent[("GAP-PLAN", "FY2025")] == pytest.approx(0.05)
+
         connection.execute(
             "INSERT INTO plan_funding_metrics VALUES (?, ?, ?, NULL, NULL, NULL)",
-            ("GAP-PLAN", "FY2024", 0.75),
+            ("GAP-PLAN", "FY2023", 0.70),
         )
         sql_rows_with_bridge = {
             (row[0], row[1]): row[3] for row in connection.execute(funding_sql).fetchall()
