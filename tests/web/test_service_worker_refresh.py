@@ -14,6 +14,7 @@ from tests.web.sw_core_assets import assert_mutable_paths_not_in_core_assets
 ROOT = Path(__file__).resolve().parents[2]
 SW_PATH = ROOT / "apps" / "web" / "sw.js"
 APP_JS_PATH = ROOT / "packages" / "renderer-shell" / "app.js"
+MATERIALIZED_APP_JS_PATH = ROOT / "apps" / "web" / "renderer-shell" / "app.js"
 
 
 def _require_node() -> str:
@@ -307,6 +308,68 @@ let result;
     return json.loads(completed.stdout)
 
 
+def _run_renderer_offline_startup_label(app_js_path: Path) -> dict[str, str]:
+    """Execute ``loadPackagedWorkspaceBundle`` + startup status from a renderer-shell ``app.js``."""
+    workspace_bundle = json.dumps(_bundle("offline-marker-check"))
+    harness = f"""
+const fs = require("fs");
+const vm = require("vm");
+const messages = [];
+const localStorage = {{
+  store: new Map(),
+  getItem(key) {{ return this.store.has(key) ? this.store.get(key) : null; }},
+  setItem(key, value) {{ this.store.set(key, String(value)); }},
+}};
+const document = {{
+  getElementById() {{ return null; }},
+}};
+const fetch = () =>
+  Promise.resolve({{
+    ok: true,
+    headers: {{
+      get(name) {{ return name === "X-Pension-Data-Offline" ? "1" : null; }},
+    }},
+    json: () => Promise.resolve({workspace_bundle}),
+  }});
+let source = fs.readFileSync({json.dumps(str(app_js_path))}, "utf8");
+source = source.replace(/init\\(\\)\\.catch\\([\\s\\S]*$/, "");
+source = source.replace(
+  /function setBundleStatus\\(message, level = "ok"\\) \\{{[\\s\\S]*?\\n\\}}/,
+  'function setBundleStatus(message, level = "ok") {{ messages.push({{ message, level }}); }}'
+);
+const context = {{
+  console,
+  document,
+  localStorage,
+  fetch,
+  window: {{}},
+  messages,
+  setTimeout: () => 0,
+  clearTimeout: () => {{}},
+}};
+vm.runInNewContext(source, context);
+(async () => {{
+  const {{ offline }} = await context.loadPackagedWorkspaceBundle();
+  context.setBundleStatus(
+    offline ? "Using offline cached workspace bundle." : "Using packaged workspace bundle.",
+    offline ? "warn" : "ok"
+  );
+  process.stdout.write(JSON.stringify(messages[messages.length - 1]));
+}})().catch((error) => {{
+  console.error(error);
+  process.exit(1);
+}});
+"""
+    completed = subprocess.run(
+        [_require_node(), "-e", harness],
+        check=True,
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+    )
+    return json.loads(completed.stdout)
+
+
 def test_mutable_workspace_refreshes_from_network_without_caching_no_store() -> None:
     bundle_a = _bundle("bundle-a")
     bundle_b = _bundle("bundle-b")
@@ -502,47 +565,13 @@ def test_offline_fallback_adds_marker_and_renderer_status_label() -> None:
     assert outcome["bundleId"] == "cached-offline"
     assert outcome["offline"] == "1"
 
-    app_source = APP_JS_PATH.read_text(encoding="utf-8")
-    assert "Using offline cached workspace bundle." in app_source
-    assert 'offline ? "warn" : "ok"' in app_source
-    status_script = """
-const messages = [];
-globalThis.fetch = () =>
-  Promise.resolve({
-    headers: { get(name) { return name === "X-Pension-Data-Offline" ? "1" : null; } },
-  });
-const OFFLINE_RESPONSE_HEADER = "X-Pension-Data-Offline";
-const WORKSPACE_DATA_PATH = "./data/workspace.json";
-function setBundleStatus(message, level) {
-  messages.push({ message, level });
-}
-async function loadPackagedWorkspaceBundle() {
-  const response = await fetch(WORKSPACE_DATA_PATH, { cache: "no-store" });
-  const offline = response.headers.get(OFFLINE_RESPONSE_HEADER) === "1";
-  return { offline };
-}
-(async () => {
-  const { offline } = await loadPackagedWorkspaceBundle();
-  setBundleStatus(
-    offline ? "Using offline cached workspace bundle." : "Using packaged workspace bundle.",
-    offline ? "warn" : "ok"
-  );
-  process.stdout.write(JSON.stringify(messages));
-})().catch((error) => {
-  console.error(error);
-  process.exit(1);
-});
-"""
-    completed = subprocess.run(
-        [_require_node(), "-e", status_script],
-        check=True,
-        capture_output=True,
-        text=True,
-        cwd=ROOT,
-    )
-    messages = json.loads(completed.stdout)
-    assert messages[-1]["message"] == "Using offline cached workspace bundle."
-    assert messages[-1]["level"] == "warn"
+    for app_path in (APP_JS_PATH, MATERIALIZED_APP_JS_PATH):
+        app_source = app_path.read_text(encoding="utf-8")
+        assert "Using offline cached workspace bundle." in app_source
+        assert 'offline ? "warn" : "ok"' in app_source
+        status = _run_renderer_offline_startup_label(app_path)
+        assert status["message"] == "Using offline cached workspace bundle."
+        assert status["level"] == "warn"
 
 
 def test_no_store_mutable_fetch_never_writes_cache_storage() -> None:
