@@ -539,6 +539,40 @@ async function loadPackagedWorkspaceBundle() {
     assert messages[-1]["level"] == "warn"
 
 
+def test_no_store_mutable_fetch_never_writes_cache_storage() -> None:
+    """Acceptance: Cache-Control no-store responses must not be persisted in CacheStorage."""
+    cache_name_match = __import__("re").search(
+        r'const CACHE_NAME = "(pension-data-web-[0-9a-f]{12})";',
+        SW_PATH.read_text(encoding="utf-8"),
+    )
+    assert cache_name_match is not None
+    cache_name = cache_name_match.group(1)
+    workspace_url = "http://127.0.0.1:8766/data/workspace.json"
+    bundle = _bundle("live-bundle")
+
+    script = f"""
+  const workspaceUrl = {json.dumps(workspace_url)};
+  configureNetwork(
+    workspaceUrl,
+    makeResponse({json.dumps(bundle)}, {{
+      headers: {{ "Cache-Control": "no-store" }},
+    }})
+  );
+  await dispatchInstall();
+  await dispatchActivate();
+  const putsBefore = cachePuts;
+  await dispatchFetch(makeRequest(workspaceUrl));
+  const cache = await caches.open({json.dumps(cache_name)});
+  result = {{
+    putsDelta: cachePuts - putsBefore,
+    cached: (await cache.match(workspaceUrl)) !== undefined,
+  }};
+"""
+    outcome = _run_sw_harness(script_body=script)
+    assert outcome["putsDelta"] == 0
+    assert outcome["cached"] is False
+
+
 def test_core_assets_exclude_mutable_workspace_and_default_config() -> None:
     source = SW_PATH.read_text(encoding="utf-8")
     core_assets_start = source.index("const CORE_ASSETS = [")
