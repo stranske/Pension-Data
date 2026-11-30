@@ -48,10 +48,12 @@ jobs:
             --output-root artifacts/one_pdf_pilot_calpers_excerpt
 
       - name: Validate one-PDF pilot CalPERS excerpt run
+        id: one_pdf_pilot
         run: |
           set -euo pipefail
           python - <<'PY'
           import json
+          import os
           from pathlib import Path
 
           run_root = Path("artifacts/one_pdf_pilot_calpers_excerpt/one_pdf_pilot")
@@ -77,6 +79,17 @@ jobs:
                   "CalPERS excerpt pilot reported missing funded metrics: "
                   f"{parser_result['missing_metrics']}"
               )
+
+          persistence_contract = Path(
+              manifest["artifact_files"]["persistence_contract_json"]
+          )
+          if not persistence_contract.is_file():
+              raise SystemExit(
+                  "CalPERS excerpt pilot missing persistence_contract_json: "
+                  f"{persistence_contract}"
+              )
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as handle:
+              handle.write(f"persistence_contract_json={persistence_contract}\n")
           PY
 
       - name: Validate foundation fixture artifacts
@@ -93,6 +106,7 @@ jobs:
               root / "coverage_readiness.json",
               root / "latest_run_ledger.json",
               root / "run_ledger.jsonl",
+              Path("artifacts/coverage/readiness_rows.csv"),
           ]
           for path in required:
               if not path.exists():
@@ -105,37 +119,15 @@ jobs:
               raise SystemExit("foundation fixture ledger does not include all expected stages")
           PY
 
-      - name: Prepare reviewable findings generator inputs
-        run: |
-          set -euo pipefail
-          python - <<'PY'
-          import json
-          from pathlib import Path
-
-          from pension_data.coverage.readiness import write_coverage_artifacts
-          from pension_data.extract.persistence import extraction_persistence_contract
-
-          artifact_root = Path("artifacts")
-          coverage_payload = json.loads(
-              (artifact_root / "foundation" / "coverage_readiness.json").read_text(
-                  encoding="utf-8"
-              )
-          )
-          write_coverage_artifacts(coverage_payload, output_root=artifact_root)
-
-          persistence_dir = artifact_root / "extraction_persistence"
-          persistence_dir.mkdir(parents=True, exist_ok=True)
-          (persistence_dir / "persistence_contract.json").write_text(
-              json.dumps(extraction_persistence_contract(), indent=2, sort_keys=True),
-              encoding="utf-8",
-          )
-          PY
-
       - name: Build reviewable findings artifact
+        env:
+          # Separate extraction persistence input supplied by the one-PDF pilot run above
+          # (not emitted by the foundation pipeline).
+          PERSISTENCE_CONTRACT: ${{ steps.one_pdf_pilot.outputs.persistence_contract_json }}
         run: |
           set -euo pipefail
           python scripts/langchain/build_reviewable_findings_artifact.py \
-            --persistence-contract artifacts/extraction_persistence/persistence_contract.json \
+            --persistence-contract "$PERSISTENCE_CONTRACT" \
             --readiness-csv artifacts/coverage/readiness_rows.csv \
             --output artifacts/reviewable-findings/extraction-quality-dashboard.json
           python - <<'PY'
@@ -153,10 +145,12 @@ jobs:
           PY
 
       - name: Verify reviewable findings generator fails on missing readiness CSV
+        env:
+          PERSISTENCE_CONTRACT: ${{ steps.one_pdf_pilot.outputs.persistence_contract_json }}
         run: |
           set -euo pipefail
           if python scripts/langchain/build_reviewable_findings_artifact.py \
-            --persistence-contract artifacts/extraction_persistence/persistence_contract.json \
+            --persistence-contract "$PERSISTENCE_CONTRACT" \
             --readiness-csv artifacts/coverage/missing-readiness.csv \
             --output artifacts/reviewable-findings/should-not-exist.json; then
             echo "generator unexpectedly succeeded with a missing readiness CSV" >&2
@@ -166,14 +160,16 @@ jobs:
       - name: Run foundation fixture tests
         run: |
           set -euo pipefail
-          pytest -q --no-cov tests/ops/test_foundation_ledger.py tests/e2e/foundation/test_fixture_pipeline.py tests/ops/test_one_pdf_pilot_real_pdf.py
+          pytest -q --no-cov tests/ops/test_foundation_ledger.py tests/e2e/foundation/test_fixture_pipeline.py tests/e2e/foundation/test_readiness_csv_to_findings_artifact.py tests/ops/test_one_pdf_pilot_real_pdf.py
 
       - name: Upload foundation fixture artifacts
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: foundation-fixture-artifacts
-          path: artifacts/foundation
+          path: |
+            artifacts/foundation
+            artifacts/coverage
           if-no-files-found: warn
 
       - name: Upload reviewable findings artifacts

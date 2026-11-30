@@ -1,0 +1,253 @@
+"""Fixture-proof integration tests: foundation readiness CSV -> reviewable findings artifact.
+
+Scope note: these tests exercise checked-in fixture inputs
+(``tests/e2e/foundation/fixtures/foundation_fixture_success.json`` and
+``tests/parser/fixtures/calpers_fy2024_excerpt.pdf``) to prove the
+producer-to-consumer contract between:
+
+1. ``tools/foundation/run_fixture_pipeline.py`` (emits ``<output-root>/coverage/readiness_rows.csv``)
+2. ``run_one_pdf_pilot`` (separately emits ``extraction_persistence/persistence_contract.json``)
+3. ``scripts/langchain/build_reviewable_findings_artifact.py`` (consumes both explicit paths)
+
+Fixture execution here is fixture proof only, not live multi-plan ingestion or
+production acceptance.
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from scripts.langchain import build_reviewable_findings_artifact as artifact_cli
+
+from pension_data.langchain.review_artifact import validate_reviewable_findings_artifact
+from pension_data.ops.one_pdf_pilot import OnePdfPilotInput, run_one_pdf_pilot
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+FOUNDATION_FIXTURE_DIR = Path(__file__).parent / "fixtures"
+CALPERS_EXCERPT_PDF = REPO_ROOT / "tests" / "parser" / "fixtures" / "calpers_fy2024_excerpt.pdf"
+FOUNDATION_CLI = REPO_ROOT / "tools" / "foundation" / "run_fixture_pipeline.py"
+FINDINGS_GENERATOR_CLI = (
+    REPO_ROOT / "scripts" / "langchain" / "build_reviewable_findings_artifact.py"
+)
+
+
+def _subprocess_env() -> dict[str, str]:
+    env = dict(os.environ)
+    pythonpath_entries = [str(REPO_ROOT / "src"), str(REPO_ROOT)]
+    existing = env.get("PYTHONPATH")
+    if existing:
+        pythonpath_entries.append(existing)
+    env["PYTHONPATH"] = os.pathsep.join(pythonpath_entries)
+    return env
+
+
+def _produce_pilot_persistence_contract(output_root: Path, *, run_id: str) -> Path:
+    """Produce a genuine persistence_contract.json via the existing one-PDF pilot."""
+    pilot_result = run_one_pdf_pilot(
+        pilot_input=OnePdfPilotInput(
+            pdf_path=CALPERS_EXCERPT_PDF,
+            plan_id="CA-PERS",
+            plan_period="FY2024",
+            effective_date="2024-06-30",
+            ingestion_date="2026-01-01",
+        ),
+        output_root=output_root,
+        run_id=run_id,
+    )
+    persistence_contract_path = Path(pilot_result["persistence_contract_json"])
+    assert (
+        persistence_contract_path.is_file()
+    ), f"one-PDF pilot did not emit persistence_contract_json: {persistence_contract_path}"
+    return persistence_contract_path
+
+
+def test_foundation_readiness_csv_and_one_pdf_pilot_persistence_build_findings_artifact(
+    tmp_path: Path,
+) -> None:
+    """Fixture proof: consume foundation readiness CSV + separate one-PDF pilot persistence."""
+    persistence_contract_path = _produce_pilot_persistence_contract(
+        tmp_path / "pilot_out",
+        run_id="calpers-excerpt-persistence-proof",
+    )
+
+    foundation_root = tmp_path / "foundation_out"
+    foundation_run = subprocess.run(
+        [
+            sys.executable,
+            str(FOUNDATION_CLI),
+            "--fixture",
+            str(FOUNDATION_FIXTURE_DIR / "foundation_fixture_success.json"),
+            "--output-root",
+            str(foundation_root),
+            "--run-id",
+            "foundation-readiness-proof",
+        ],
+        cwd=REPO_ROOT,
+        env=_subprocess_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert foundation_run.returncode == 0, foundation_run.stderr
+
+    foundation_payload = json.loads(foundation_run.stdout)
+    assert foundation_payload["status"] == "success"
+    readiness_csv_path = Path(foundation_payload["artifacts"]["readiness_rows_csv"])
+    assert readiness_csv_path == (foundation_root / "coverage" / "readiness_rows.csv").resolve()
+    assert readiness_csv_path.is_file()
+
+    coverage_json = json.loads(
+        Path(foundation_payload["artifacts"]["coverage_readiness_json"]).read_text(encoding="utf-8")
+    )
+    with readiness_csv_path.open("r", encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        assert reader.fieldnames is not None
+        assert {"plan_id", "plan_period", "is_extraction_ready"} <= set(reader.fieldnames)
+        csv_rows = list(reader)
+    assert [
+        (row["plan_id"], row["plan_period"], row["is_extraction_ready"]) for row in csv_rows
+    ] == [
+        (
+            str(row["plan_id"]),
+            str(row["plan_period"]),
+            str(row["is_extraction_ready"]),
+        )
+        for row in coverage_json["readiness_rows"]
+    ]
+
+    output_artifact_path = tmp_path / "reviewable-findings" / "extraction-quality-dashboard.json"
+    generator_run = subprocess.run(
+        [
+            sys.executable,
+            str(FINDINGS_GENERATOR_CLI),
+            "--persistence-contract",
+            str(persistence_contract_path),
+            "--readiness-csv",
+            str(readiness_csv_path),
+            "--generated-at",
+            "2026-11-30T00:00:00Z",
+            "--artifact-date",
+            "2026-11-30",
+            "--output",
+            str(output_artifact_path),
+        ],
+        cwd=REPO_ROOT,
+        env=_subprocess_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert generator_run.returncode == 0, generator_run.stderr
+    assert output_artifact_path.is_file()
+
+    artifact = json.loads(output_artifact_path.read_text(encoding="utf-8"))
+    validate_reviewable_findings_artifact(artifact)
+    assert artifact["source_artifact_ids"] == [
+        persistence_contract_path.as_posix(),
+        readiness_csv_path.as_posix(),
+    ]
+    assert artifact["total_candidate_findings"] == 2
+    assert artifact["truncated"] is False
+    assert [finding["finding_id"] for finding in artifact["findings"]] == [
+        "finding:CA-PERS:FY2024:extraction-readiness",
+        "finding:TX-ERS:FY2024:extraction-readiness",
+    ]
+    assert all(finding["value"] == 1.0 for finding in artifact["findings"])
+    assert all(finding["severity"] == "info" for finding in artifact["findings"])
+    assert {action["action"] for action in artifact["langchain_actions"]} == {"explain", "compare"}
+
+
+def test_generator_fails_closed_when_readiness_csv_is_missing(tmp_path: Path) -> None:
+    persistence_contract_path = _produce_pilot_persistence_contract(
+        tmp_path / "pilot_out",
+        run_id="calpers-excerpt-missing-readiness-proof",
+    )
+    missing_readiness_csv = tmp_path / "coverage" / "missing-readiness.csv"
+    output_artifact_path = tmp_path / "reviewable-findings" / "should-not-exist.json"
+
+    generator_run = subprocess.run(
+        [
+            sys.executable,
+            str(FINDINGS_GENERATOR_CLI),
+            "--persistence-contract",
+            str(persistence_contract_path),
+            "--readiness-csv",
+            str(missing_readiness_csv),
+            "--output",
+            str(output_artifact_path),
+        ],
+        cwd=REPO_ROOT,
+        env=_subprocess_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert generator_run.returncode != 0
+    assert "ReviewableFindingsArtifactError" in generator_run.stderr
+    assert not output_artifact_path.exists()
+
+
+def test_failed_discovery_emits_no_readiness_csv_and_generator_fails_closed(
+    tmp_path: Path,
+) -> None:
+    persistence_contract_path = _produce_pilot_persistence_contract(
+        tmp_path / "pilot_out",
+        run_id="calpers-excerpt-failed-discovery-proof",
+    )
+    foundation_root = tmp_path / "foundation_failed_out"
+
+    foundation_run = subprocess.run(
+        [
+            sys.executable,
+            str(FOUNDATION_CLI),
+            "--fixture",
+            str(FOUNDATION_FIXTURE_DIR / "foundation_fixture_robots_failure.json"),
+            "--output-root",
+            str(foundation_root),
+            "--run-id",
+            "foundation-discovery-failure-proof",
+        ],
+        cwd=REPO_ROOT,
+        env=_subprocess_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert foundation_run.returncode != 0
+    foundation_payload = json.loads(foundation_run.stdout)
+    assert foundation_payload["status"] == "failed"
+    assert "readiness_rows_csv" not in foundation_payload["artifacts"]
+
+    absent_readiness_csv = foundation_root / "coverage" / "readiness_rows.csv"
+    assert not absent_readiness_csv.exists()
+
+    output_artifact_path = tmp_path / "reviewable-findings" / "should-not-exist.json"
+    generator_run = subprocess.run(
+        [
+            sys.executable,
+            str(FINDINGS_GENERATOR_CLI),
+            "--persistence-contract",
+            str(persistence_contract_path),
+            "--readiness-csv",
+            str(absent_readiness_csv),
+            "--output",
+            str(output_artifact_path),
+        ],
+        cwd=REPO_ROOT,
+        env=_subprocess_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert generator_run.returncode != 0
+    assert "ReviewableFindingsArtifactError" in generator_run.stderr
+    assert not output_artifact_path.exists()
+
+
+def test_generator_readiness_default_aligns_with_foundation_default_output_root() -> None:
+    assert artifact_cli.DEFAULT_READINESS_CSV_PATH == "artifacts/coverage/readiness_rows.csv"

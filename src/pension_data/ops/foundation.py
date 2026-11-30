@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
 
-from pension_data.coverage.readiness import build_readiness_artifacts
+from pension_data.coverage.readiness import build_readiness_artifacts, write_coverage_artifacts
 from pension_data.sources.schema import (
     MISMATCH_REASONS,
     OFFICIAL_RESOLUTION_STATES,
@@ -446,6 +446,11 @@ def run_foundation_fixture_pipeline(
                 coverage_path = foundation_dir / "coverage_readiness.json"
                 _write_json(coverage_path, coverage_artifacts)
                 artifact_paths["coverage_readiness_json"] = str(coverage_path)
+                coverage_artifact_paths = write_coverage_artifacts(
+                    coverage_artifacts,
+                    output_root=output_root,
+                )
+                artifact_paths.update(coverage_artifact_paths)
                 stage_metrics.append(
                     StageLedgerMetric(
                         stage="coverage",
