@@ -249,5 +249,65 @@ def test_failed_discovery_emits_no_readiness_csv_and_generator_fails_closed(
     assert not output_artifact_path.exists()
 
 
-def test_generator_readiness_default_aligns_with_foundation_default_output_root() -> None:
+def test_generator_readiness_default_aligns_with_foundation_default_output_root(
+    tmp_path: Path,
+) -> None:
+    """Default --output-root of foundation CLI matches default --readiness-csv of generator CLI."""
     assert artifact_cli.DEFAULT_READINESS_CSV_PATH == "artifacts/coverage/readiness_rows.csv"
+
+    persistence_contract_path = _produce_pilot_persistence_contract(
+        tmp_path / "pilot_out",
+        run_id="calpers-excerpt-default-readiness-proof",
+    )
+    workdir = tmp_path / "default_root_workdir"
+    workdir.mkdir()
+
+    foundation_run = subprocess.run(
+        [
+            sys.executable,
+            str(FOUNDATION_CLI),
+            "--fixture",
+            str(FOUNDATION_FIXTURE_DIR / "foundation_fixture_success.json"),
+            "--run-id",
+            "foundation-default-root-proof",
+        ],
+        cwd=workdir,
+        env=_subprocess_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert foundation_run.returncode == 0, foundation_run.stderr
+
+    default_readiness_csv = workdir / artifact_cli.DEFAULT_READINESS_CSV_PATH
+    assert default_readiness_csv.is_file()
+
+    output_artifact_path = tmp_path / "default-readiness-dashboard.json"
+    generator_run = subprocess.run(
+        [
+            sys.executable,
+            str(FINDINGS_GENERATOR_CLI),
+            "--persistence-contract",
+            str(persistence_contract_path),
+            "--generated-at",
+            "2026-11-30T00:00:00Z",
+            "--artifact-date",
+            "2026-11-30",
+            "--output",
+            str(output_artifact_path),
+        ],
+        cwd=workdir,
+        env=_subprocess_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert generator_run.returncode == 0, generator_run.stderr
+    assert output_artifact_path.is_file()
+
+    artifact = json.loads(output_artifact_path.read_text(encoding="utf-8"))
+    validate_reviewable_findings_artifact(artifact)
+    assert artifact["source_artifact_ids"] == [
+        persistence_contract_path.as_posix(),
+        artifact_cli.DEFAULT_READINESS_CSV_PATH,
+    ]
