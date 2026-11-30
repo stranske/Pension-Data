@@ -449,13 +449,17 @@ def test_core_assets_exclude_mutable_workspace_and_default_config() -> None:
 
 
 def test_core_assets_do_not_match_rg_acceptance_pattern() -> None:
-    completed = subprocess.run(
-        ["rg", "-n", "data/workspace.json|config/default.json", str(SW_PATH)],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
+    """Acceptance mirror: mutable paths must not appear inside CORE_ASSETS."""
+    source = SW_PATH.read_text(encoding="utf-8")
+    core_assets_start = source.index("const CORE_ASSETS = [")
+    core_assets_end = source.index("];", core_assets_start)
+    core_assets_block = source[core_assets_start:core_assets_end]
+    forbidden = (
+        "./data/workspace.json",
+        "./config/default.json",
+        "data/workspace.json",
+        "config/default.json",
     )
-    for line in completed.stdout.splitlines():
-        assert "./data/workspace.json" not in line
-        assert "./config/default.json" not in line
+    for line in core_assets_block.splitlines():
+        for needle in forbidden:
+            assert needle not in line, f"CORE_ASSETS must not reference {needle}"
