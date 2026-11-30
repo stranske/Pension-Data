@@ -630,6 +630,8 @@ def test_pilot_default_document_id_citation_serves_source_pdf(tmp_path: Path) ->
         base_url = f"http://127.0.0.1:{server.server_port}"
         runtime_config = _fetch_json(f"{base_url}/config/runtime.json")
         workspace = _fetch_json(f"{base_url}/data/workspace.json")
+        _assert_served_mutable_json_no_store(base_url)
+        _assert_service_worker_mutable_paths_not_in_core_assets()
         with urlopen(f"{base_url}/renderer-shell/app.js", timeout=5) as app_response:
             app_js_source = app_response.read().decode("utf-8")
         citation_href = _render_citation_href_from_shell(
