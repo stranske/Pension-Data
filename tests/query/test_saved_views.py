@@ -196,6 +196,9 @@ def test_load_saved_view_definitions_and_validate_schema() -> None:
     funding = definitions["funding_trend:v1"]
     assert funding.output_schema[0].name == "plan_id"
     assert funding.output_schema[3].name == "funded_ratio_change"
+    assert any(
+        "funded_ratio_change" in item and "missing" in item.lower() for item in funding.assumptions
+    )
 
     overlap = definitions["holdings_overlap:v1"]
     assert any("not_disclosed" in item.lower() for item in overlap.assumptions)
