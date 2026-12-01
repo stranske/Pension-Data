@@ -1,0 +1,31 @@
+{
+  "artifact_records": [
+    {
+      "artifact_id": "artifact:51cecdf8c9bb0d1be0534d4c",
+      "byte_size": 225,
+      "checksum_sha256": "6bd2797703aeb535ef5ea4176808cd1897bd09f8f0d1818a05194ed0037a8d05",
+      "fetched_at": "2026-12-01T04:37:55.730199Z",
+      "first_seen_at": "2026-12-01T04:37:55.730199Z",
+      "is_active": true,
+      "last_seen_at": "2026-12-01T04:37:55.730199Z",
+      "mime_type": "application/pdf",
+      "plan_id": "CA-PERS",
+      "plan_period": "FY2024",
+      "source_url": "file:///home/runner/work/Pension-Data/Pension-Data/tests/parser/fixtures/calpers_fy2024_excerpt.pdf",
+      "superseded_by_artifact_id": null,
+      "supersedes_artifact_id": null
+    }
+  ],
+  "processed_artifact_ids": [
+    "artifact:51cecdf8c9bb0d1be0534d4c"
+  ],
+  "published_fact_ids": [
+    "fact:0c7c995197b2b733b723",
+    "fact:17565d20d6afd97b959b",
+    "fact:69f33cc429392eda5144",
+    "fact:7a8595c856070e0d9dbb",
+    "fact:8c5510d73c82606f8b24",
+    "fact:940730a1054e7b9e8271",
+    "fact:b100c0854318f515dc5c"
+  ]
+}

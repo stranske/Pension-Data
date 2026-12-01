@@ -1,0 +1,19 @@
+{
+  "entity_type": "pension",
+  "entries": [
+    {
+      "aliases": [
+        "ca pers"
+      ],
+      "canonical_id": "pension:ca_pers",
+      "confidence": 1.0,
+      "native_keys": {
+        "plan_id": "CA-PERS"
+      },
+      "supersedes_ids": []
+    }
+  ],
+  "published_at": "2026-12-01T04:37:55+00:00",
+  "publisher": "stranske/Pension-Data",
+  "schema_version": "identity-map/v1"
+}

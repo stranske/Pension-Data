@@ -1,0 +1,4 @@
+plan_id,plan_period,cohort,system_type,official_resolution_state,source_authority_tier,mismatch_reason,extraction_blocker_reason,is_extraction_ready,readiness_state
+TX-ERS,FY2024,state,public-pension,available_official,official-mirror,,,True,ready
+CA-PERS,FY2024,state,state,available_official,official,,,True,ready
+CA-PERS,FY2024,state,state,available_official,official,,,True,ready
