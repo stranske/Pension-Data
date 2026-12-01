@@ -373,9 +373,7 @@ def test_installed_console_script_matches_foundation_fixture_e2e_build_step(
 
 
 def _strip_comment_lines(block: str) -> str:
-    return "\n".join(
-        line for line in block.splitlines() if not line.lstrip().startswith("#")
-    )
+    return "\n".join(line.partition("#")[0] for line in block.splitlines())
 
 
 def test_foundation_fixture_e2e_build_step_uses_installed_console_script() -> None:
