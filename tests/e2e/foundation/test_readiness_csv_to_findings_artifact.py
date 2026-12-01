@@ -7,7 +7,7 @@ producer-to-consumer contract between:
 
 1. ``tools/foundation/run_fixture_pipeline.py`` (emits ``<output-root>/coverage/readiness_rows.csv``)
 2. ``run_one_pdf_pilot`` (separately emits ``extraction_persistence/persistence_contract.json``)
-3. ``scripts/langchain/build_reviewable_findings_artifact.py`` (consumes both explicit paths)
+3. ``reviewable-findings-artifact`` / ``pension_data.langchain.review_artifact_cli`` (consumes both paths)
 
 Fixture execution here is fixture proof only, not live multi-plan ingestion or
 production acceptance.
@@ -18,6 +18,7 @@ from __future__ import annotations
 import csv
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -310,3 +311,62 @@ def test_generator_readiness_default_aligns_with_foundation_default_output_root(
         persistence_contract_path.as_posix(),
         artifact_cli.DEFAULT_READINESS_CSV_PATH,
     ]
+
+
+def test_installed_console_script_matches_foundation_fixture_e2e_build_step(
+    tmp_path: Path,
+) -> None:
+    """Regression: E2E calls ``reviewable-findings-artifact`` on PATH after ``pip install -e``."""
+    console_script = shutil.which("reviewable-findings-artifact")
+    assert (
+        console_script is not None
+    ), "reviewable-findings-artifact must be on PATH when the package is installed"
+
+    persistence_contract_path = _produce_pilot_persistence_contract(
+        tmp_path / "pilot_out",
+        run_id="calpers-excerpt-console-script-proof",
+    )
+    foundation_root = tmp_path / "foundation_out"
+    foundation_run = subprocess.run(
+        [
+            sys.executable,
+            str(FOUNDATION_CLI),
+            "--fixture",
+            str(FOUNDATION_FIXTURE_DIR / "foundation_fixture_success.json"),
+            "--output-root",
+            str(foundation_root),
+            "--run-id",
+            "foundation-console-script-proof",
+        ],
+        cwd=REPO_ROOT,
+        env=_subprocess_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert foundation_run.returncode == 0, foundation_run.stderr
+    readiness_csv_path = foundation_root / "coverage" / "readiness_rows.csv"
+    assert readiness_csv_path.is_file()
+
+    output_artifact_path = tmp_path / "reviewable-findings" / "extraction-quality-dashboard.json"
+    generator_run = subprocess.run(
+        [
+            console_script,
+            "--persistence-contract",
+            str(persistence_contract_path),
+            "--readiness-csv",
+            str(readiness_csv_path),
+            "--output",
+            str(output_artifact_path),
+        ],
+        cwd=REPO_ROOT,
+        env=_subprocess_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert generator_run.returncode == 0, generator_run.stderr
+    assert output_artifact_path.is_file()
+    validate_reviewable_findings_artifact(
+        json.loads(output_artifact_path.read_text(encoding="utf-8"))
+    )
