@@ -12,7 +12,6 @@ from unittest.mock import patch
 import pytest
 
 from pension_data.langchain import review_artifact_cli as artifact_cli
-
 from pension_data.langchain.findings_compare import CompareMetadata
 from pension_data.langchain.findings_explain import ExplainMetadata
 from pension_data.langchain.findings_export import FindingsExportArtifact

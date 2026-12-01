@@ -23,7 +23,6 @@ import sys
 from pathlib import Path
 
 from pension_data.langchain import review_artifact_cli as artifact_cli
-
 from pension_data.langchain.review_artifact import validate_reviewable_findings_artifact
 from pension_data.ops.one_pdf_pilot import OnePdfPilotInput, run_one_pdf_pilot
 
