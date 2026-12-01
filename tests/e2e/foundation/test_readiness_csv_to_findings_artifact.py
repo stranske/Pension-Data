@@ -370,3 +370,15 @@ def test_installed_console_script_matches_foundation_fixture_e2e_build_step(
     validate_reviewable_findings_artifact(
         json.loads(output_artifact_path.read_text(encoding="utf-8"))
     )
+
+
+def test_foundation_fixture_e2e_build_step_uses_installed_console_script() -> None:
+    """Guard the Foundation Fixture E2E build step against repo-path generator invocation."""
+    workflow_path = REPO_ROOT / ".github" / "workflows" / "foundation-fixture-e2e.yml"
+    text = workflow_path.read_text(encoding="utf-8")
+    _, _, build_block = text.partition("name: Build reviewable findings artifact")
+    build_block, _, _ = build_block.partition(
+        "name: Verify reviewable findings generator fails on missing readiness CSV"
+    )
+    assert "reviewable-findings-artifact" in build_block
+    assert "build_reviewable_findings_artifact.py" not in build_block
