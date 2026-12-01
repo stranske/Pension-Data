@@ -395,6 +395,18 @@ def test_foundation_fixture_e2e_installs_package_before_console_script() -> None
     assert text.index(install_marker) < text.index(build_marker)
 
 
+def test_foundation_fixture_e2e_missing_csv_step_uses_repo_shim_script() -> None:
+    """The negative CI step exercises the repo-path shim for missing readiness inputs."""
+    workflow_path = REPO_ROOT / ".github" / "workflows" / "foundation-fixture-e2e.yml"
+    text = workflow_path.read_text(encoding="utf-8")
+    _, _, negative_block = text.partition(
+        "name: Verify reviewable findings generator fails on missing readiness CSV"
+    )
+    negative_block, _, _ = negative_block.partition("name: Run foundation fixture tests")
+    assert "build_reviewable_findings_artifact.py" in negative_block
+    assert "missing-readiness.csv" in negative_block
+
+
 def test_foundation_fixture_e2e_generated_artifacts_are_gitignored() -> None:
     """Keep CI-generated foundation outputs out of git so PR automation cannot re-commit them."""
     rel_paths = (
