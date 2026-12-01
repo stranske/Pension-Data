@@ -396,6 +396,23 @@ def test_foundation_fixture_e2e_build_step_validates_artifact_inline() -> None:
     assert "extraction-quality-dashboard.json" in build_block
 
 
+def test_foundation_fixture_e2e_build_step_passes_pilot_persistence_and_readiness_paths() -> None:
+    """The console build step must wire pilot persistence output and foundation readiness CSV."""
+    workflow_path = REPO_ROOT / ".github" / "workflows" / "foundation-fixture-e2e.yml"
+    text = workflow_path.read_text(encoding="utf-8")
+    _, _, build_block = text.partition("name: Build reviewable findings artifact")
+    build_block, _, _ = build_block.partition(
+        "name: Verify reviewable findings generator fails on missing readiness CSV"
+    )
+    assert (
+        "PERSISTENCE_CONTRACT: ${{ steps.one_pdf_pilot.outputs.persistence_contract_json }}"
+        in build_block
+    )
+    assert '--persistence-contract "$PERSISTENCE_CONTRACT"' in build_block
+    assert "--readiness-csv artifacts/coverage/readiness_rows.csv" in build_block
+    assert "--output artifacts/reviewable-findings/extraction-quality-dashboard.json" in build_block
+
+
 def test_foundation_fixture_e2e_installs_package_before_console_script() -> None:
     """The console script build step must run after editable install puts it on PATH."""
     workflow_path = REPO_ROOT / ".github" / "workflows" / "foundation-fixture-e2e.yml"
