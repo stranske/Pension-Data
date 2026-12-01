@@ -372,6 +372,12 @@ def test_installed_console_script_matches_foundation_fixture_e2e_build_step(
     )
 
 
+def _strip_comment_lines(block: str) -> str:
+    return "\n".join(
+        line for line in block.splitlines() if not line.lstrip().startswith("#")
+    )
+
+
 def test_foundation_fixture_e2e_build_step_uses_installed_console_script() -> None:
     """Guard the Foundation Fixture E2E build step against repo-path generator invocation."""
     workflow_path = REPO_ROOT / ".github" / "workflows" / "foundation-fixture-e2e.yml"
@@ -392,8 +398,11 @@ def test_foundation_fixture_e2e_build_step_validates_artifact_inline() -> None:
     build_block, _, _ = build_block.partition(
         "name: Verify reviewable findings generator fails on missing readiness CSV"
     )
-    assert "validate_reviewable_findings_artifact" in build_block
-    assert "extraction-quality-dashboard.json" in build_block
+    _, _, validator_script = build_block.partition("python - <<'PY'")
+    validator_script, _, _ = validator_script.partition("\n          PY\n")
+    validator_code = _strip_comment_lines(validator_script)
+    assert "validate_reviewable_findings_artifact(json.load(handle))" in validator_code
+    assert '"artifacts/reviewable-findings/extraction-quality-dashboard.json"' in validator_code
 
 
 def test_foundation_fixture_e2e_build_step_passes_pilot_persistence_and_readiness_paths() -> None:
@@ -408,9 +417,13 @@ def test_foundation_fixture_e2e_build_step_passes_pilot_persistence_and_readines
         "PERSISTENCE_CONTRACT: ${{ steps.one_pdf_pilot.outputs.persistence_contract_json }}"
         in build_block
     )
-    assert '--persistence-contract "$PERSISTENCE_CONTRACT"' in build_block
-    assert "--readiness-csv artifacts/coverage/readiness_rows.csv" in build_block
-    assert "--output artifacts/reviewable-findings/extraction-quality-dashboard.json" in build_block
+    _, marker, command_block = build_block.partition("\n          reviewable-findings-artifact ")
+    assert marker, "build step must invoke the reviewable-findings-artifact console script"
+    command_block, _, _ = command_block.partition("python - <<'PY'")
+    command = _strip_comment_lines(command_block)
+    assert '--persistence-contract "$PERSISTENCE_CONTRACT"' in command
+    assert "--readiness-csv artifacts/coverage/readiness_rows.csv" in command
+    assert "--output artifacts/reviewable-findings/extraction-quality-dashboard.json" in command
 
 
 def test_foundation_fixture_e2e_installs_package_before_console_script() -> None:
