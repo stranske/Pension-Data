@@ -7,6 +7,7 @@ The first static UI and LangChain artifact slice is `extraction_quality_dashboar
 - Python contract helper: `pension_data.langchain.review_artifact.reviewable_findings_schema()`
 - Validator: `pension_data.langchain.review_artifact.validate_reviewable_findings_artifact(...)`
 - Generator command: `uv run reviewable-findings-artifact`
+- Installed CLI module: `pension_data.langchain.review_artifact_cli`
 - Direct script fallback: `python scripts/langchain/build_reviewable_findings_artifact.py`
 
 The generator reads two separate upstream inputs — an extraction persistence contract and a

@@ -91,8 +91,11 @@ two-layer model.
 
 The first generator reads extraction persistence outputs and source-readiness artifacts, then writes
 `artifacts/reviewable-findings/extraction-quality-dashboard.json` as a CI/release artifact. The
+installed entry point is `reviewable-findings-artifact`
+(`pension_data.langchain.review_artifact_cli:main`); `scripts/langchain/build_reviewable_findings_artifact.py`
+remains a thin wrapper for direct checkout execution. The
 `.github/workflows/foundation-fixture-e2e.yml` `Foundation Fixture E2E` workflow consumes
 `artifacts/coverage/readiness_rows.csv` emitted by `tools/foundation/run_fixture_pipeline.py` and
 the separate `persistence_contract_json` emitted by `one-pdf-pilot`, runs
-`scripts/langchain/build_reviewable_findings_artifact.py`, validates the output with
+`reviewable-findings-artifact`, validates the output with
 `validate_reviewable_findings_artifact(...)`, and uploads `artifacts/reviewable-findings/`.
