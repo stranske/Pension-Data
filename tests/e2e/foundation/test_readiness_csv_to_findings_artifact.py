@@ -384,6 +384,18 @@ def test_foundation_fixture_e2e_build_step_uses_installed_console_script() -> No
     assert "build_reviewable_findings_artifact.py" not in build_block
 
 
+def test_foundation_fixture_e2e_build_step_validates_artifact_inline() -> None:
+    """The build step must validate the generated JSON before the negative readiness case."""
+    workflow_path = REPO_ROOT / ".github" / "workflows" / "foundation-fixture-e2e.yml"
+    text = workflow_path.read_text(encoding="utf-8")
+    _, _, build_block = text.partition("name: Build reviewable findings artifact")
+    build_block, _, _ = build_block.partition(
+        "name: Verify reviewable findings generator fails on missing readiness CSV"
+    )
+    assert "validate_reviewable_findings_artifact" in build_block
+    assert "extraction-quality-dashboard.json" in build_block
+
+
 def test_foundation_fixture_e2e_installs_package_before_console_script() -> None:
     """The console script build step must run after editable install puts it on PATH."""
     workflow_path = REPO_ROOT / ".github" / "workflows" / "foundation-fixture-e2e.yml"
