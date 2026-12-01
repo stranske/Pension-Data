@@ -1,0 +1,73 @@
+{
+  "artifact_type": "pension_data.reviewable_findings",
+  "schema_version": 1,
+  "artifact_id": "extraction-quality-dashboard:2026-12-01",
+  "generated_at": "2026-12-01T04:43:32Z",
+  "total_candidate_findings": 2,
+  "truncated": false,
+  "source_artifact_ids": [
+    "artifacts/one_pdf_pilot_calpers_excerpt/one_pdf_pilot/one-pdf-ca-pers-fy2024-2024-06-30-6bd2797703ae/extraction_persistence/persistence_contract.json",
+    "artifacts/coverage/readiness_rows.csv"
+  ],
+  "slice": {
+    "slice_id": "extraction_quality_dashboard",
+    "title": "Extraction Quality Dashboard",
+    "metric_family": "extraction_quality",
+    "description": "Review extraction readiness derived from persistence and readiness artifacts."
+  },
+  "findings": [
+    {
+      "finding_id": "finding:CA-PERS:FY2024:extraction-readiness",
+      "entity": "CA-PERS",
+      "period": "FY2024",
+      "metric_family": "extraction_quality",
+      "metric": "extraction_readiness",
+      "value": 1.0,
+      "confidence": 1.0,
+      "severity": "info",
+      "provenance_refs": [
+        "artifacts/coverage/readiness_rows.csv#CA-PERS:FY2024",
+        "artifacts/coverage/readiness_rows.csv#CA-PERS:FY2024:source_authority_tier=official:readiness_state=ready:extraction_blocker_reason=none"
+      ],
+      "citations": [
+        "artifacts/one_pdf_pilot_calpers_excerpt/one_pdf_pilot/one-pdf-ca-pers-fy2024-2024-06-30-6bd2797703ae/extraction_persistence/persistence_contract.json",
+        "artifacts/coverage/readiness_rows.csv"
+      ]
+    },
+    {
+      "finding_id": "finding:TX-ERS:FY2024:extraction-readiness",
+      "entity": "TX-ERS",
+      "period": "FY2024",
+      "metric_family": "extraction_quality",
+      "metric": "extraction_readiness",
+      "value": 1.0,
+      "confidence": 1.0,
+      "severity": "info",
+      "provenance_refs": [
+        "artifacts/coverage/readiness_rows.csv#TX-ERS:FY2024",
+        "artifacts/coverage/readiness_rows.csv#TX-ERS:FY2024:source_authority_tier=official-mirror:readiness_state=ready:extraction_blocker_reason=none"
+      ],
+      "citations": [
+        "artifacts/one_pdf_pilot_calpers_excerpt/one_pdf_pilot/one-pdf-ca-pers-fy2024-2024-06-30-6bd2797703ae/extraction_persistence/persistence_contract.json",
+        "artifacts/coverage/readiness_rows.csv"
+      ]
+    }
+  ],
+  "langchain_actions": [
+    {
+      "action": "explain",
+      "question": "Explain the readiness drivers for this finding",
+      "finding_ids": [
+        "finding:CA-PERS:FY2024:extraction-readiness"
+      ]
+    },
+    {
+      "action": "compare",
+      "question": "Compare readiness against another plan period",
+      "finding_ids": [
+        "finding:CA-PERS:FY2024:extraction-readiness",
+        "finding:TX-ERS:FY2024:extraction-readiness"
+      ]
+    }
+  ]
+}

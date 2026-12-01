@@ -1,0 +1,92 @@
+[
+  {
+    "annual_report_source_url": "not_found",
+    "cohort": "state",
+    "coverage_gap_state": "missing",
+    "official_resolution_state": "not_found",
+    "plan_id": "TX-ERS",
+    "plan_year": 2020,
+    "system_type": "public-pension"
+  },
+  {
+    "annual_report_source_url": "not_found",
+    "cohort": "state",
+    "coverage_gap_state": "missing",
+    "official_resolution_state": "not_found",
+    "plan_id": "TX-ERS",
+    "plan_year": 2021,
+    "system_type": "public-pension"
+  },
+  {
+    "annual_report_source_url": "not_found",
+    "cohort": "state",
+    "coverage_gap_state": "missing",
+    "official_resolution_state": "not_found",
+    "plan_id": "TX-ERS",
+    "plan_year": 2022,
+    "system_type": "public-pension"
+  },
+  {
+    "annual_report_source_url": "not_found",
+    "cohort": "state",
+    "coverage_gap_state": "missing",
+    "official_resolution_state": "not_found",
+    "plan_id": "TX-ERS",
+    "plan_year": 2023,
+    "system_type": "public-pension"
+  },
+  {
+    "annual_report_source_url": "https://ers.texas.gov/reports/tx-ers-fy2024-summary.pdf",
+    "cohort": "state",
+    "coverage_gap_state": "full",
+    "official_resolution_state": "available_official",
+    "plan_id": "TX-ERS",
+    "plan_year": 2024,
+    "system_type": "public-pension"
+  },
+  {
+    "annual_report_source_url": "not_found",
+    "cohort": "state",
+    "coverage_gap_state": "missing",
+    "official_resolution_state": "not_found",
+    "plan_id": "CA-PERS",
+    "plan_year": 2020,
+    "system_type": "state"
+  },
+  {
+    "annual_report_source_url": "not_found",
+    "cohort": "state",
+    "coverage_gap_state": "missing",
+    "official_resolution_state": "not_found",
+    "plan_id": "CA-PERS",
+    "plan_year": 2021,
+    "system_type": "state"
+  },
+  {
+    "annual_report_source_url": "not_found",
+    "cohort": "state",
+    "coverage_gap_state": "missing",
+    "official_resolution_state": "not_found",
+    "plan_id": "CA-PERS",
+    "plan_year": 2022,
+    "system_type": "state"
+  },
+  {
+    "annual_report_source_url": "not_found",
+    "cohort": "state",
+    "coverage_gap_state": "missing",
+    "official_resolution_state": "not_found",
+    "plan_id": "CA-PERS",
+    "plan_year": 2023,
+    "system_type": "state"
+  },
+  {
+    "annual_report_source_url": "https://reports.ca.gov/pensions/ca-pers-fy2024-acfr.pdf",
+    "cohort": "state",
+    "coverage_gap_state": "full",
+    "official_resolution_state": "available_official",
+    "plan_id": "CA-PERS",
+    "plan_year": 2024,
+    "system_type": "state"
+  }
+]

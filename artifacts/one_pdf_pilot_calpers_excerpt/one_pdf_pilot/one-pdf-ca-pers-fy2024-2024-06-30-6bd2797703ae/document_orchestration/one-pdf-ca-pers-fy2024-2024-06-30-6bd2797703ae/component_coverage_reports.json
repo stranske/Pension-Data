@@ -1,0 +1,82 @@
+[
+  {
+    "component_coverage_report": {
+      "component_status": {
+        "benchmark_definition": "partial",
+        "benchmark_version": "partial",
+        "consultant_entity": "not_disclosed",
+        "consultant_recommendation": "not_disclosed",
+        "document_version": "present",
+        "evidence_reference": "present",
+        "fee_observation": "not_disclosed",
+        "fund_vehicle_entity": "not_disclosed",
+        "investment_exposure": "not_disclosed",
+        "manager_entity": "not_disclosed",
+        "manager_lifecycle_event": "not_disclosed",
+        "metric_observation": "present",
+        "pension_plan": "present",
+        "performance_observation": "partial",
+        "plan_consultant_engagement": "not_disclosed",
+        "plan_manager_fund_position": "not_disclosed",
+        "plan_period": "present",
+        "risk_exposure_observation": "not_disclosed",
+        "source_document": "present"
+      },
+      "expected_component_count": 19,
+      "expected_components": [
+        "pension_plan",
+        "source_document",
+        "document_version",
+        "plan_period",
+        "metric_observation",
+        "evidence_reference",
+        "investment_exposure",
+        "manager_entity",
+        "fund_vehicle_entity",
+        "plan_manager_fund_position",
+        "manager_lifecycle_event",
+        "benchmark_definition",
+        "benchmark_version",
+        "performance_observation",
+        "fee_observation",
+        "risk_exposure_observation",
+        "consultant_entity",
+        "plan_consultant_engagement",
+        "consultant_recommendation"
+      ],
+      "invalid_state_rows": [],
+      "is_valid": true,
+      "metadata_violations": [],
+      "missing_components": [],
+      "observed_component_count": 19,
+      "observed_components": [
+        "benchmark_definition",
+        "benchmark_version",
+        "consultant_entity",
+        "consultant_recommendation",
+        "document_version",
+        "evidence_reference",
+        "fee_observation",
+        "fund_vehicle_entity",
+        "investment_exposure",
+        "manager_entity",
+        "manager_lifecycle_event",
+        "metric_observation",
+        "pension_plan",
+        "performance_observation",
+        "plan_consultant_engagement",
+        "plan_manager_fund_position",
+        "plan_period",
+        "risk_exposure_observation",
+        "source_document"
+      ],
+      "status_counts": {
+        "not_disclosed": 10,
+        "partial": 3,
+        "present": 6
+      },
+      "unexpected_components": []
+    },
+    "document_key": "CA-PERS|FY2024|file:///home/runner/work/Pension-Data/Pension-Data/tests/parser/fixtures/calpers_fy2024_excerpt.pdf"
+  }
+]
