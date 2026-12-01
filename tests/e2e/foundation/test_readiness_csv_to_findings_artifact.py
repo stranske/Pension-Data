@@ -449,6 +449,16 @@ def test_foundation_fixture_e2e_pytest_bundle_matches_workflow() -> None:
     assert expected_command in text
 
 
+def test_foundation_fixture_e2e_triggers_on_pull_request_to_main() -> None:
+    """Foundation Fixture E2E must run on PRs so the console-script build step is gated before merge."""
+    workflow_path = REPO_ROOT / ".github" / "workflows" / "foundation-fixture-e2e.yml"
+    text = workflow_path.read_text(encoding="utf-8")
+    _, _, trigger_block = text.partition("on:")
+    trigger_block, _, _ = trigger_block.partition("\n\njobs:")
+    assert "pull_request:" in trigger_block
+    assert "branches: [main]" in trigger_block
+
+
 def test_foundation_fixture_e2e_generated_artifacts_are_gitignored() -> None:
     """Keep CI-generated foundation outputs out of git so PR automation cannot re-commit them."""
     rel_paths = (
