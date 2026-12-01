@@ -126,7 +126,7 @@ jobs:
           PERSISTENCE_CONTRACT: ${{ steps.one_pdf_pilot.outputs.persistence_contract_json }}
         run: |
           set -euo pipefail
-          python scripts/langchain/build_reviewable_findings_artifact.py \
+          reviewable-findings-artifact \
             --persistence-contract "$PERSISTENCE_CONTRACT" \
             --readiness-csv artifacts/coverage/readiness_rows.csv \
             --output artifacts/reviewable-findings/extraction-quality-dashboard.json
