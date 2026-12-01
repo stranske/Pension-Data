@@ -382,3 +382,27 @@ def test_foundation_fixture_e2e_build_step_uses_installed_console_script() -> No
     )
     assert "reviewable-findings-artifact" in build_block
     assert "build_reviewable_findings_artifact.py" not in build_block
+
+
+def test_foundation_fixture_e2e_generated_artifacts_are_gitignored() -> None:
+    """Keep CI-generated foundation outputs out of git so PR automation cannot re-commit them."""
+    rel_paths = (
+        "artifacts/foundation/latest_run_ledger.json",
+        "artifacts/coverage/readiness_rows.csv",
+        "artifacts/one_pdf_pilot_calpers_excerpt/run.json",
+        "artifacts/reviewable-findings/extraction-quality-dashboard.json",
+    )
+    for rel in rel_paths:
+        ignored = subprocess.run(
+            ["git", "check-ignore", "-q", rel],
+            cwd=REPO_ROOT,
+            check=False,
+        )
+        assert ignored.returncode == 0, f"{rel} must be listed in .gitignore"
+        tracked = subprocess.run(
+            ["git", "ls-files", "--error-unmatch", rel],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            check=False,
+        )
+        assert tracked.returncode != 0, f"{rel} must not be tracked in git"

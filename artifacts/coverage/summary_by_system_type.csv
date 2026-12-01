@@ -1,3 +1,0 @@
-system_type,total_plan_periods,unresolved_official_count,mismatch_count,unresolved_official_rate,mismatch_rate,stale_period_rate,total_plan_years,missing_year_count,partial_year_count,full_year_count,missing_year_rate,partial_year_rate
-public-pension,1,0,0,0.0,0.0,0.0,5,4,0,1,0.8,0.0
-state,2,0,0,0.0,0.0,0.0,5,4,0,1,0.8,0.0

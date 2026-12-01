@@ -34,6 +34,12 @@ apps/mac-desktop/src-tauri/target/
 artifacts/langchain/nl_operations.jsonl
 artifacts/langsmith/langsmith-fleet.ndjson
 
+# Foundation Fixture E2E outputs (generated locally/CI; preserved via workflow artifacts)
+artifacts/foundation/
+artifacts/coverage/
+artifacts/one_pdf_pilot_calpers_excerpt/
+artifacts/reviewable-findings/
+
 # Local source collection artifacts (intentionally untracked)
 doc/Sources/
 uv.lock
