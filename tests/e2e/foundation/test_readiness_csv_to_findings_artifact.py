@@ -384,6 +384,17 @@ def test_foundation_fixture_e2e_build_step_uses_installed_console_script() -> No
     assert "build_reviewable_findings_artifact.py" not in build_block
 
 
+def test_foundation_fixture_e2e_installs_package_before_console_script() -> None:
+    """The console script build step must run after editable install puts it on PATH."""
+    workflow_path = REPO_ROOT / ".github" / "workflows" / "foundation-fixture-e2e.yml"
+    text = workflow_path.read_text(encoding="utf-8")
+    install_marker = 'python -m pip install -e ".[dev]"'
+    build_marker = "name: Build reviewable findings artifact"
+    assert install_marker in text
+    assert build_marker in text
+    assert text.index(install_marker) < text.index(build_marker)
+
+
 def test_foundation_fixture_e2e_generated_artifacts_are_gitignored() -> None:
     """Keep CI-generated foundation outputs out of git so PR automation cannot re-commit them."""
     rel_paths = (
