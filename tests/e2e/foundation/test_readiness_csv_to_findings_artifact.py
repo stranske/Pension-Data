@@ -407,6 +407,19 @@ def test_foundation_fixture_e2e_missing_csv_step_uses_repo_shim_script() -> None
     assert "missing-readiness.csv" in negative_block
 
 
+def test_foundation_fixture_e2e_pytest_bundle_matches_workflow() -> None:
+    """Keep the Foundation Fixture E2E pytest step aligned with local verification."""
+    workflow_path = REPO_ROOT / ".github" / "workflows" / "foundation-fixture-e2e.yml"
+    text = workflow_path.read_text(encoding="utf-8")
+    expected_command = (
+        "pytest -q --no-cov tests/ops/test_foundation_ledger.py "
+        "tests/e2e/foundation/test_fixture_pipeline.py "
+        "tests/e2e/foundation/test_readiness_csv_to_findings_artifact.py "
+        "tests/ops/test_one_pdf_pilot_real_pdf.py"
+    )
+    assert expected_command in text
+
+
 def test_foundation_fixture_e2e_generated_artifacts_are_gitignored() -> None:
     """Keep CI-generated foundation outputs out of git so PR automation cannot re-commit them."""
     rel_paths = (
