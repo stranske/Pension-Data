@@ -63,3 +63,27 @@ the LangChain explain/compare chains can cite without repo-local execution.
 LangChain actions are asynchronous. The artifact advertises `explain` and `compare` request shapes;
 workflow or comment-driven runs write result artifacts back with request id, timestamp, summary,
 citations, and an output artifact path.
+
+## Static browser review
+
+Convert a validated findings envelope into the workspace bundle the renderer accepts with
+`scripts/web/findings_workspace_adapter.py`, then open it in the loopback-only UI:
+
+```bash
+# Generated artifact from real readiness inputs (label: generated)
+python scripts/langchain/build_reviewable_findings_artifact.py \
+  --persistence-contract <run>/extraction_persistence/persistence_contract.json \
+  --readiness-csv <root>/coverage/readiness_rows.csv \
+  --output /tmp/extraction-quality.generated.json
+python scripts/web/serve_local.py --findings /tmp/extraction-quality.generated.json
+
+# Checked-in contract sample (label: fixture demo; no network or provider calls)
+python scripts/web/serve_local.py \
+  --findings docs/data/reviewable-findings/extraction-quality-dashboard.json \
+  --findings-data-origin fixture \
+  --allow-fixture-demo
+```
+
+`serve_local.py` validates the findings envelope, maps `period` to `plan_period`, maps
+`provenance_refs` and `citations` into workspace `provenance`, and keeps `finding_id`,
+`severity`, provenance and citations visible in row detail and filtered export.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import tempfile
 from dataclasses import fields
@@ -571,3 +572,26 @@ def test_validator_rejects_compare_without_two_distinct_findings() -> None:
 
     with pytest.raises(ReviewableFindingsArtifactError, match="two distinct findings"):
         validate_reviewable_findings_artifact(artifact)
+
+
+def _load_findings_workspace_adapter():
+    adapter_path = REPO_ROOT / "scripts" / "web" / "findings_workspace_adapter.py"
+    spec = importlib.util.spec_from_file_location("findings_workspace_adapter", adapter_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_published_extraction_quality_dashboard_converts_to_workspace_bundle() -> None:
+    adapter = _load_findings_workspace_adapter()
+    artifact_path = REPO_ROOT / REVIEWABLE_FINDINGS_ARTIFACT_PATH
+    bundle = adapter.load_findings_workspace_bundle(artifact_path, data_origin="fixture")
+    assert bundle["contractVersion"]
+    assert bundle["data_origin"] == "fixture"
+    finding = json.loads(artifact_path.read_text(encoding="utf-8"))["findings"][0]
+    row = bundle["datasets"][0]["rows"][0]
+    assert row["finding_id"] == finding["finding_id"]
+    assert row["plan_period"] == finding["period"]
+    assert row["provenance"]["source_document"]
+    assert row["provenance"]["evidence_refs"]

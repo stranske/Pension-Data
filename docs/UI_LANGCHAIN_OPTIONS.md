@@ -103,6 +103,16 @@ This slice focuses on extraction quality because it can be generated from existi
 persistence and source-readiness outputs while still carrying the provenance, confidence, metric
 family, entity, and period fields the static UI and LangChain explain/compare flows need.
 
+Loopback browser review for generated or fixture-labelled artifacts:
+
+```bash
+python scripts/web/serve_local.py --findings docs/data/reviewable-findings/extraction-quality-dashboard.json --findings-data-origin fixture --allow-fixture-demo
+```
+
+Use `--findings` with a generator-produced JSON file and the default `--findings-data-origin generated`
+for real readiness runs. The server performs no network or LLM/provider calls; it only converts and
+serves the bundle at `/data/workspace.json`.
+
 ## Project Inclusion Status
 
 - Mac desktop packaging track is now included in this repo at `apps/mac-desktop/` as an implementation scaffold.

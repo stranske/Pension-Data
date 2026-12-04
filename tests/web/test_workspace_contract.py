@@ -6,6 +6,7 @@ import importlib.util
 import json
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,12 @@ _build_spec = importlib.util.spec_from_file_location("web_build_workspace_bundle
 assert _build_spec is not None and _build_spec.loader is not None
 web_build_workspace_bundle = importlib.util.module_from_spec(_build_spec)
 _build_spec.loader.exec_module(web_build_workspace_bundle)
+
+ADAPTER_PATH = ROOT / "scripts" / "web" / "findings_workspace_adapter.py"
+_adapter_spec = importlib.util.spec_from_file_location("findings_workspace_adapter", ADAPTER_PATH)
+assert _adapter_spec is not None and _adapter_spec.loader is not None
+findings_workspace_adapter = importlib.util.module_from_spec(_adapter_spec)
+_adapter_spec.loader.exec_module(findings_workspace_adapter)
 
 
 def _bundle(*, version: str, data_origin: str = "generated") -> dict[str, object]:
@@ -462,6 +469,121 @@ byId("table-body").children[1].trigger("click");
 const legacyDetail = byId("detail-content").children[0];
 const legacyEntries = Object.fromEntries(legacyDetail.children.map((item) => [item.children[0].textContent, item.children[1].textContent]));
 if (legacyEntries["Parser Escalation"] !== "unknown" || legacyEntries["Actionable Flags"] !== "none" || legacyEntries["Source Authority"] !== "unknown") throw new Error("legacy unknown review_context details were not rendered");
+"""
+    subprocess.run(["node", "-e", script], check=True, cwd=ROOT)
+
+
+def _write_readiness_sources(tmp_path: Path) -> tuple[Path, Path]:
+    contract_path = tmp_path / "persistence_contract.json"
+    contract_path.write_text(
+        json.dumps(
+            {
+                "staging_core_metrics": ["plan_id", "plan_period", "metric_name"],
+                "extraction_warnings": ["plan_id", "plan_period", "warning_code"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    readiness_path = tmp_path / "source_authority_readiness.csv"
+    readiness_path.write_text(
+        "plan_id,plan_period,cohort,system_type,official_resolution_state,"
+        "source_authority_tier,mismatch_reason,extraction_blocker_reason,"
+        "is_extraction_ready,readiness_state\n"
+        "OR-PERS,FY2024,west,public,resolved,tier_1,,,true,ready\n"
+        "NY-CTRS,FY2024,east,public,unresolved,tier_2,missing_acfr,"
+        "annual_report_unavailable,false,blocked\n",
+        encoding="utf-8",
+    )
+    return contract_path, readiness_path
+
+
+def test_findings_adapter_renders_generator_readiness_finding() -> None:
+    """Converted extraction-quality findings must load in the browser VM harness."""
+    if shutil.which("node") is None:
+        pytest.skip("node is required for browser-script regression coverage")
+
+    from pension_data.langchain.review_artifact import build_extraction_quality_dashboard_artifact
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        contract_path, readiness_path = _write_readiness_sources(Path(tmp_dir))
+        artifact = build_extraction_quality_dashboard_artifact(
+            persistence_contract_path=contract_path,
+            readiness_csv_path=readiness_path,
+        )
+        workspace = findings_workspace_adapter.findings_envelope_to_workspace_bundle(
+            artifact,
+            data_origin="generated",
+            path_label="generated-findings",
+        )
+
+    script = f"""
+const fs = require("fs");
+const vm = require("vm");
+class Element {{
+  constructor(id = "") {{ this.id = id; this.children = []; this.listeners = {{}}; this._text = ""; this.value = ""; this.dataset = {{}}; this.classList = {{ add() {{}} }}; }}
+  get textContent() {{ return this._text; }}
+  set textContent(value) {{ this._text = String(value); this.children = []; }}
+  appendChild(child) {{ this.children.push(child); return child; }}
+  append(...children) {{ children.forEach((child) => this.appendChild(child)); }}
+  addEventListener(name, handler) {{ (this.listeners[name] ||= []).push(handler); }}
+  trigger(name, event = {{}}) {{ for (const handler of this.listeners[name] || []) handler(event); }}
+  setAttribute() {{}}
+}}
+const elements = new Map();
+const byId = (id) => elements.get(id) || (elements.set(id, new Element(id)), elements.get(id));
+const document = {{
+  getElementById: byId,
+  createElement: () => new Element(),
+  createDocumentFragment: () => new Element(),
+  createTextNode: (text) => {{ const node = new Element(); node.textContent = text; return node; }},
+  querySelector: () => new Element(),
+}};
+const source = fs.readFileSync({json.dumps(str(WEB_DIR / "renderer-shell" / "app.js"))}, "utf8")
+  .replace(/init\\(\\)\\.catch\\([\\s\\S]*$/, "")
+  + "\\nglobalThis.__app = {{ state, normalizeWorkspaceBundle, renderTable, bindFilterHandlers, bindExportHandlers, flattenRows, filteredRows }};";
+const context = {{ document, Node: Element, window: {{ setTimeout: () => 0, clearTimeout: () => {{}} }}, console, URLSearchParams, localStorage: {{ getItem: () => null, setItem: () => {{}} }} }};
+vm.runInNewContext(source, context);
+const workspace = {json.dumps(workspace)};
+const {{ state, normalizeWorkspaceBundle, renderTable, bindFilterHandlers, bindExportHandlers, flattenRows, filteredRows }} = context.__app;
+const payload = normalizeWorkspaceBundle(workspace);
+[
+  "table-head", "table-body", "result-count", "detail-content", "clear-filters",
+  "filter-entity", "filter-period", "filter-family", "filter-source", "filter-confidence",
+  "filter-confidence-value", "export-json"
+].forEach(byId);
+state.datasets = payload.datasets;
+state.selectedDatasetId = payload.datasets[0].id;
+state.config = {{ artifactBaseUrl: "/artifacts" }};
+state.filters = {{ entity: "", period: "", family: "", source: "", minConfidence: 0 }};
+bindFilterHandlers();
+bindExportHandlers();
+renderTable();
+const readiness = payload.datasets[0].rows.find((row) => row.entity === "OR-PERS");
+if (!readiness || readiness.finding_id !== "finding:OR-PERS:FY2024:extraction-readiness") {{
+  throw new Error("readiness finding was not rendered in workspace rows");
+}}
+byId("filter-entity").value = "NY-CTRS";
+byId("filter-entity").trigger("input");
+if (filteredRows().length !== 1 || filteredRows()[0].entity !== "NY-CTRS") {{
+  throw new Error("entity filter did not isolate blocked finding");
+}}
+byId("filter-period").value = "FY2024";
+byId("filter-period").trigger("input");
+byId("filter-family").value = "extraction_quality";
+byId("filter-family").trigger("input");
+byId("filter-confidence").value = "0.5";
+byId("filter-confidence").trigger("input");
+if (filteredRows().length !== 1) throw new Error("confidence filter failed");
+const exported = flattenRows(filteredRows())[0];
+for (const field of ["finding_id", "severity", "provenance_refs", "citations", "source_document", "evidence_refs"]) {{
+  if (!(field in exported) || exported[field] === "") throw new Error(`export missing ${{field}}`);
+}}
+byId("table-body").children[0].trigger("click");
+const detail = byId("detail-content").children[0];
+const detailEntries = Object.fromEntries(detail.children.map((item) => [item.children[0].textContent, item.children[1].textContent]));
+if (!detailEntries["Finding ID"] || !detailEntries["Severity"] || detailEntries["Citations"] === "n/a") {{
+  throw new Error("detail view did not surface finding identity, severity, or citations");
+}}
 """
     subprocess.run(["node", "-e", script], check=True, cwd=ROOT)
 
