@@ -261,10 +261,14 @@ def test_published_sample_source_ids_are_emitted_paths(tmp_path: Path) -> None:
         build_extraction_persistence_artifacts(), output_root=tmp_path
     )
     emitted_paths = map(Path, (*foundation_paths.values(), *persistence_paths.values()))
-    emitted_ids = {path.relative_to(tmp_path).as_posix() for path in emitted_paths if path.is_file()}
+    emitted_ids = {
+        path.relative_to(tmp_path).as_posix() for path in emitted_paths if path.is_file()
+    }
 
     missing_ids = set(artifact["source_artifact_ids"]) - emitted_ids
-    assert not missing_ids, f"Published sample cites paths the producers did not emit: {missing_ids}"
+    assert (
+        not missing_ids
+    ), f"Published sample cites paths the producers did not emit: {missing_ids}"
 
 
 def test_contract_audit_followup_dispositions_include_github_issue_links() -> None:
