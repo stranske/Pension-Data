@@ -11,6 +11,10 @@ from unittest.mock import patch
 
 import pytest
 
+from pension_data.extract.persistence import (
+    build_extraction_persistence_artifacts,
+    write_extraction_persistence_artifacts,
+)
 from pension_data.langchain import review_artifact_cli as artifact_cli
 from pension_data.langchain.findings_compare import CompareMetadata
 from pension_data.langchain.findings_explain import ExplainMetadata
@@ -25,6 +29,7 @@ from pension_data.langchain.review_artifact import (
     validate_reviewable_findings_artifact,
     write_reviewable_findings_artifact,
 )
+from pension_data.ops.foundation import run_foundation_fixture_pipeline
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -241,6 +246,25 @@ def test_published_artifact_path_contains_valid_contract_payload() -> None:
     artifact = json.loads(artifact_path.read_text())
 
     validate_reviewable_findings_artifact(artifact)
+
+
+def test_published_sample_source_ids_are_emitted_paths(tmp_path: Path) -> None:
+    artifact_path = REPO_ROOT / REVIEWABLE_FINDINGS_ARTIFACT_PATH
+    artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+    ledger, foundation_paths = run_foundation_fixture_pipeline(
+        fixture_path=REPO_ROOT / "tests/e2e/foundation/fixtures/foundation_fixture_success.json",
+        output_root=tmp_path,
+    )
+    assert ledger.status == "success", ledger.failures
+
+    persistence_paths = write_extraction_persistence_artifacts(
+        build_extraction_persistence_artifacts(), output_root=tmp_path
+    )
+    emitted_paths = map(Path, (*foundation_paths.values(), *persistence_paths.values()))
+    emitted_ids = {path.relative_to(tmp_path).as_posix() for path in emitted_paths if path.is_file()}
+
+    missing_ids = set(artifact["source_artifact_ids"]) - emitted_ids
+    assert not missing_ids, f"Published sample cites paths the producers did not emit: {missing_ids}"
 
 
 def test_contract_audit_followup_dispositions_include_github_issue_links() -> None:
