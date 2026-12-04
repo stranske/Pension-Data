@@ -218,6 +218,7 @@ def test_consultant_engagement_orchestration_import_selects_staging_row(tmp_path
         import_consultant_engagements_from_run,
         load_consultant_engagement_staging_rows,
     )
+    from pension_data.db.staging_persistence import _engagement_id
     from pension_data.db.strategy import connect_database, resolve_database_config
 
     document = _job(
@@ -239,10 +240,20 @@ def test_consultant_engagement_orchestration_import_selects_staging_row(tmp_path
     assert isinstance(artifact_row, dict)
     assert artifact_row["consultant_name"] == "Mercer"
     assert artifact_row["role_description"] == "Investment consultant"
+    assert isinstance(artifact_row.get("consultant_canonical_id"), str)
+    assert artifact_row["consultant_canonical_id"].strip()
 
     run_dir = tmp_path / "document_orchestration" / run_id
     staging_rows = load_consultant_engagement_staging_rows(run_dir)
     assert len(staging_rows) == 1
+    staging_row = staging_rows[0]
+    assert staging_row["engagement_id"] == _engagement_id(
+        plan_id="CA-PERS",
+        plan_period="FY2024",
+        consultant_canonical_id=str(artifact_row["consultant_canonical_id"]),
+        source_document_id="doc:ca:2024:v1",
+    )
+    assert staging_row["benchmark_version"] == "v1"
 
     database_url = f"sqlite:///{tmp_path / 'staging.sqlite'}"
     assert import_consultant_engagements_from_run(run_dir, database_url=database_url) == 1
@@ -253,11 +264,12 @@ def test_consultant_engagement_orchestration_import_selects_staging_row(tmp_path
         stored = connection.execute(
             """
             SELECT plan_id, plan_period, consultant_name, role_description,
-                   relationship_completeness, source_document_id, effective_date, ingestion_date
+                   relationship_completeness, source_document_id, effective_date,
+                   ingestion_date, benchmark_version
             FROM staging_consultant_engagements
             WHERE engagement_id = ?
             """,
-            (staging_rows[0]["engagement_id"],),
+            (staging_row["engagement_id"],),
         ).fetchone()
     finally:
         connection.close()
@@ -271,6 +283,7 @@ def test_consultant_engagement_orchestration_import_selects_staging_row(tmp_path
         "doc:ca:2024:v1",
         "2024-06-30",
         "2026-03-03",
+        "v1",
     )
 
 
