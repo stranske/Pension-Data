@@ -346,13 +346,14 @@ def _require_non_empty_text(row: Mapping[str, object], field: str) -> str:
     return value.strip()
 
 
-def _engagement_id(
+def stable_consultant_engagement_id(
     *,
     plan_id: str,
     plan_period: str,
     consultant_canonical_id: str,
     source_document_id: str,
 ) -> str:
+    """Return the stable primary key for a consultant engagement staging row."""
     from pension_data.extract.common.ids import stable_id
 
     return stable_id(
@@ -361,6 +362,21 @@ def _engagement_id(
         plan_period,
         consultant_canonical_id,
         source_document_id,
+    )
+
+
+def _engagement_id(
+    *,
+    plan_id: str,
+    plan_period: str,
+    consultant_canonical_id: str,
+    source_document_id: str,
+) -> str:
+    return stable_consultant_engagement_id(
+        plan_id=plan_id,
+        plan_period=plan_period,
+        consultant_canonical_id=consultant_canonical_id,
+        source_document_id=source_document_id,
     )
 
 

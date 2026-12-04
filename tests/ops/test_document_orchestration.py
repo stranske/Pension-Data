@@ -218,7 +218,7 @@ def test_consultant_engagement_orchestration_import_selects_staging_row(tmp_path
         import_consultant_engagements_from_run,
         load_consultant_engagement_staging_rows,
     )
-    from pension_data.db.staging_persistence import _engagement_id
+    from pension_data.db.staging_persistence import stable_consultant_engagement_id
     from pension_data.db.strategy import connect_database, resolve_database_config
 
     document = _job(
@@ -247,7 +247,7 @@ def test_consultant_engagement_orchestration_import_selects_staging_row(tmp_path
     staging_rows = load_consultant_engagement_staging_rows(run_dir)
     assert len(staging_rows) == 1
     staging_row = staging_rows[0]
-    assert staging_row["engagement_id"] == _engagement_id(
+    assert staging_row["engagement_id"] == stable_consultant_engagement_id(
         plan_id="CA-PERS",
         plan_period="FY2024",
         consultant_canonical_id=str(artifact_row["consultant_canonical_id"]),

@@ -12,13 +12,13 @@ from pension_data.db.migrations_runner import apply_migrations
 from pension_data.db.staging_persistence import (
     _canonical_evidence,
     _canonical_instant,
-    _engagement_id,
     _row_values,
     _same_assertion,
     _same_assertion_source,
     map_consultant_engagement_artifact_to_staging_row,
     persist_staging_consultant_engagements,
     persist_staging_core_metrics,
+    stable_consultant_engagement_id,
 )
 from pension_data.db.strategy import connect_database, resolve_database_config
 
@@ -596,7 +596,7 @@ def _consultant_staging_row(**overrides: object) -> dict[str, object]:
 
 def test_engagement_id_is_stable_from_plan_period_consultant_and_source() -> None:
     assert (
-        _engagement_id(
+        stable_consultant_engagement_id(
             plan_id="CA-PERS",
             plan_period="FY2024",
             consultant_canonical_id="consultant:mercer",
@@ -604,6 +604,26 @@ def test_engagement_id_is_stable_from_plan_period_consultant_and_source() -> Non
         )
         == _consultant_staging_row()["engagement_id"]
     )
+
+
+def test_persist_consultant_engagement_in_batch_conflicting_duplicate_sqlite() -> None:
+    connection = connect_database(resolve_database_config(database_url="sqlite:///:memory:"))
+    first = _consultant_staging_row()
+    second = {**_consultant_staging_row(), "role_description": "Different role"}
+    try:
+        apply_migrations(connection, dialect="sqlite")
+        with pytest.raises(ValueError, match="conflicting duplicate engagement_id"):
+            persist_staging_consultant_engagements(
+                connection,
+                dialect="sqlite",
+                rows=[first, second],
+            )
+        count = connection.execute(
+            "SELECT COUNT(*) FROM staging_consultant_engagements"
+        ).fetchone()[0]
+    finally:
+        connection.close()
+    assert count == 0
 
 
 def test_persist_consultant_engagement_roundtrip_and_retry_sqlite() -> None:
