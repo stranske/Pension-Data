@@ -15,7 +15,10 @@ from pension_data.db.staging_persistence import (
     _row_values,
     _same_assertion,
     _same_assertion_source,
+    map_consultant_engagement_artifact_to_staging_row,
+    persist_staging_consultant_engagements,
     persist_staging_core_metrics,
+    stable_consultant_engagement_id,
 )
 from pension_data.db.strategy import connect_database, resolve_database_config
 
@@ -560,3 +563,153 @@ def test_canonical_helpers_normalize_evidence_and_utc_instants() -> None:
     different_value_candidate = _row_values({**candidate_row, "normalized_value": 0.79})
     assert _same_assertion(pg_fetched_existing, different_value_candidate) is False
     assert _same_assertion_source(pg_fetched_existing, different_value_candidate) is True
+
+
+def _consultant_artifact_row(**overrides: object) -> dict[str, object]:
+    row: dict[str, object] = {
+        "plan_id": "CA-PERS",
+        "plan_period": "FY2024",
+        "consultant_name": "Mercer",
+        "consultant_canonical_id": "consultant:mercer",
+        "linkage_status": "resolved",
+        "role_description": "Investment consultant",
+        "is_disclosed": True,
+        "confidence": 0.86,
+        "evidence_refs": ["p.20"],
+        "source_metadata": {"source_url": "https://example.org/ca-2024.pdf"},
+    }
+    row.update(overrides)
+    return row
+
+
+def _consultant_staging_row(**overrides: object) -> dict[str, object]:
+    row = map_consultant_engagement_artifact_to_staging_row(
+        _consultant_artifact_row(),
+        effective_date="2024-06-30",
+        ingestion_date="2026-03-03",
+        benchmark_version="v1",
+        source_document_id="doc:ca:2024:v1",
+    )
+    row.update(overrides)
+    return row
+
+
+def test_engagement_id_is_stable_from_plan_period_consultant_and_source() -> None:
+    assert (
+        stable_consultant_engagement_id(
+            plan_id="CA-PERS",
+            plan_period="FY2024",
+            consultant_canonical_id="consultant:mercer",
+            source_document_id="doc:ca:2024:v1",
+        )
+        == _consultant_staging_row()["engagement_id"]
+    )
+
+
+def test_persist_consultant_engagement_in_batch_conflicting_duplicate_sqlite() -> None:
+    connection = connect_database(resolve_database_config(database_url="sqlite:///:memory:"))
+    first = _consultant_staging_row()
+    second = {**_consultant_staging_row(), "role_description": "Different role"}
+    try:
+        apply_migrations(connection, dialect="sqlite")
+        with pytest.raises(ValueError, match="conflicting duplicate engagement_id"):
+            persist_staging_consultant_engagements(
+                connection,
+                dialect="sqlite",
+                rows=[first, second],
+            )
+        count = connection.execute(
+            "SELECT COUNT(*) FROM staging_consultant_engagements"
+        ).fetchone()[0]
+    finally:
+        connection.close()
+    assert count == 0
+
+
+def test_persist_consultant_engagement_roundtrip_and_retry_sqlite() -> None:
+    connection = connect_database(resolve_database_config(database_url="sqlite:///:memory:"))
+    try:
+        apply_migrations(connection, dialect="sqlite")
+        row = _consultant_staging_row()
+        assert persist_staging_consultant_engagements(connection, dialect="sqlite", rows=[row]) == 1
+        stored = connection.execute(
+            """
+            SELECT engagement_id, plan_id, plan_period, consultant_name, role_description,
+                   relationship_completeness, source_document_id, effective_date, ingestion_date
+            FROM staging_consultant_engagements
+            WHERE engagement_id = ?
+            """,
+            (row["engagement_id"],),
+        ).fetchone()
+        assert stored == (
+            row["engagement_id"],
+            "CA-PERS",
+            "FY2024",
+            "Mercer",
+            "Investment consultant",
+            "complete",
+            "doc:ca:2024:v1",
+            "2024-06-30",
+            "2026-03-03",
+        )
+        assert persist_staging_consultant_engagements(connection, dialect="sqlite", rows=[row]) == 0
+        assert (
+            connection.execute("SELECT COUNT(*) FROM staging_consultant_engagements").fetchone()[0]
+            == 1
+        )
+    finally:
+        connection.close()
+
+
+def test_persist_consultant_engagement_invalid_batch_leaves_prior_rows_sqlite() -> None:
+    connection = connect_database(resolve_database_config(database_url="sqlite:///:memory:"))
+    valid = _consultant_staging_row()
+    invalid = {**valid, "role_description": ""}
+    try:
+        apply_migrations(connection, dialect="sqlite")
+        assert (
+            persist_staging_consultant_engagements(connection, dialect="sqlite", rows=[valid]) == 1
+        )
+        with pytest.raises(ValueError, match="requires non-empty role_description"):
+            persist_staging_consultant_engagements(
+                connection,
+                dialect="sqlite",
+                rows=[valid, invalid],
+            )
+        count = connection.execute(
+            "SELECT COUNT(*) FROM staging_consultant_engagements"
+        ).fetchone()[0]
+    finally:
+        connection.close()
+    assert count == 1
+
+
+def test_persist_consultant_engagement_conflicting_duplicate_rolls_back_sqlite() -> None:
+    connection = connect_database(resolve_database_config(database_url="sqlite:///:memory:"))
+    existing = _consultant_staging_row()
+    pending = {**_consultant_staging_row(), "engagement_id": "engagement:pending"}
+    conflicting = {**existing, "role_description": "Different role"}
+    try:
+        apply_migrations(connection, dialect="sqlite")
+        assert (
+            persist_staging_consultant_engagements(connection, dialect="sqlite", rows=[existing])
+            == 1
+        )
+        with pytest.raises(ValueError, match="conflicting duplicate engagement_id"):
+            persist_staging_consultant_engagements(
+                connection,
+                dialect="sqlite",
+                rows=[pending, conflicting],
+            )
+        pending_count = connection.execute(
+            "SELECT COUNT(*) FROM staging_consultant_engagements WHERE engagement_id = ?",
+            ("engagement:pending",),
+        ).fetchone()[0]
+        existing_count = connection.execute(
+            "SELECT COUNT(*) FROM staging_consultant_engagements WHERE engagement_id = ?",
+            (existing["engagement_id"],),
+        ).fetchone()[0]
+    finally:
+        connection.close()
+    assert pending_count == 0
+    assert existing_count == 1

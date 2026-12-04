@@ -76,9 +76,9 @@ pytest -q
 - Local development/tests default to SQLite (no DB server required).
 - Production/shared workloads target PostgreSQL.
 - The strategy/config helpers live in `src/pension_data/db/strategy.py`.
-- `staging_consultant_engagements` stores consultant-role and recommendation attribution records that are extracted from governance sections and staged for downstream use.
-- This table is used by the governance extraction and persistence pipeline components, and by migration/bootstrap checks that verify schema readiness.
-- Data flows from document extraction into staging persistence, then into `staging_consultant_engagements`, where query and review workflows can consume consultant engagement context alongside other staged pension facts.
+- `staging_consultant_engagements` stores consultant-role records that are extracted from governance sections and imported from orchestration artifacts for downstream query and review workflows.
+- Schema bootstrap and migration checks create the table; emitted `consultant_engagement_rows.json` artifacts from document orchestration are JSON only until imported.
+- Persist rows with `import-staging-consultant-engagements <document_orchestration_run_dir>`, which reads `consultant_engagement_rows.json`, joins provenance from `published_rows.json`, and writes through `persist_staging_consultant_engagements` using the configured database URL from `src/pension_data/db/strategy.py`.
 
 See [docs/DATABASE_SETUP.md](docs/DATABASE_SETUP.md) and
 [docs/adr/ADR-0001-database-strategy.md](docs/adr/ADR-0001-database-strategy.md).
