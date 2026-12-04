@@ -214,9 +214,10 @@ def test_one_document_run_is_reproducible_and_idempotent() -> None:
 
 
 def test_consultant_engagement_orchestration_import_selects_staging_row(tmp_path: Path) -> None:
-    from pension_data.db.consultant_engagement_import import load_consultant_engagement_staging_rows
-    from pension_data.db.migrations_runner import apply_migrations
-    from pension_data.db.staging_persistence import persist_staging_consultant_engagements
+    from pension_data.db.consultant_engagement_import import (
+        import_consultant_engagements_from_run,
+        load_consultant_engagement_staging_rows,
+    )
     from pension_data.db.strategy import connect_database, resolve_database_config
 
     document = _job(
@@ -243,25 +244,12 @@ def test_consultant_engagement_orchestration_import_selects_staging_row(tmp_path
     staging_rows = load_consultant_engagement_staging_rows(run_dir)
     assert len(staging_rows) == 1
 
-    connection = connect_database(resolve_database_config(database_url="sqlite:///:memory:"))
+    database_url = f"sqlite:///{tmp_path / 'staging.sqlite'}"
+    assert import_consultant_engagements_from_run(run_dir, database_url=database_url) == 1
+    assert import_consultant_engagements_from_run(run_dir, database_url=database_url) == 0
+
+    connection = connect_database(resolve_database_config(database_url=database_url))
     try:
-        apply_migrations(connection, dialect="sqlite")
-        assert (
-            persist_staging_consultant_engagements(
-                connection,
-                dialect="sqlite",
-                rows=staging_rows,
-            )
-            == 1
-        )
-        assert (
-            persist_staging_consultant_engagements(
-                connection,
-                dialect="sqlite",
-                rows=staging_rows,
-            )
-            == 0
-        )
         stored = connection.execute(
             """
             SELECT plan_id, plan_period, consultant_name, role_description,
