@@ -6,7 +6,10 @@ from pension_data.db.migrations_runner import (
     apply_migrations,
     run_migrations_for_config,
 )
-from pension_data.db.staging_persistence import persist_staging_core_metrics
+from pension_data.db.staging_persistence import (
+    persist_staging_consultant_engagements,
+    persist_staging_core_metrics,
+)
 from pension_data.db.strategy import (
     DEFAULT_LOCAL_SQLITE_URL,
     DatabaseConfig,
@@ -31,6 +34,7 @@ __all__ = [
     "connect_database",
     "database_setup_requirements",
     "migration_file_paths",
+    "persist_staging_consultant_engagements",
     "persist_staging_core_metrics",
     "resolve_database_config",
     "run_migrations_for_config",

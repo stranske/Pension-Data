@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -210,6 +211,79 @@ def test_one_document_run_is_reproducible_and_idempotent() -> None:
         "component_coverage_reports": [],
     }
     assert second_state.published_fact_ids == first_state.published_fact_ids
+
+
+def test_consultant_engagement_orchestration_import_selects_staging_row(tmp_path: Path) -> None:
+    from pension_data.db.consultant_engagement_import import load_consultant_engagement_staging_rows
+    from pension_data.db.migrations_runner import apply_migrations
+    from pension_data.db.staging_persistence import persist_staging_consultant_engagements
+    from pension_data.db.strategy import connect_database, resolve_database_config
+
+    document = _job(
+        source_url="https://example.org/ca-2024.pdf",
+        fetched_at="2026-03-03T00:00:00Z",
+        source_document_id="doc:ca:2024:v1",
+        content=b"doc-v1",
+    )
+    run_id = "run-consultant-import"
+    _ledger, _state, artifacts = run_document_orchestration(
+        documents=[document],
+        parser=_parser,
+        state=DocumentOrchestrationState(),
+        run_id=run_id,
+        max_retries_per_stage=1,
+        output_root=tmp_path,
+    )
+    artifact_row = _artifact_rows(artifacts, "consultant_engagement_rows")[0]
+    assert isinstance(artifact_row, dict)
+    assert artifact_row["consultant_name"] == "Mercer"
+    assert artifact_row["role_description"] == "Investment consultant"
+
+    run_dir = tmp_path / "document_orchestration" / run_id
+    staging_rows = load_consultant_engagement_staging_rows(run_dir)
+    assert len(staging_rows) == 1
+
+    connection = connect_database(resolve_database_config(database_url="sqlite:///:memory:"))
+    try:
+        apply_migrations(connection, dialect="sqlite")
+        assert (
+            persist_staging_consultant_engagements(
+                connection,
+                dialect="sqlite",
+                rows=staging_rows,
+            )
+            == 1
+        )
+        assert (
+            persist_staging_consultant_engagements(
+                connection,
+                dialect="sqlite",
+                rows=staging_rows,
+            )
+            == 0
+        )
+        stored = connection.execute(
+            """
+            SELECT plan_id, plan_period, consultant_name, role_description,
+                   relationship_completeness, source_document_id, effective_date, ingestion_date
+            FROM staging_consultant_engagements
+            WHERE engagement_id = ?
+            """,
+            (staging_rows[0]["engagement_id"],),
+        ).fetchone()
+    finally:
+        connection.close()
+
+    assert stored == (
+        "CA-PERS",
+        "FY2024",
+        "Mercer",
+        "Investment consultant",
+        "complete",
+        "doc:ca:2024:v1",
+        "2024-06-30",
+        "2026-03-03",
+    )
 
 
 def test_document_order_does_not_change_orchestration_outputs() -> None:
