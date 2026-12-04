@@ -828,3 +828,145 @@ def test_invalid_cash_flow_candidate_does_not_hide_later_money_row(invalid_value
     flow = document_orchestration_module._build_financial_flow_input(raw=raw)
     assert flow.employer_contributions == 18.0
     assert flow.evidence_refs == ("p.55",)
+
+
+def test_two_documents_same_plan_period_distinct_provenance_preserved_and_idempotent(
+    tmp_path: Path,
+) -> None:
+    """Regression test: two documents for one plan/period with distinct URLs, IDs, and dates.
+    
+    Verifies that each engagement retains its originating document's provenance fields,
+    and that a retry inserts zero rows (idempotent).
+    """
+    from pension_data.db.consultant_engagement_import import (
+        import_consultant_engagements_from_run,
+        load_consultant_engagement_staging_rows,
+    )
+    from pension_data.db.staging_persistence import stable_consultant_engagement_id
+    from pension_data.db.strategy import connect_database, resolve_database_config
+
+    # First document
+    document_a = SourceDocumentJobItem(
+        plan_id="CA-PERS",
+        plan_period="FY2024",
+        source_url="https://example.org/ca-2024-a.pdf",
+        fetched_at="2026-03-03T00:00:00Z",
+        mime_type="application/pdf",
+        content_bytes=b"doc-a",
+        source_document_id="doc:ca:2024:a:v1",
+        effective_date="2024-06-30",
+        ingestion_date="2026-03-03",
+        default_money_unit_scale="million_usd",
+    )
+
+    # Second document - same plan/period but different provenance
+    document_b = SourceDocumentJobItem(
+        plan_id="CA-PERS",
+        plan_period="FY2024",
+        source_url="https://example.org/ca-2024-b.pdf",
+        fetched_at="2026-03-04T00:00:00Z",
+        mime_type="application/pdf",
+        content_bytes=b"doc-b",
+        source_document_id="doc:ca:2024:b:v1",
+        effective_date="2024-06-30",
+        ingestion_date="2026-03-04",
+        default_money_unit_scale="million_usd",
+    )
+
+    run_id = "run-two-docs-same-plan"
+    _ledger, _state, artifacts = run_document_orchestration(
+        documents=[document_a, document_b],
+        parser=_parser,
+        state=DocumentOrchestrationState(),
+        run_id=run_id,
+        max_retries_per_stage=1,
+        output_root=tmp_path,
+    )
+
+    # Verify both documents produced consultant engagement rows
+    engagement_rows = _artifact_rows(artifacts, "consultant_engagement_rows")
+    assert len(engagement_rows) == 2
+
+    # Verify each engagement has its own provenance
+    source_doc_ids = {row.get("source_document_id") for row in engagement_rows}
+    assert source_doc_ids == {"doc:ca:2024:a:v1", "doc:ca:2024:b:v1"}
+
+    effective_dates = {row.get("effective_date") for row in engagement_rows}
+    assert effective_dates == {"2024-06-30"}
+
+    ingestion_dates = {row.get("ingestion_date") for row in engagement_rows}
+    assert ingestion_dates == {"2026-03-03", "2026-03-04"}
+
+    benchmark_versions = {row.get("benchmark_version") for row in engagement_rows}
+    assert benchmark_versions == {"v1"}
+
+    # Now import and verify in database
+    run_dir = tmp_path / "document_orchestration" / run_id
+    database_url = f"sqlite:///{tmp_path / 'staging.sqlite'}"
+
+    # First import
+    inserted_first = import_consultant_engagements_from_run(
+        run_dir, database_url=database_url
+    )
+    assert inserted_first == 2
+
+    # Verify the staged rows have correct provenance
+    connection = connect_database(resolve_database_config(database_url=database_url))
+    try:
+        rows = connection.execute(
+            """
+            SELECT engagement_id, plan_id, plan_period, consultant_name,
+                   role_description, source_document_id, effective_date,
+                   ingestion_date, benchmark_version
+            FROM staging_consultant_engagements
+            ORDER BY engagement_id
+            """
+        ).fetchall()
+    finally:
+        connection.close()
+
+    assert len(rows) == 2
+    
+    # Find rows by source_document_id
+    row_a = next(row for row in rows if row[5] == "doc:ca:2024:a:v1")
+    row_b = next(row for row in rows if row[5] == "doc:ca:2024:b:v1")
+    
+    # Verify document A provenance
+    assert row_a[0] == stable_consultant_engagement_id(
+        plan_id="CA-PERS",
+        plan_period="FY2024",
+        consultant_canonical_id="consultant:mercer",
+        source_document_id="doc:ca:2024:a:v1",
+    )
+    assert row_a[5] == "doc:ca:2024:a:v1"
+    assert row_a[6] == "2024-06-30"
+    assert row_a[7] == "2026-03-03"
+    assert row_a[8] == "v1"
+    
+    # Verify document B provenance
+    assert row_b[0] == stable_consultant_engagement_id(
+        plan_id="CA-PERS",
+        plan_period="FY2024",
+        consultant_canonical_id="consultant:mercer",
+        source_document_id="doc:ca:2024:b:v1",
+    )
+    assert row_b[5] == "doc:ca:2024:b:v1"
+    assert row_b[6] == "2024-06-30"
+    assert row_b[7] == "2026-03-04"
+    assert row_b[8] == "v1"
+
+    # Retry - should insert zero
+    inserted_second = import_consultant_engagements_from_run(
+        run_dir, database_url=database_url
+    )
+    assert inserted_second == 0
+
+    # Verify still only 2 rows
+    connection = connect_database(resolve_database_config(database_url=database_url))
+    try:
+        count = connection.execute(
+            "SELECT COUNT(*) FROM staging_consultant_engagements"
+        ).fetchone()[0]
+    finally:
+        connection.close()
+    assert count == 2
