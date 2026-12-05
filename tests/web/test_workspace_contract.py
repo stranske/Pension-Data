@@ -515,6 +515,12 @@ def test_findings_adapter_renders_generator_readiness_finding() -> None:
             data_origin="generated",
             path_label="generated-findings",
         )
+    blocked = next(row for row in workspace["datasets"][0]["rows"] if row["entity"] == "NY-CTRS")
+    expected_detail = {
+        "Finding ID": blocked["finding_id"],
+        "Severity": blocked["severity"],
+        "Citations": " · ".join(blocked["citations"]),
+    }
 
     script = f"""
 const fs = require("fs");
@@ -567,13 +573,19 @@ byId("filter-entity").trigger("input");
 if (filteredRows().length !== 1 || filteredRows()[0].entity !== "NY-CTRS") {{
   throw new Error("entity filter did not isolate blocked finding");
 }}
-byId("filter-period").value = "FY2024";
-byId("filter-period").trigger("input");
-byId("filter-family").value = "extraction_quality";
-byId("filter-family").trigger("input");
-byId("filter-confidence").value = "0.5";
-byId("filter-confidence").trigger("input");
-if (filteredRows().length !== 1) throw new Error("confidence filter failed");
+const applyFilter = (id, excluding, matching, label) => {{
+  byId(id).value = excluding;
+  byId(id).trigger("input");
+  if (filteredRows().length !== 0) throw new Error(`${{label}} filter did not exclude the selected finding`);
+  byId(id).value = matching;
+  byId(id).trigger("input");
+  if (filteredRows().length !== 1 || filteredRows()[0].entity !== "NY-CTRS") {{
+    throw new Error(`${{label}} filter did not restore the selected finding`);
+  }}
+}};
+applyFilter("filter-period", "FY2023", "FY2024", "period");
+applyFilter("filter-family", "funded_status", "extraction_quality", "metric-family");
+applyFilter("filter-confidence", "1.01", "0.5", "confidence");
 const exported = flattenRows(filteredRows())[0];
 for (const field of ["finding_id", "severity", "provenance_refs", "citations", "source_document", "evidence_refs"]) {{
   if (!(field in exported) || exported[field] === "") throw new Error(`export missing ${{field}}`);
@@ -581,11 +593,56 @@ for (const field of ["finding_id", "severity", "provenance_refs", "citations", "
 byId("table-body").children[0].trigger("click");
 const detail = byId("detail-content").children[0];
 const detailEntries = Object.fromEntries(detail.children.map((item) => [item.children[0].textContent, item.children[1].textContent]));
-if (!detailEntries["Finding ID"] || !detailEntries["Severity"] || detailEntries["Citations"] === "n/a") {{
-  throw new Error("detail view did not surface finding identity, severity, or citations");
+const expectedDetail = {json.dumps(expected_detail)};
+for (const [label, expected] of Object.entries(expectedDetail)) {{
+  if (detailEntries[label] !== expected) throw new Error(`${{label}}: expected ${{expected}}, got ${{detailEntries[label]}}`);
 }}
 """
     subprocess.run(["node", "-e", script], check=True, cwd=ROOT)
+
+
+def _sample_artifact(**overrides: object) -> dict[str, object]:
+    sample = json.loads(
+        (
+            ROOT / "docs" / "data" / "reviewable-findings" / "extraction-quality-dashboard.json"
+        ).read_text(encoding="utf-8")
+    )
+    sample["findings"][0].update(overrides)
+    return sample
+
+
+def test_findings_adapter_splits_locator_refs_into_document_and_fragment() -> None:
+    row = findings_workspace_adapter.finding_to_workspace_row(
+        {
+            "finding_id": "finding:a",
+            "provenance_refs": ["report.pdf#page=52"],
+            "citations": ["Report p.52"],
+        }
+    )
+    assert row["provenance"] == {"source_document": "report.pdf", "evidence_refs": ["page=52"]}
+    assert row["citations"] == ["Report p.52"]
+
+
+def test_findings_adapter_preserves_validated_finding_id_exactly() -> None:
+    ids = [
+        findings_workspace_adapter.finding_to_workspace_row(
+            {"finding_id": finding_id, "provenance_refs": ["doc:x#page=1"]}
+        )["finding_id"]
+        for finding_id in ("finding:a", " finding:a")
+    ]
+    assert ids == ["finding:a", " finding:a"]
+
+
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf")])
+def test_findings_adapter_rejects_non_finite_values(bad_value: float) -> None:
+    finite = findings_workspace_adapter.findings_envelope_to_workspace_bundle(
+        _sample_artifact(), data_origin="fixture"
+    )
+    assert finite["datasets"][0]["rows"][0]["value"] == 0.81
+    with pytest.raises(ValueError, match="value must be a finite number"):
+        findings_workspace_adapter.findings_envelope_to_workspace_bundle(
+            _sample_artifact(value=bad_value), data_origin="fixture"
+        )
 
 
 def test_fixture_guard_refuses_generated_bundle(tmp_path: Path) -> None:

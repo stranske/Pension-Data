@@ -25,6 +25,9 @@ from workspace_contract import validate_workspace_bundle  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 WEB_ROOT = ROOT / "apps" / "web"
 ALLOWED_ORIGINS = frozenset({"generated", "live"})
+CHECKED_IN_FINDINGS_SAMPLE = (
+    ROOT / "docs" / "data" / "reviewable-findings" / "extraction-quality-dashboard.json"
+)
 CSP_HEADER = (
     "default-src 'self'; "
     "script-src 'self'; "
@@ -247,6 +250,27 @@ def make_handler(
     return InPerimeterWorkspaceHandler
 
 
+def is_checked_in_findings_sample(path: Path) -> bool:
+    """Return True when ``path`` is (a copy of) the checked-in findings sample."""
+    try:
+        if path.resolve() == CHECKED_IN_FINDINGS_SAMPLE.resolve():
+            return True
+        return path.read_bytes() == CHECKED_IN_FINDINGS_SAMPLE.read_bytes()
+    except OSError:
+        return False
+
+
+def findings_data_origin(path: Path, requested: str | None) -> str:
+    """Resolve the data_origin label for a findings file; the sample is always fixture."""
+    if is_checked_in_findings_sample(path):
+        if requested not in (None, "fixture"):
+            raise ValueError(
+                f"{path} is the checked-in fixture sample; it cannot be labelled {requested}"
+            )
+        return "fixture"
+    return requested or "generated"
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     bundle_group = parser.add_mutually_exclusive_group(required=True)
@@ -291,8 +315,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--findings-data-origin",
         choices=("generated", "live", "fixture"),
-        default="generated",
-        help="data_origin for --findings conversion; use fixture for the checked-in sample artifact.",
+        default=None,
+        help=(
+            "data_origin for --findings conversion; defaults to generated, or fixture for the "
+            "checked-in sample artifact (which also requires --allow-fixture-demo)."
+        ),
     )
     return parser.parse_args()
 
@@ -300,7 +327,12 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     if args.findings is not None:
-        if args.findings_data_origin == "fixture" and not args.allow_fixture_demo:
+        try:
+            data_origin = findings_data_origin(args.findings, args.findings_data_origin)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if data_origin == "fixture" and not args.allow_fixture_demo:
             print(
                 "error: --findings with data_origin fixture requires --allow-fixture-demo",
                 file=sys.stderr,
@@ -308,7 +340,7 @@ def main() -> int:
             return 2
         bundle = load_findings_workspace_bundle(
             args.findings,
-            data_origin=args.findings_data_origin,
+            data_origin=data_origin,
         )
         bundle_path = args.findings
     else:

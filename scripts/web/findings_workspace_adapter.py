@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -50,43 +51,63 @@ def _source_document_from_finding(finding: Mapping[str, Any]) -> str:
     return "reviewable-finding"
 
 
-def _evidence_refs_from_finding(finding: Mapping[str, Any]) -> list[str]:
+def _evidence_refs_from_finding(finding: Mapping[str, Any], source_document: str) -> list[str]:
+    """Return link fragments for refs that locate ``source_document``.
+
+    A ref such as ``report.pdf#page=52`` contributes ``page=52``; the document part
+    is already carried by ``source_document``. Citation text stays in ``citations``.
+    """
     refs: list[str] = []
-    for key in ("provenance_refs", "citations"):
-        values = finding.get(key)
-        if not isinstance(values, list):
-            continue
-        for value in values:
-            text = _as_text(value)
-            if text and text not in refs:
-                refs.append(text)
-    return refs or ["n/a"]
+    values = finding.get("provenance_refs")
+    if not isinstance(values, list):
+        return refs
+    for value in values:
+        document, _, fragment = _as_text(value).partition("#")
+        fragment = fragment.strip()
+        if document == source_document and fragment and fragment not in refs:
+            refs.append(fragment)
+    return refs
+
+
+def _finite_number(value: object, *, field: str, finding_id: str) -> object:
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"finding {finding_id!r} {field} must be a finite number, got {value!r}")
+    return value
 
 
 def finding_to_workspace_row(finding: Mapping[str, Any]) -> dict[str, Any]:
     """Map one reviewable finding onto a workspace dataset row."""
+    raw_id = finding.get("finding_id")
+    finding_id = raw_id if isinstance(raw_id, str) else _as_text(raw_id)
+    if not finding_id.strip():
+        raise ValueError("finding is missing finding_id")
+    source_document = _source_document_from_finding(finding)
     row: dict[str, Any] = {
-        "finding_id": _as_text(finding.get("finding_id")),
+        "finding_id": finding_id,
         "entity": _as_text(finding.get("entity")),
         "plan_period": _as_text(finding.get("period")),
         "metric_family": _as_text(finding.get("metric_family")),
         "metric": _as_text(finding.get("metric")),
-        "value": finding.get("value"),
-        "confidence": finding.get("confidence"),
+        "value": _finite_number(finding.get("value"), field="value", finding_id=finding_id),
+        "confidence": _finite_number(
+            finding.get("confidence"), field="confidence", finding_id=finding_id
+        ),
         "severity": _as_text(finding.get("severity")) or "info",
-        "citations": list(finding.get("citations") or []) if isinstance(finding.get("citations"), list) else [],
+        "citations": (
+            list(finding.get("citations") or [])
+            if isinstance(finding.get("citations"), list)
+            else []
+        ),
         "provenance_refs": (
             list(finding.get("provenance_refs") or [])
             if isinstance(finding.get("provenance_refs"), list)
             else []
         ),
         "provenance": {
-            "source_document": _source_document_from_finding(finding),
-            "evidence_refs": _evidence_refs_from_finding(finding),
+            "source_document": source_document,
+            "evidence_refs": _evidence_refs_from_finding(finding, source_document),
         },
     }
-    if not row["finding_id"]:
-        raise ValueError("finding is missing finding_id")
     return row
 
 
@@ -146,4 +167,6 @@ def load_findings_workspace_bundle(
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         raise ValueError(f"findings JSON must be an object: {path}")
-    return findings_envelope_to_workspace_bundle(payload, data_origin=data_origin, path_label=str(path))
+    return findings_envelope_to_workspace_bundle(
+        payload, data_origin=data_origin, path_label=str(path)
+    )
