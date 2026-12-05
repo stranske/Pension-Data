@@ -78,7 +78,7 @@ pytest -q
 - The strategy/config helpers live in `src/pension_data/db/strategy.py`.
 - `staging_consultant_engagements` stores consultant-role records that are extracted from governance sections and imported from orchestration artifacts for downstream query and review workflows.
 - Schema bootstrap and migration checks create the table; emitted `consultant_engagement_rows.json` artifacts from document orchestration are JSON only until imported.
-- Persist rows with `import-staging-consultant-engagements <document_orchestration_run_dir>`, which reads `consultant_engagement_rows.json`, joins provenance from `published_rows.json`, and writes through `persist_staging_consultant_engagements` using the configured database URL from `src/pension_data/db/strategy.py`.
+- Persist rows with `import-staging-consultant-engagements <document_orchestration_run_dir>`, which reads `consultant_engagement_rows.json`, uses each engagement's own `source_document_id`, `effective_date`, `ingestion_date`, and `benchmark_version` (written by document orchestration from its originating document), and writes through `persist_staging_consultant_engagements` using the configured database URL from `src/pension_data/db/strategy.py`. Older artifacts without per-row provenance fall back to `published_rows.json` matched on plan, period, and source URL; a missing or ambiguous match fails before any staging rows are written.
 
 See [docs/DATABASE_SETUP.md](docs/DATABASE_SETUP.md) and
 [docs/adr/ADR-0001-database-strategy.md](docs/adr/ADR-0001-database-strategy.md).

@@ -35,60 +35,125 @@ def _load_json_list(path: Path, *, label: str) -> list[Mapping[str, object]]:
     return rows
 
 
-def provenance_by_plan_period(
+def _non_empty_text(value: object) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _artifact_row_provenance(
+    artifact_row: Mapping[str, object],
+    *,
+    index: int,
+) -> dict[str, str] | None:
+    """Return per-row provenance, ``None`` for legacy rows, or raise on partial provenance."""
+    if not any(field in artifact_row for field in _PROVENANCE_FIELDS):
+        return None
+    provenance: dict[str, str] = {}
+    missing: list[str] = []
+    for field in _PROVENANCE_FIELDS:
+        value = _non_empty_text(artifact_row.get(field))
+        if value is None:
+            missing.append(field)
+        else:
+            provenance[field] = value
+    if missing:
+        raise ValueError(
+            f"consultant engagement artifact at index {index} has partial provenance; "
+            f"missing {', '.join(missing)}"
+        )
+    return provenance
+
+
+def _artifact_source_url(artifact_row: Mapping[str, object]) -> str | None:
+    source_metadata = artifact_row.get("source_metadata")
+    if not isinstance(source_metadata, Mapping):
+        return None
+    source_url = _non_empty_text(source_metadata.get("source_url"))
+    if source_url == "not_disclosed":
+        return None
+    return source_url
+
+
+def resolve_legacy_provenance(
+    artifact_row: Mapping[str, object],
+    *,
+    plan_id: str,
+    plan_period: str,
     published_rows: Sequence[Mapping[str, object]],
-) -> dict[tuple[str, str], dict[str, str]]:
-    """Index published-row provenance fields by ``(plan_id, plan_period)``."""
-    indexed: dict[tuple[str, str], dict[str, str]] = {}
-    for row in published_rows:
-        plan_id = row.get("plan_id")
-        plan_period = row.get("plan_period")
-        if not isinstance(plan_id, str) or not plan_id.strip():
-            continue
-        if not isinstance(plan_period, str) or not plan_period.strip():
-            continue
-        key = (plan_id.strip(), plan_period.strip())
-        if key in indexed:
-            continue
-        provenance: dict[str, str] = {}
+) -> dict[str, str]:
+    """Resolve provenance for a legacy artifact row from published rows.
+
+    Published rows are matched on ``(plan_id, plan_period)`` and, when both the artifact
+    and the published rows carry a source URL, on ``source_url``. The match must yield
+    exactly one distinct provenance tuple; missing or ambiguous matches raise.
+    """
+    candidates = [
+        row
+        for row in published_rows
+        if _non_empty_text(row.get("plan_id")) == plan_id
+        and _non_empty_text(row.get("plan_period")) == plan_period
+    ]
+    source_url = _artifact_source_url(artifact_row)
+    if source_url is not None and any(_non_empty_text(row.get("source_url")) for row in candidates):
+        candidates = [
+            row for row in candidates if _non_empty_text(row.get("source_url")) == source_url
+        ]
+    key = (plan_id, plan_period, source_url)
+    tuples: set[tuple[str, ...]] = set()
+    for row in candidates:
+        values: list[str] = []
         for field in _PROVENANCE_FIELDS:
-            value = row.get(field)
-            if not isinstance(value, str) or not value.strip():
+            value = _non_empty_text(row.get(field))
+            if value is None:
                 raise ValueError(f"published row for {key!r} is missing non-empty {field}")
-            provenance[field] = value.strip()
-        indexed[key] = provenance
-    return indexed
+            values.append(value)
+        tuples.add(tuple(values))
+    if not tuples:
+        raise ValueError(f"published_rows provenance is required for {key!r}")
+    if len(tuples) > 1:
+        raise ValueError(
+            f"ambiguous published_rows provenance for {key!r}: "
+            f"{len(tuples)} distinct provenance tuples"
+        )
+    return dict(zip(_PROVENANCE_FIELDS, next(iter(tuples)), strict=True))
 
 
 def map_consultant_engagement_artifact_rows(
     artifact_rows: Sequence[Mapping[str, object]],
     *,
-    provenance_by_plan: Mapping[tuple[str, str], Mapping[str, str]],
+    published_rows: Sequence[Mapping[str, object]],
 ) -> list[dict[str, object]]:
-    """Map orchestration artifact rows into persistence-ready staging rows."""
+    """Map orchestration artifact rows into persistence-ready staging rows.
+
+    Per-row provenance written by document orchestration is preferred; legacy rows
+    without it fall back to :func:`resolve_legacy_provenance`.
+    """
     staging_rows: list[dict[str, object]] = []
     for index, artifact_row in enumerate(artifact_rows):
-        plan_id = artifact_row.get("plan_id")
-        plan_period = artifact_row.get("plan_period")
-        if not isinstance(plan_id, str) or not plan_id.strip():
+        plan_id = _non_empty_text(artifact_row.get("plan_id"))
+        plan_period = _non_empty_text(artifact_row.get("plan_period"))
+        if plan_id is None:
             raise ValueError(f"consultant engagement artifact at index {index} requires plan_id")
-        if not isinstance(plan_period, str) or not plan_period.strip():
+        if plan_period is None:
             raise ValueError(
                 f"consultant engagement artifact at index {index} requires plan_period"
             )
-        provenance = provenance_by_plan.get((plan_id.strip(), plan_period.strip()))
+        provenance = _artifact_row_provenance(artifact_row, index=index)
         if provenance is None:
-            raise ValueError(
-                "published_rows provenance is required for "
-                f"{plan_id.strip()!r}/{plan_period.strip()!r}"
+            provenance = resolve_legacy_provenance(
+                artifact_row,
+                plan_id=plan_id,
+                plan_period=plan_period,
+                published_rows=published_rows,
             )
         staging_rows.append(
             map_consultant_engagement_artifact_to_staging_row(
                 artifact_row,
-                effective_date=str(provenance["effective_date"]),
-                ingestion_date=str(provenance["ingestion_date"]),
-                benchmark_version=str(provenance["benchmark_version"]),
-                source_document_id=str(provenance["source_document_id"]),
+                effective_date=provenance["effective_date"],
+                ingestion_date=provenance["ingestion_date"],
+                benchmark_version=provenance["benchmark_version"],
+                source_document_id=provenance["source_document_id"],
             )
         )
     return staging_rows
@@ -101,10 +166,9 @@ def load_consultant_engagement_staging_rows(run_dir: Path) -> list[dict[str, obj
     published_path = run_path / "published_rows.json"
     artifact_rows = _load_json_list(artifact_path, label="consultant engagement rows")
     published_rows = _load_json_list(published_path, label="published rows")
-    provenance = provenance_by_plan_period(published_rows)
     return map_consultant_engagement_artifact_rows(
         artifact_rows,
-        provenance_by_plan=provenance,
+        published_rows=published_rows,
     )
 
 
