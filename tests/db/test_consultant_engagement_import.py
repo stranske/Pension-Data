@@ -220,8 +220,18 @@ def test_legacy_rows_resolve_provenance_by_source_url_for_shared_plan_period(
             [_published("fact:a", "https://example.org/a.pdf", "doc:a", "2024-06-30")],
             "partial provenance",
         ),
+        (
+            [
+                {
+                    **_legacy_engagement("https://example.org/a.pdf"),
+                    "source_document_id": None,
+                }
+            ],
+            [_published("fact:a", "https://example.org/a.pdf", "doc:a", "2024-06-30")],
+            "partial provenance",
+        ),
     ],
-    ids=["ambiguous", "missing", "partial"],
+    ids=["ambiguous", "missing", "partial", "null_source_document_id"],
 )
 def test_unresolvable_legacy_batch_fails_before_writing(
     tmp_path: Path,

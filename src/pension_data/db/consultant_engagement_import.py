@@ -47,17 +47,22 @@ def _artifact_row_provenance(
     index: int,
 ) -> dict[str, str] | None:
     """Return per-row provenance, ``None`` for legacy rows, or raise on partial provenance."""
-    provenance = {field: _non_empty_text(artifact_row.get(field)) for field in _PROVENANCE_FIELDS}
-    present = {field: value for field, value in provenance.items() if value is not None}
-    if not present:
+    if not any(field in artifact_row for field in _PROVENANCE_FIELDS):
         return None
-    if len(present) != len(_PROVENANCE_FIELDS):
-        missing = sorted(set(_PROVENANCE_FIELDS) - set(present))
+    provenance: dict[str, str] = {}
+    missing: list[str] = []
+    for field in _PROVENANCE_FIELDS:
+        value = _non_empty_text(artifact_row.get(field))
+        if value is None:
+            missing.append(field)
+        else:
+            provenance[field] = value
+    if missing:
         raise ValueError(
             f"consultant engagement artifact at index {index} has partial provenance; "
             f"missing {', '.join(missing)}"
         )
-    return present
+    return provenance
 
 
 def _artifact_source_url(artifact_row: Mapping[str, object]) -> str | None:

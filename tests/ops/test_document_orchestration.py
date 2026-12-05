@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -321,6 +322,35 @@ def test_consultant_engagements_keep_each_document_provenance_for_shared_plan_pe
         output_root=tmp_path,
     )
     run_dir = tmp_path / "document_orchestration" / run_id
+    engagement_rows = json.loads(
+        (run_dir / "consultant_engagement_rows.json").read_text(encoding="utf-8")
+    )
+    assert len(engagement_rows) == 2
+    expected_engagement_provenance = {
+        (
+            "doc:ca:2024:a",
+            "2024-06-30",
+            "2026-03-03",
+            "v1",
+        ),
+        (
+            "doc:ca:2024:b",
+            "2024-07-31",
+            "2026-03-04",
+            "v1",
+        ),
+    }
+    emitted = {
+        (
+            row["source_document_id"],
+            row["effective_date"],
+            row["ingestion_date"],
+            row["benchmark_version"],
+        )
+        for row in engagement_rows
+    }
+    assert emitted == expected_engagement_provenance
+
     database_url = f"sqlite:///{tmp_path / 'staging.sqlite'}"
     assert import_consultant_engagements_from_run(run_dir, database_url=database_url) == 2
     assert import_consultant_engagements_from_run(run_dir, database_url=database_url) == 0
