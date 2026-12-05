@@ -547,11 +547,20 @@ function renderDetail() {
     list.appendChild(item);
   };
 
+  const citations = Array.isArray(row.citations)
+    ? row.citations.map((item) => normalizeText(item)).filter(Boolean)
+    : [];
+  const findingId = normalizeText(row.finding_id);
+  const severity = normalizeText(row.severity);
+
+  addDetailItem("Finding ID", findingId || "n/a");
   addDetailItem("Entity", String(row.entity ?? ""));
   addDetailItem("Plan Period", String(row.plan_period ?? ""));
   addDetailItem("Metric Family / Metric", `${String(row.metric_family ?? "")} / ${String(row.metric ?? "")}`);
   addDetailItem("Value / Confidence", `${String(row.value ?? "")} / ${String(row.confidence ?? "")}`);
+  addDetailItem("Severity", severity || "n/a");
   addDetailItem("Source Document", sourceDocument || "n/a");
+  addDetailItem("Citations", citations.length ? citations.join(" · ") : "n/a");
   addDetailItem(
     "Parser Escalation",
     reviewContext.escalation_required === null
@@ -695,17 +704,27 @@ function flattenRows(rows) {
   return rows.map((row) => {
     const provenance = row.provenance || {};
     const reviewContext = normalizeReviewContext(row.review_context);
+    const citations = Array.isArray(row.citations)
+      ? row.citations.map((item) => normalizeText(item)).filter(Boolean)
+      : [];
+    const provenanceRefs = Array.isArray(row.provenance_refs)
+      ? row.provenance_refs.map((item) => normalizeText(item)).filter(Boolean)
+      : [];
     return {
+      finding_id: row.finding_id || "",
       entity: row.entity,
       plan_period: row.plan_period,
       metric_family: row.metric_family,
       metric: row.metric,
       value: row.value,
       confidence: row.confidence,
+      severity: row.severity || "",
       source_document: provenance.source_document || "",
       evidence_refs: Array.isArray(provenance.evidence_refs)
         ? provenance.evidence_refs.join(" | ")
         : "",
+      provenance_refs: provenanceRefs.join(" | "),
+      citations: citations.join(" | "),
       escalation_required: reviewContext.escalation_required,
       actionable_flags: reviewContext.actionable_flags.join(" | "),
       source_authority_tier: reviewContext.source_authority_tier || "",

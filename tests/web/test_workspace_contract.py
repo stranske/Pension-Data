@@ -6,6 +6,7 @@ import importlib.util
 import json
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,12 @@ _build_spec = importlib.util.spec_from_file_location("web_build_workspace_bundle
 assert _build_spec is not None and _build_spec.loader is not None
 web_build_workspace_bundle = importlib.util.module_from_spec(_build_spec)
 _build_spec.loader.exec_module(web_build_workspace_bundle)
+
+ADAPTER_PATH = ROOT / "scripts" / "web" / "findings_workspace_adapter.py"
+_adapter_spec = importlib.util.spec_from_file_location("findings_workspace_adapter", ADAPTER_PATH)
+assert _adapter_spec is not None and _adapter_spec.loader is not None
+findings_workspace_adapter = importlib.util.module_from_spec(_adapter_spec)
+_adapter_spec.loader.exec_module(findings_workspace_adapter)
 
 
 def _bundle(*, version: str, data_origin: str = "generated") -> dict[str, object]:
@@ -464,6 +471,201 @@ const legacyEntries = Object.fromEntries(legacyDetail.children.map((item) => [it
 if (legacyEntries["Parser Escalation"] !== "unknown" || legacyEntries["Actionable Flags"] !== "none" || legacyEntries["Source Authority"] !== "unknown") throw new Error("legacy unknown review_context details were not rendered");
 """
     subprocess.run(["node", "-e", script], check=True, cwd=ROOT)
+
+
+def _write_readiness_sources(tmp_path: Path) -> tuple[Path, Path]:
+    contract_path = tmp_path / "persistence_contract.json"
+    contract_path.write_text(
+        json.dumps(
+            {
+                "staging_core_metrics": ["plan_id", "plan_period", "metric_name"],
+                "extraction_warnings": ["plan_id", "plan_period", "warning_code"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    readiness_path = tmp_path / "source_authority_readiness.csv"
+    readiness_path.write_text(
+        "plan_id,plan_period,cohort,system_type,official_resolution_state,"
+        "source_authority_tier,mismatch_reason,extraction_blocker_reason,"
+        "is_extraction_ready,readiness_state\n"
+        "OR-PERS,FY2024,west,public,resolved,tier_1,,,true,ready\n"
+        "NY-CTRS,FY2024,east,public,unresolved,tier_2,missing_acfr,"
+        "annual_report_unavailable,false,blocked\n",
+        encoding="utf-8",
+    )
+    return contract_path, readiness_path
+
+
+def test_findings_adapter_renders_generator_readiness_finding() -> None:
+    """Converted extraction-quality findings must load in the browser VM harness."""
+    if shutil.which("node") is None:
+        pytest.skip("node is required for browser-script regression coverage")
+
+    from pension_data.langchain.review_artifact import build_extraction_quality_dashboard_artifact
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        contract_path, readiness_path = _write_readiness_sources(Path(tmp_dir))
+        artifact = build_extraction_quality_dashboard_artifact(
+            persistence_contract_path=contract_path,
+            readiness_csv_path=readiness_path,
+        )
+        workspace = findings_workspace_adapter.findings_envelope_to_workspace_bundle(
+            artifact,
+            data_origin="generated",
+            path_label="generated-findings",
+        )
+    blocked = next(row for row in workspace["datasets"][0]["rows"] if row["entity"] == "NY-CTRS")
+    expected_detail = {
+        "Finding ID": blocked["finding_id"],
+        "Severity": blocked["severity"],
+        "Citations": " · ".join(blocked["citations"]),
+    }
+
+    script = f"""
+const fs = require("fs");
+const vm = require("vm");
+class Element {{
+  constructor(id = "") {{ this.id = id; this.children = []; this.listeners = {{}}; this._text = ""; this.value = ""; this.dataset = {{}}; this.classList = {{ add() {{}} }}; }}
+  get textContent() {{ return this._text; }}
+  set textContent(value) {{ this._text = String(value); this.children = []; }}
+  appendChild(child) {{ this.children.push(child); return child; }}
+  append(...children) {{ children.forEach((child) => this.appendChild(child)); }}
+  addEventListener(name, handler) {{ (this.listeners[name] ||= []).push(handler); }}
+  trigger(name, event = {{}}) {{ for (const handler of this.listeners[name] || []) handler(event); }}
+  setAttribute() {{}}
+}}
+const elements = new Map();
+const byId = (id) => elements.get(id) || (elements.set(id, new Element(id)), elements.get(id));
+const document = {{
+  getElementById: byId,
+  createElement: () => new Element(),
+  createDocumentFragment: () => new Element(),
+  createTextNode: (text) => {{ const node = new Element(); node.textContent = text; return node; }},
+  querySelector: () => new Element(),
+}};
+const source = fs.readFileSync({json.dumps(str(WEB_DIR / "renderer-shell" / "app.js"))}, "utf8")
+  .replace(/init\\(\\)\\.catch\\([\\s\\S]*$/, "")
+  + "\\nglobalThis.__app = {{ state, normalizeWorkspaceBundle, renderTable, bindFilterHandlers, bindExportHandlers, flattenRows, filteredRows }};";
+const context = {{ document, Node: Element, window: {{ setTimeout: () => 0, clearTimeout: () => {{}} }}, console, URLSearchParams, localStorage: {{ getItem: () => null, setItem: () => {{}} }} }};
+vm.runInNewContext(source, context);
+const workspace = {json.dumps(workspace)};
+const {{ state, normalizeWorkspaceBundle, renderTable, bindFilterHandlers, bindExportHandlers, flattenRows, filteredRows }} = context.__app;
+const payload = normalizeWorkspaceBundle(workspace);
+[
+  "table-head", "table-body", "result-count", "detail-content", "clear-filters",
+  "filter-entity", "filter-period", "filter-family", "filter-source", "filter-confidence",
+  "filter-confidence-value", "export-json"
+].forEach(byId);
+state.datasets = payload.datasets;
+state.selectedDatasetId = payload.datasets[0].id;
+state.config = {{ artifactBaseUrl: "/artifacts" }};
+state.filters = {{ entity: "", period: "", family: "", source: "", minConfidence: 0 }};
+bindFilterHandlers();
+bindExportHandlers();
+renderTable();
+const readiness = payload.datasets[0].rows.find((row) => row.entity === "OR-PERS");
+if (!readiness || readiness.finding_id !== "finding:OR-PERS:FY2024:extraction-readiness") {{
+  throw new Error("readiness finding was not rendered in workspace rows");
+}}
+byId("filter-entity").value = "NY-CTRS";
+byId("filter-entity").trigger("input");
+if (filteredRows().length !== 1 || filteredRows()[0].entity !== "NY-CTRS") {{
+  throw new Error("entity filter did not isolate blocked finding");
+}}
+const applyFilter = (id, excluding, matching, label) => {{
+  byId(id).value = excluding;
+  byId(id).trigger("input");
+  if (filteredRows().length !== 0) throw new Error(`${{label}} filter did not exclude the selected finding`);
+  byId(id).value = matching;
+  byId(id).trigger("input");
+  if (filteredRows().length !== 1 || filteredRows()[0].entity !== "NY-CTRS") {{
+    throw new Error(`${{label}} filter did not restore the selected finding`);
+  }}
+}};
+applyFilter("filter-period", "FY2023", "FY2024", "period");
+applyFilter("filter-family", "funded_status", "extraction_quality", "metric-family");
+applyFilter("filter-confidence", "1.01", "0.5", "confidence");
+const exported = flattenRows(filteredRows())[0];
+for (const field of ["finding_id", "severity", "provenance_refs", "citations", "source_document", "evidence_refs"]) {{
+  if (!(field in exported) || exported[field] === "") throw new Error(`export missing ${{field}}`);
+}}
+byId("table-body").children[0].trigger("click");
+const detail = byId("detail-content").children[0];
+const detailEntries = Object.fromEntries(detail.children.map((item) => [item.children[0].textContent, item.children[1].textContent]));
+const expectedDetail = {json.dumps(expected_detail)};
+for (const [label, expected] of Object.entries(expectedDetail)) {{
+  if (detailEntries[label] !== expected) throw new Error(`${{label}}: expected ${{expected}}, got ${{detailEntries[label]}}`);
+}}
+"""
+    subprocess.run(["node", "-e", script], check=True, cwd=ROOT)
+
+
+def _sample_artifact(**overrides: object) -> dict[str, object]:
+    sample = json.loads(
+        (
+            ROOT / "docs" / "data" / "reviewable-findings" / "extraction-quality-dashboard.json"
+        ).read_text(encoding="utf-8")
+    )
+    sample["findings"][0].update(overrides)
+    return sample
+
+
+def test_findings_adapter_splits_locator_refs_into_document_and_fragment() -> None:
+    row = findings_workspace_adapter.finding_to_workspace_row(
+        {
+            "finding_id": "finding:a",
+            "provenance_refs": ["report.pdf#page=52"],
+            "citations": ["Report p.52"],
+        }
+    )
+    assert row["provenance"] == {"source_document": "report.pdf", "evidence_refs": ["page=52"]}
+    assert row["citations"] == ["Report p.52"]
+
+
+def test_findings_adapter_preserves_validated_finding_id_exactly() -> None:
+    ids = [
+        findings_workspace_adapter.finding_to_workspace_row(
+            {"finding_id": finding_id, "provenance_refs": ["doc:x#page=1"]}
+        )["finding_id"]
+        for finding_id in ("finding:a", " finding:a")
+    ]
+    assert ids == ["finding:a", " finding:a"]
+
+
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf")])
+def test_findings_adapter_rejects_non_finite_values(bad_value: float) -> None:
+    finite = findings_workspace_adapter.findings_envelope_to_workspace_bundle(
+        _sample_artifact(), data_origin="fixture"
+    )
+    assert finite["datasets"][0]["rows"][0]["value"] == 0.81
+    with pytest.raises(ValueError, match="value must be a finite number"):
+        findings_workspace_adapter.findings_envelope_to_workspace_bundle(
+            _sample_artifact(value=bad_value), data_origin="fixture"
+        )
+
+
+def test_findings_origin_labels_whitespace_only_sample_copy_as_fixture(tmp_path: Path) -> None:
+    sample_text = web_serve_local.CHECKED_IN_FINDINGS_SAMPLE.read_text(encoding="utf-8")
+    copy = tmp_path / "copy.json"
+    copy.write_text(sample_text + "\n\n", encoding="utf-8")
+    assert web_serve_local.findings_data_origin(copy, None) == "fixture"
+
+    different = tmp_path / "generated.json"
+    different.write_text(json.dumps(_sample_artifact(value=0.5)), encoding="utf-8")
+    assert web_serve_local.findings_data_origin(different, None) == "generated"
+
+
+def test_findings_origin_raises_when_sample_cannot_be_compared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    candidate = tmp_path / "candidate.json"
+    candidate.write_text(json.dumps(_sample_artifact()), encoding="utf-8")
+    monkeypatch.setattr(
+        web_serve_local, "CHECKED_IN_FINDINGS_SAMPLE", tmp_path / "missing-sample.json"
+    )
+    with pytest.raises(ValueError, match="cannot compare"):
+        web_serve_local.findings_data_origin(candidate, None)
 
 
 def test_fixture_guard_refuses_generated_bundle(tmp_path: Path) -> None:

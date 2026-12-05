@@ -19,11 +19,15 @@ from typing import Any, BinaryIO
 from urllib.parse import unquote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from findings_workspace_adapter import load_findings_workspace_bundle  # noqa: E402
 from workspace_contract import validate_workspace_bundle  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 WEB_ROOT = ROOT / "apps" / "web"
 ALLOWED_ORIGINS = frozenset({"generated", "live"})
+CHECKED_IN_FINDINGS_SAMPLE = (
+    ROOT / "docs" / "data" / "reviewable-findings" / "extraction-quality-dashboard.json"
+)
 CSP_HEADER = (
     "default-src 'self'; "
     "script-src 'self'; "
@@ -246,13 +250,52 @@ def make_handler(
     return InPerimeterWorkspaceHandler
 
 
+def is_checked_in_findings_sample(path: Path) -> bool:
+    """Return True when ``path`` is (a copy of) the checked-in findings sample.
+
+    Copies are matched on decoded JSON content, so whitespace-only edits still count
+    as the fixture. Raises ``ValueError`` when the sample itself cannot be compared.
+    """
+    if path.resolve() == CHECKED_IN_FINDINGS_SAMPLE.resolve():
+        return True
+    try:
+        candidate = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        # Unreadable or non-JSON input cannot be the sample; the adapter reports it.
+        return False
+    try:
+        sample = json.loads(CHECKED_IN_FINDINGS_SAMPLE.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(
+            f"cannot compare {path} with the checked-in fixture sample "
+            f"{CHECKED_IN_FINDINGS_SAMPLE}: {exc}"
+        ) from exc
+    return bool(candidate == sample)
+
+
+def findings_data_origin(path: Path, requested: str | None) -> str:
+    """Resolve the data_origin label for a findings file; the sample is always fixture."""
+    if is_checked_in_findings_sample(path):
+        if requested not in (None, "fixture"):
+            raise ValueError(
+                f"{path} is the checked-in fixture sample; it cannot be labelled {requested}"
+            )
+        return "fixture"
+    return requested or "generated"
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    bundle_group = parser.add_mutually_exclusive_group(required=True)
+    bundle_group.add_argument(
         "--bundle",
-        required=True,
         type=Path,
         help="Generated or live workspace JSON bundle to serve as /data/workspace.json.",
+    )
+    bundle_group.add_argument(
+        "--findings",
+        type=Path,
+        help="Reviewable findings envelope JSON to convert and serve as /data/workspace.json.",
     )
     parser.add_argument(
         "--web-root",
@@ -282,12 +325,40 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Allow fixture bundles for dry-run demos; real-data review should omit this.",
     )
+    parser.add_argument(
+        "--findings-data-origin",
+        choices=("generated", "live", "fixture"),
+        default=None,
+        help=(
+            "data_origin for --findings conversion; defaults to generated, or fixture for the "
+            "checked-in sample artifact (which also requires --allow-fixture-demo)."
+        ),
+    )
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
-    bundle = load_workspace_bundle(args.bundle, allow_fixture_demo=args.allow_fixture_demo)
+    if args.findings is not None:
+        try:
+            data_origin = findings_data_origin(args.findings, args.findings_data_origin)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if data_origin == "fixture" and not args.allow_fixture_demo:
+            print(
+                "error: --findings with data_origin fixture requires --allow-fixture-demo",
+                file=sys.stderr,
+            )
+            return 2
+        bundle = load_findings_workspace_bundle(
+            args.findings,
+            data_origin=data_origin,
+        )
+        bundle_path = args.findings
+    else:
+        bundle = load_workspace_bundle(args.bundle, allow_fixture_demo=args.allow_fixture_demo)
+        bundle_path = args.bundle
     config = build_runtime_config(artifact_base_url=args.artifact_base_url)
     handler = make_handler(
         web_root=args.web_root,
@@ -299,7 +370,8 @@ def main() -> int:
     server = server_type((args.host, args.port), handler)
     url_host = f"[{args.host}]" if ":" in args.host else args.host
     print(f"serving in-perimeter workspace at http://{url_host}:{args.port}/")
-    print(f"bundle: {args.bundle} (data_origin={bundle['data_origin']})")
+    label = "findings" if args.findings is not None else "bundle"
+    print(f"{label}: {bundle_path} (data_origin={bundle['data_origin']})")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

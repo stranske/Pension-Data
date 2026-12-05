@@ -71,6 +71,10 @@ Open `apps/web/index.html` in a browser or run a static file server.
 - Use `scripts/web/serve_local.py --bundle <generated-or-live-workspace.json>` for
   a loopback-only review where the app loads the generated bundle at
   `/data/workspace.json`.
+- Use `scripts/web/serve_local.py --findings <reviewable-findings.json>` to convert a
+  validated `pension_data.reviewable_findings` envelope into that same workspace path.
+  Add `--findings-data-origin fixture --allow-fixture-demo` when reviewing the checked-in
+  contract sample at `docs/data/reviewable-findings/extraction-quality-dashboard.json`.
 - Mutable paths (`/data/`, `/config/`, and configured artifact mounts) are always
   fetched network-first. `serve_local` and deploy endpoints send
   `Cache-Control: no-store`, so a fresh review run replaces stale numbers instead
