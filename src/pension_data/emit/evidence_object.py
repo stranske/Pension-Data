@@ -159,9 +159,7 @@ def _locator_payload(reference: EvidenceReference) -> dict[str, object]:
     snippet_anchor = reference.snippet_anchor
     if page_number is not None:
         if page_number < 1:
-            raise ValueError(
-                f"invalid one-based page in evidence ref '{reference.raw_ref}'"
-            )
+            raise ValueError(f"invalid one-based page in evidence ref '{reference.raw_ref}'")
         locator["page"] = page_number - 1
     if section_hint is not None:
         locator["section"] = section_hint
