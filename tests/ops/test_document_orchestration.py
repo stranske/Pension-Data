@@ -287,6 +287,61 @@ def test_consultant_engagement_orchestration_import_selects_staging_row(tmp_path
     )
 
 
+def test_consultant_engagements_keep_each_document_provenance_for_shared_plan_period(
+    tmp_path: Path,
+) -> None:
+    from pension_data.db.consultant_engagement_import import (
+        import_consultant_engagements_from_run,
+    )
+    from pension_data.db.strategy import connect_database, resolve_database_config
+
+    document_a = _job(
+        source_url="https://example.org/ca-2024-a.pdf",
+        fetched_at="2026-03-03T00:00:00Z",
+        source_document_id="doc:ca:2024:a",
+        content=b"doc-a",
+    )
+    document_b = replace(
+        _job(
+            source_url="https://example.org/ca-2024-b.pdf",
+            fetched_at="2026-03-04T00:00:00Z",
+            source_document_id="doc:ca:2024:b",
+            content=b"doc-b",
+        ),
+        effective_date="2024-07-31",
+        ingestion_date="2026-03-04",
+    )
+    run_id = "run-consultant-two-documents"
+    run_document_orchestration(
+        documents=[document_a, document_b],
+        parser=_parser,
+        state=DocumentOrchestrationState(),
+        run_id=run_id,
+        max_retries_per_stage=1,
+        output_root=tmp_path,
+    )
+    run_dir = tmp_path / "document_orchestration" / run_id
+    database_url = f"sqlite:///{tmp_path / 'staging.sqlite'}"
+    assert import_consultant_engagements_from_run(run_dir, database_url=database_url) == 2
+    assert import_consultant_engagements_from_run(run_dir, database_url=database_url) == 0
+
+    connection = connect_database(resolve_database_config(database_url=database_url))
+    try:
+        stored = connection.execute("""
+            SELECT consultant_name, source_document_id, effective_date,
+                   ingestion_date, benchmark_version
+            FROM staging_consultant_engagements
+            ORDER BY source_document_id
+            """).fetchall()
+    finally:
+        connection.close()
+
+    assert stored == [
+        ("Mercer", "doc:ca:2024:a", "2024-06-30", "2026-03-03", "v1"),
+        ("Mercer", "doc:ca:2024:b", "2024-07-31", "2026-03-04", "v1"),
+    ]
+
+
 def test_document_order_does_not_change_orchestration_outputs() -> None:
     first_doc = _job(
         source_url="https://example.org/ca-a-2024.pdf",
