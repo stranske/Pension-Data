@@ -106,7 +106,11 @@ family, entity, and period fields the static UI and LangChain explain/compare fl
 Loopback browser review for generated or fixture-labelled artifacts:
 
 ```bash
+# Checked-in contract sample (label: fixture demo)
 python scripts/web/serve_local.py --findings docs/data/reviewable-findings/extraction-quality-dashboard.json --findings-data-origin fixture --allow-fixture-demo
+
+# Generator-produced artifact (label: generated)
+python scripts/web/serve_local.py --findings /tmp/extraction-quality.generated.json
 ```
 
 Use `--findings` with a generator-produced JSON file and the default `--findings-data-origin generated`
