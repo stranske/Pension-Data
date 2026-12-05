@@ -1329,6 +1329,7 @@ def run_document_orchestration(
         queue_rows = list(queue_by_row.values())
         validation_warnings += len(queue_rows)
 
+        benchmark_version = "v1"
         artifacts = build_extraction_persistence_artifacts(
             funded_actuarial_rows=funded_rows_for_publish,
             funded_actuarial_diagnostics=funded_diagnostics,
@@ -1351,7 +1352,7 @@ def run_document_orchestration(
                 source_document_id=item.source_document_id,
                 source_url=item.source_url,
             ),
-            benchmark_version="v1",
+            benchmark_version=benchmark_version,
         )
         core_rows = artifacts["staging_core_metrics_rows"]
         assert isinstance(core_rows, list)
@@ -1439,7 +1440,16 @@ def run_document_orchestration(
             financial_flow_rows.extend(_serialize_dataclass_rows([financial_flow_row]))
         risk_exposure_rows.extend(_serialize_dataclass_rows(risk_rows))
         consultant_entity_rows.extend(_serialize_dataclass_rows(consultant_entities))
-        consultant_engagement_rows.extend(_serialize_dataclass_rows(consultant_engagements))
+        consultant_engagement_rows.extend(
+            {
+                **row,
+                "source_document_id": item.source_document_id,
+                "effective_date": item.effective_date,
+                "ingestion_date": item.ingestion_date,
+                "benchmark_version": benchmark_version,
+            }
+            for row in _serialize_dataclass_rows(consultant_engagements)
+        )
         consultant_recommendation_rows.extend(_serialize_dataclass_rows(consultant_recommendations))
         consultant_attribution_rows.extend(_serialize_dataclass_rows(consultant_attributions))
         lifecycle_event_rows.extend(_serialize_dataclass_rows(lifecycle_rows))
