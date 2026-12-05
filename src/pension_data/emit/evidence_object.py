@@ -147,12 +147,20 @@ def _grounded_excerpt(
 
 
 def _locator_payload(reference: EvidenceReference) -> dict[str, object]:
+    """Map parsed evidence locators to the emitted evidence-object shape.
+
+    Internal ``p.N`` anchors are one-based throughout parsing; emitted
+    ``locator.page`` is zero-based per ``stranske/Workflows``
+    ``docs/contracts/tracked-variable-v1.md``.
+    """
     locator: dict[str, object] = {}
     page_number = reference.page_number
     section_hint = reference.section_hint
     snippet_anchor = reference.snippet_anchor
     if page_number is not None:
-        locator["page"] = page_number
+        if page_number < 1:
+            raise ValueError(f"invalid one-based page in evidence ref '{reference.raw_ref}'")
+        locator["page"] = page_number - 1
     if section_hint is not None:
         locator["section"] = section_hint
     if snippet_anchor is not None:

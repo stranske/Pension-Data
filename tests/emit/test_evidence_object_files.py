@@ -185,6 +185,68 @@ def test_long_text_excerpt_is_bounded_around_selected_metric() -> None:
     assert "Funded ratio 76.8%" in emitted[0]["excerpt"]
 
 
+def test_locator_page_is_zero_based() -> None:
+    text_emitted = build_evidence_objects(
+        run_id="run",
+        core_rows=[
+            {
+                "fact_id": "fact:text",
+                "metric_name": "funded_ratio",
+                "source_document_id": "document:one",
+                "extraction_method": "text_pattern",
+                "evidence_refs": ["p.1#text"],
+            }
+        ],
+        source_evidence={
+            "table_rows": [],
+            "text_blocks": [{"excerpt": "Funded ratio 76.8%.", "evidence_ref": "p.1#text"}],
+        },
+        pension_entity_ref="pension:ca_pers",
+    )
+    assert text_emitted[0]["locator"]["page"] == 0
+
+    table_emitted = build_evidence_objects(
+        run_id="run",
+        core_rows=[
+            {
+                "fact_id": "fact:table",
+                "metric_name": "aal_usd",
+                "source_document_id": "document:one",
+                "extraction_method": "table_lookup",
+                "evidence_refs": ["p.3#table"],
+            }
+        ],
+        source_evidence={
+            "table_rows": [
+                {"label": "AAL", "value": "$607.5 million", "evidence_ref": "p.3#table"}
+            ],
+            "text_blocks": [],
+        },
+        pension_entity_ref="pension:ca_pers",
+    )
+    assert table_emitted[0]["locator"]["page"] == 2
+
+
+def test_locator_page_rejects_page_zero_reference() -> None:
+    row = {
+        "fact_id": "fact:bad",
+        "metric_name": "funded_ratio",
+        "source_document_id": "document:one",
+        "extraction_method": "text_pattern",
+        "evidence_refs": ["p.0#text"],
+    }
+    with pytest.raises(ValueError, match="p\\.0#text"):
+        build_evidence_objects(
+            run_id="run",
+            core_rows=[row],
+            source_evidence={
+                "table_rows": [],
+                "text_blocks": [{"excerpt": "Funded ratio 76.8%.", "evidence_ref": "p.0#text"}],
+            },
+            pension_entity_ref="pension:ca_pers",
+        )
+
+
 def test_missing_grounded_excerpt_is_rejected() -> None:
     row = {
         "fact_id": "fact:funded",
