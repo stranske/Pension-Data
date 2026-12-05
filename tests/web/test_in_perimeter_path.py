@@ -729,3 +729,92 @@ for (const bad of [
         text=True,
         cwd=ROOT,
     )
+
+
+FINDINGS_SAMPLE = (
+    ROOT / "docs" / "data" / "reviewable-findings" / "extraction-quality-dashboard.json"
+)
+
+
+def _patch_server(monkeypatch: pytest.MonkeyPatch) -> tuple[Mock, Mock]:
+    make_handler = Mock(wraps=serve_local.make_handler)
+    server = Mock()
+    monkeypatch.setattr(serve_local, "make_handler", make_handler)
+    monkeypatch.setattr(serve_local, "ThreadingHTTPServer", server)
+    return make_handler, server
+
+
+def test_findings_fixture_without_demo_permission_does_not_start_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_handler, server = _patch_server(monkeypatch)
+    for extra in ([], ["--findings-data-origin", "fixture"]):
+        monkeypatch.setattr(
+            sys, "argv", [str(SERVE_LOCAL_PATH), "--findings", str(FINDINGS_SAMPLE), *extra]
+        )
+        assert serve_local.main() == 2
+    make_handler.assert_not_called()
+    server.assert_not_called()
+
+
+def test_findings_sample_copy_cannot_be_labelled_generated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copy = tmp_path / "findings.json"
+    copy.write_bytes(FINDINGS_SAMPLE.read_bytes())
+    make_handler, server = _patch_server(monkeypatch)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(SERVE_LOCAL_PATH),
+            "--findings",
+            str(copy),
+            "--findings-data-origin",
+            "generated",
+            "--allow-fixture-demo",
+        ],
+    )
+    assert serve_local.main() == 2
+    server.assert_not_called()
+
+
+def test_findings_fixture_with_demo_permission_serves_converted_bundle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    make_handler, _server = _patch_server(monkeypatch)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(SERVE_LOCAL_PATH),
+            "--findings",
+            str(FINDINGS_SAMPLE),
+            "--findings-data-origin",
+            "fixture",
+            "--allow-fixture-demo",
+        ],
+    )
+    assert serve_local.main() == 0
+    bundle = make_handler.call_args.kwargs["workspace_bundle"]
+    assert bundle["data_origin"] == "fixture"
+    assert bundle["datasets"][0]["rows"][0]["finding_id"]
+
+
+def test_bundle_and_findings_are_mutually_exclusive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(SERVE_LOCAL_PATH),
+            "--bundle",
+            str(_generated_bundle(tmp_path)),
+            "--findings",
+            str(FINDINGS_SAMPLE),
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        serve_local.parse_args()
+    assert exc.value.code == 2
