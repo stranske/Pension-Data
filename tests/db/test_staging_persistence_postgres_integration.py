@@ -16,9 +16,12 @@ from pension_data.db import staging_persistence
 from pension_data.db.migrations_runner import apply_migrations
 from pension_data.db.staging_persistence import (
     _STAGING_CORE_METRIC_COLUMNS,
+    _canonical_instant,
     _row_values,
     _same_assertion,
     _same_assertion_source,
+    map_consultant_engagement_artifact_to_staging_row,
+    persist_staging_consultant_engagements,
     persist_staging_core_metrics,
 )
 from pension_data.db.strategy import DatabaseDialect, connect_database, resolve_database_config
@@ -64,6 +67,35 @@ def _reset_plan_rows(connection: Any, *plan_ids: str) -> None:
     for plan_id in plan_ids:
         connection.execute("DELETE FROM staging_core_metrics WHERE plan_id = %s", (plan_id,))
     connection.commit()
+
+
+def _reset_consultant_engagement_rows(connection: Any, *plan_ids: str) -> None:
+    for plan_id in plan_ids:
+        connection.execute(
+            "DELETE FROM staging_consultant_engagements WHERE plan_id = %s",
+            (plan_id,),
+        )
+    connection.commit()
+
+
+def _consultant_engagement_pg_row(*, plan_id: str = "CA-PERS") -> dict[str, object]:
+    return map_consultant_engagement_artifact_to_staging_row(
+        {
+            "plan_id": plan_id,
+            "plan_period": "FY2024",
+            "consultant_name": "Mercer",
+            "consultant_canonical_id": "consultant:mercer",
+            "linkage_status": "resolved",
+            "role_description": "Investment consultant",
+            "is_disclosed": True,
+            "confidence": 0.86,
+            "evidence_refs": ["p.20"],
+        },
+        effective_date="2024-06-30T00:00:00Z",
+        ingestion_date="2026-03-03T00:00:00Z",
+        benchmark_version="v1",
+        source_document_id="doc:ca:2024:v1",
+    )
 
 
 def test_staging_core_metric_rows_roundtrip_on_postgres() -> None:
@@ -1175,3 +1207,81 @@ def test_audit_evidence_decimal_precision_restatement_retry_is_idempotent(
         assert connection.execute(snapshot_sql).fetchall() == before_retry
     finally:
         connection.close()
+
+
+def test_consultant_engagement_persistence_roundtrip_and_retry_on_postgres() -> None:
+    connection = _postgres_connection()
+    row = _consultant_engagement_pg_row()
+    try:
+        _reset_consultant_engagement_rows(connection, "CA-PERS")
+        inserted = persist_staging_consultant_engagements(
+            connection,
+            dialect="postgresql",
+            rows=[row],
+        )
+        stored = connection.execute(
+            """
+            SELECT engagement_id, plan_id, plan_period, consultant_name, role_description,
+                   relationship_completeness, source_document_id, effective_date,
+                   ingestion_date, benchmark_version
+            FROM staging_consultant_engagements
+            WHERE engagement_id = %s
+            """,
+            (row["engagement_id"],),
+        ).fetchone()
+        repeated = persist_staging_consultant_engagements(
+            connection,
+            dialect="postgresql",
+            rows=[row],
+        )
+        count = connection.execute(
+            "SELECT COUNT(*) FROM staging_consultant_engagements WHERE plan_id = %s",
+            ("CA-PERS",),
+        ).fetchone()[0]
+    finally:
+        connection.close()
+
+    assert inserted == 1
+    assert stored[:7] == (
+        row["engagement_id"],
+        "CA-PERS",
+        "FY2024",
+        "Mercer",
+        "Investment consultant",
+        "complete",
+        "doc:ca:2024:v1",
+    )
+    assert _canonical_instant(stored[7]) == _canonical_instant(row["effective_date"])
+    assert _canonical_instant(stored[8]) == _canonical_instant(row["ingestion_date"])
+    assert stored[9] == "v1"
+    assert repeated == 0
+    assert count == 1
+
+
+def test_consultant_engagement_invalid_batch_leaves_prior_rows_on_postgres() -> None:
+    connection = _postgres_connection()
+    valid = _consultant_engagement_pg_row(plan_id="CA-PERS-ROLLBACK")
+    invalid = {**valid, "role_description": ""}
+    try:
+        _reset_consultant_engagement_rows(connection, "CA-PERS-ROLLBACK")
+        assert (
+            persist_staging_consultant_engagements(
+                connection,
+                dialect="postgresql",
+                rows=[valid],
+            )
+            == 1
+        )
+        with pytest.raises(ValueError, match="requires non-empty role_description"):
+            persist_staging_consultant_engagements(
+                connection,
+                dialect="postgresql",
+                rows=[valid, invalid],
+            )
+        count = connection.execute(
+            "SELECT COUNT(*) FROM staging_consultant_engagements WHERE plan_id = %s",
+            ("CA-PERS-ROLLBACK",),
+        ).fetchone()[0]
+    finally:
+        connection.close()
+    assert count == 1

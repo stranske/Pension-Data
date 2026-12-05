@@ -82,6 +82,7 @@ Repository = "https://github.com/stranske/Pension-Data"
 one-pdf-pilot = "pension_data.ops.one_pdf_pilot_cli:main"
 pension-data-serve = "pension_data.api.app:run"
 reviewable-findings-artifact = "pension_data.langchain.review_artifact_cli:main"
+import-staging-consultant-engagements = "pension_data.db.consultant_engagement_import:import_consultant_engagements_cli"
 
 [tool.setuptools.packages.find]
 where = ["src"]

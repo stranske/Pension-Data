@@ -316,3 +316,232 @@ def persist_staging_core_metrics(
         raise
     connection.commit()
     return inserted
+
+
+_STAGING_CONSULTANT_ENGAGEMENT_COLUMNS: tuple[str, ...] = (
+    "engagement_id",
+    "plan_id",
+    "plan_period",
+    "consultant_name",
+    "role_description",
+    "recommendation_topic",
+    "recommendation_text",
+    "attribution_outcome",
+    "relationship_completeness",
+    "effective_date",
+    "ingestion_date",
+    "benchmark_version",
+    "source_document_id",
+)
+
+_CONSULTANT_ENGAGEMENT_TEMPORAL_COLUMNS: frozenset[str] = frozenset(
+    {"effective_date", "ingestion_date"}
+)
+
+
+def _require_non_empty_text(row: Mapping[str, object], field: str) -> str:
+    value = row.get(field)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"consultant engagement row requires non-empty {field}")
+    return value.strip()
+
+
+def stable_consultant_engagement_id(
+    *,
+    plan_id: str,
+    plan_period: str,
+    consultant_canonical_id: str,
+    source_document_id: str,
+) -> str:
+    """Return the stable primary key for a consultant engagement staging row."""
+    from pension_data.extract.common.ids import stable_id
+
+    return stable_id(
+        "engagement",
+        plan_id,
+        plan_period,
+        consultant_canonical_id,
+        source_document_id,
+    )
+
+
+def _engagement_id(
+    *,
+    plan_id: str,
+    plan_period: str,
+    consultant_canonical_id: str,
+    source_document_id: str,
+) -> str:
+    return stable_consultant_engagement_id(
+        plan_id=plan_id,
+        plan_period=plan_period,
+        consultant_canonical_id=consultant_canonical_id,
+        source_document_id=source_document_id,
+    )
+
+
+def _relationship_completeness_from_artifact(row: Mapping[str, object]) -> str:
+    linkage_status = row.get("linkage_status")
+    if linkage_status == "ambiguous":
+        return "partial"
+    if linkage_status == "not_disclosed":
+        return "not_disclosed"
+    if row.get("is_disclosed") is False:
+        return "not_disclosed"
+    return "complete"
+
+
+def map_consultant_engagement_artifact_to_staging_row(
+    artifact_row: Mapping[str, object],
+    *,
+    effective_date: str,
+    ingestion_date: str,
+    benchmark_version: str,
+    source_document_id: str,
+) -> dict[str, object]:
+    """Map a document-orchestration engagement artifact dict into a staging table row."""
+    plan_id = _require_non_empty_text(artifact_row, "plan_id")
+    plan_period = _require_non_empty_text(artifact_row, "plan_period")
+    consultant_name = _require_non_empty_text(artifact_row, "consultant_name")
+    consultant_canonical_id = _require_non_empty_text(artifact_row, "consultant_canonical_id")
+    role_description = _require_non_empty_text(artifact_row, "role_description")
+    resolved_source_document_id = source_document_id.strip()
+    if not resolved_source_document_id:
+        raise ValueError("consultant engagement row requires non-empty source_document_id")
+    resolved_effective_date = effective_date.strip()
+    resolved_ingestion_date = ingestion_date.strip()
+    resolved_benchmark_version = benchmark_version.strip()
+    if not resolved_effective_date:
+        raise ValueError("consultant engagement row requires non-empty effective_date")
+    if not resolved_ingestion_date:
+        raise ValueError("consultant engagement row requires non-empty ingestion_date")
+    if not resolved_benchmark_version:
+        raise ValueError("consultant engagement row requires non-empty benchmark_version")
+    return {
+        "engagement_id": _engagement_id(
+            plan_id=plan_id,
+            plan_period=plan_period,
+            consultant_canonical_id=consultant_canonical_id,
+            source_document_id=resolved_source_document_id,
+        ),
+        "plan_id": plan_id,
+        "plan_period": plan_period,
+        "consultant_name": consultant_name,
+        "role_description": role_description,
+        "recommendation_topic": None,
+        "recommendation_text": None,
+        "attribution_outcome": None,
+        "relationship_completeness": _relationship_completeness_from_artifact(artifact_row),
+        "effective_date": resolved_effective_date,
+        "ingestion_date": resolved_ingestion_date,
+        "benchmark_version": resolved_benchmark_version,
+        "source_document_id": resolved_source_document_id,
+    }
+
+
+def _consultant_engagement_row_values(row: Mapping[str, object]) -> tuple[object, ...]:
+    values: list[object] = []
+    for column in _STAGING_CONSULTANT_ENGAGEMENT_COLUMNS:
+        if column == "engagement_id" and row.get("engagement_id") is None:
+            plan_id = _require_non_empty_text(row, "plan_id")
+            plan_period = _require_non_empty_text(row, "plan_period")
+            consultant_canonical_id = _require_non_empty_text(row, "consultant_canonical_id")
+            source_document_id = _require_non_empty_text(row, "source_document_id")
+            values.append(
+                _engagement_id(
+                    plan_id=plan_id,
+                    plan_period=plan_period,
+                    consultant_canonical_id=consultant_canonical_id,
+                    source_document_id=source_document_id,
+                )
+            )
+            continue
+        if column in {
+            "recommendation_topic",
+            "recommendation_text",
+            "attribution_outcome",
+        }:
+            raw_value = row.get(column)
+            values.append(None if raw_value is None else str(raw_value).strip() or None)
+            continue
+        values.append(_require_non_empty_text(row, column))
+    return tuple(values)
+
+
+def _canonical_consultant_engagement_value(column: str, value: object) -> object:
+    if column in _CONSULTANT_ENGAGEMENT_TEMPORAL_COLUMNS:
+        return _canonical_instant(value)
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value.strip()
+    return value
+
+
+def _same_consultant_engagement(existing: Any, candidate_values: tuple[object, ...]) -> bool:
+    return all(
+        _canonical_consultant_engagement_value(
+            _STAGING_CONSULTANT_ENGAGEMENT_COLUMNS[index],
+            existing[index],
+        )
+        == _canonical_consultant_engagement_value(
+            _STAGING_CONSULTANT_ENGAGEMENT_COLUMNS[index],
+            candidate,
+        )
+        for index, candidate in enumerate(candidate_values)
+    )
+
+
+def persist_staging_consultant_engagements(
+    connection: Any,
+    *,
+    dialect: DatabaseDialect,
+    rows: Sequence[Mapping[str, object]],
+) -> int:
+    """Persist staged consultant engagement rows idempotently."""
+    if not rows:
+        return 0
+
+    placeholder = _placeholder(dialect)
+    placeholders = ", ".join(placeholder for _ in _STAGING_CONSULTANT_ENGAGEMENT_COLUMNS)
+    columns = ", ".join(_STAGING_CONSULTANT_ENGAGEMENT_COLUMNS)
+    insert_sql = (
+        f"INSERT INTO staging_consultant_engagements ({columns}) VALUES ({placeholders}) "
+        "ON CONFLICT (engagement_id) DO NOTHING"
+    )
+    select_sql = (
+        f"SELECT {columns} FROM staging_consultant_engagements "
+        f"WHERE engagement_id = {placeholder}"
+    )
+
+    normalized_rows: list[tuple[object, ...]] = []
+    seen_ids: dict[str, tuple[object, ...]] = {}
+    for row in rows:
+        values = _consultant_engagement_row_values(row)
+        engagement_id = str(values[0])
+        if engagement_id in seen_ids:
+            if not _same_consultant_engagement(seen_ids[engagement_id], values):
+                raise ValueError(f"conflicting duplicate engagement_id {engagement_id!r}")
+            continue
+        seen_ids[engagement_id] = values
+        normalized_rows.append(values)
+
+    inserted = 0
+    try:
+        for values in normalized_rows:
+            engagement_id = str(values[0])
+            cursor = connection.execute(insert_sql, values)
+            rowcount = max(cursor.rowcount, 0)
+            if rowcount:
+                inserted += rowcount
+                continue
+            existing = connection.execute(select_sql, (engagement_id,)).fetchone()
+            if existing is None:
+                continue
+            if not _same_consultant_engagement(existing, values):
+                raise ValueError(f"conflicting duplicate engagement_id {engagement_id!r}")
+    except Exception:
+        connection.rollback()
+        raise
+    connection.commit()
+    return inserted
