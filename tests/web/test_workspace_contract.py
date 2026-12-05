@@ -645,6 +645,29 @@ def test_findings_adapter_rejects_non_finite_values(bad_value: float) -> None:
         )
 
 
+def test_findings_origin_labels_whitespace_only_sample_copy_as_fixture(tmp_path: Path) -> None:
+    sample_text = web_serve_local.CHECKED_IN_FINDINGS_SAMPLE.read_text(encoding="utf-8")
+    copy = tmp_path / "copy.json"
+    copy.write_text(sample_text + "\n\n", encoding="utf-8")
+    assert web_serve_local.findings_data_origin(copy, None) == "fixture"
+
+    different = tmp_path / "generated.json"
+    different.write_text(json.dumps(_sample_artifact(value=0.5)), encoding="utf-8")
+    assert web_serve_local.findings_data_origin(different, None) == "generated"
+
+
+def test_findings_origin_raises_when_sample_cannot_be_compared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    candidate = tmp_path / "candidate.json"
+    candidate.write_text(json.dumps(_sample_artifact()), encoding="utf-8")
+    monkeypatch.setattr(
+        web_serve_local, "CHECKED_IN_FINDINGS_SAMPLE", tmp_path / "missing-sample.json"
+    )
+    with pytest.raises(ValueError, match="cannot compare"):
+        web_serve_local.findings_data_origin(candidate, None)
+
+
 def test_fixture_guard_refuses_generated_bundle(tmp_path: Path) -> None:
     base_dir = _copy_web_fixture(tmp_path)
     workspace_path = base_dir / "data" / "workspace.json"

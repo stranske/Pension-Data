@@ -251,13 +251,26 @@ def make_handler(
 
 
 def is_checked_in_findings_sample(path: Path) -> bool:
-    """Return True when ``path`` is (a copy of) the checked-in findings sample."""
+    """Return True when ``path`` is (a copy of) the checked-in findings sample.
+
+    Copies are matched on decoded JSON content, so whitespace-only edits still count
+    as the fixture. Raises ``ValueError`` when the sample itself cannot be compared.
+    """
+    if path.resolve() == CHECKED_IN_FINDINGS_SAMPLE.resolve():
+        return True
     try:
-        if path.resolve() == CHECKED_IN_FINDINGS_SAMPLE.resolve():
-            return True
-        return path.read_bytes() == CHECKED_IN_FINDINGS_SAMPLE.read_bytes()
-    except OSError:
+        candidate = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        # Unreadable or non-JSON input cannot be the sample; the adapter reports it.
         return False
+    try:
+        sample = json.loads(CHECKED_IN_FINDINGS_SAMPLE.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(
+            f"cannot compare {path} with the checked-in fixture sample "
+            f"{CHECKED_IN_FINDINGS_SAMPLE}: {exc}"
+        ) from exc
+    return bool(candidate == sample)
 
 
 def findings_data_origin(path: Path, requested: str | None) -> str:
