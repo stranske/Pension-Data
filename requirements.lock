@@ -284,6 +284,7 @@ truststore==0.10.5 ; sys_platform != 'emscripten'
 typing-extensions==4.16.0
     # via
     #   anthropic
+    #   anyio
     #   fastapi
     #   langchain-core
     #   langchain-protocol
