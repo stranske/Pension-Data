@@ -1,0 +1,57 @@
+{
+  "entity_type": "manager",
+  "entries": [
+    {
+      "aliases": [
+        "Reference Fund"
+      ],
+      "canonical_id": "manager:cik_0000000001",
+      "confidence": 1.0,
+      "native_keys": {
+        "name": "Reference Fund"
+      },
+      "registry_ids": {
+        "cik": "0000000001"
+      },
+      "resolved": true,
+      "supersedes_ids": []
+    },
+    {
+      "aliases": [
+        "Northbeam Capital Management LP",
+        "Northbeam Capital"
+      ],
+      "canonical_id": "manager:cik_0000000002",
+      "confidence": 1.0,
+      "native_keys": {
+        "name": "Northbeam Capital Management LP"
+      },
+      "registry_ids": {
+        "cik": "0000000002",
+        "crd": "999002"
+      },
+      "resolved": true,
+      "supersedes_ids": []
+    },
+    {
+      "aliases": [
+        "Summit Arc Advisors, LLC",
+        "Summit-Arc Advisors"
+      ],
+      "canonical_id": "manager:crd_999001",
+      "confidence": 1.0,
+      "native_keys": {
+        "name": "Summit Arc Advisors, LLC"
+      },
+      "registry_ids": {
+        "crd": "999001",
+        "sec_file_number": "801-99901"
+      },
+      "resolved": true,
+      "supersedes_ids": []
+    }
+  ],
+  "published_at": "2026-12-01T00:00:00+00:00",
+  "publisher": "stranske/Manager-Database",
+  "schema_version": "identity-map/v1"
+}
