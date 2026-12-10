@@ -67,6 +67,39 @@ def test_reader_refuses_unknown_version_and_type(tmp_path: Path) -> None:
     with pytest.raises(IdentityMapError, match=str(list_path)):
         load_identity_map(list_path)
 
+    bad_entries_type = dict(base)
+    bad_entries_type["entries"] = {}
+    entries_type_path = tmp_path / "bad-entries-type.json"
+    entries_type_path.write_text(json.dumps(bad_entries_type), encoding="utf-8")
+    with pytest.raises(IdentityMapError, match=str(entries_type_path)):
+        load_identity_map(entries_type_path)
+
+    bad_entry_shape = dict(base)
+    bad_entry_shape["entries"] = ["not-an-object"]
+    entry_shape_path = tmp_path / "bad-entry-shape.json"
+    entry_shape_path.write_text(json.dumps(bad_entry_shape), encoding="utf-8")
+    with pytest.raises(IdentityMapError, match=str(entry_shape_path)):
+        load_identity_map(entry_shape_path)
+
+    bad_canonical = dict(base)
+    bad_canonical["entries"] = [
+        {
+            "aliases": ["Example Manager"],
+            "canonical_id": "manager:bad id",
+        }
+    ]
+    canonical_path = tmp_path / "bad-canonical-id.json"
+    canonical_path.write_text(json.dumps(bad_canonical), encoding="utf-8")
+    with pytest.raises(IdentityMapError, match=str(canonical_path)):
+        load_identity_map(canonical_path)
+
+    missing_aliases = dict(base)
+    missing_aliases["entries"] = [{"canonical_id": "manager:cik_0000000001", "aliases": []}]
+    aliases_path = tmp_path / "missing-aliases.json"
+    aliases_path.write_text(json.dumps(missing_aliases), encoding="utf-8")
+    with pytest.raises(IdentityMapError, match=str(aliases_path)):
+        load_identity_map(aliases_path)
+
 
 def test_two_matching_entries_are_ambiguous() -> None:
     identity_map = load_identity_map(PINNED_MAP)
