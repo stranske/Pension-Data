@@ -1,6 +1,14 @@
 {
   "pins": [
     {
+      "name": "manager-database-identity-real-documents",
+      "repo": "stranske/Manager-Database",
+      "commit": "b1d05966e76296bf70292a830f2309b501b16b9c",
+      "command": ["bash", "scripts/emit_real_documents_identity_map.sh", "{output}"],
+      "artifact": "real_documents/identity-map-manager.json",
+      "sha256": "d6d68b5ade87569c0be5ea9b67a2c79c2bc0dd54704e6c26059542926c0fbe8c"
+    },
+    {
       "name": "manager-database-identity",
       "repo": "stranske/Manager-Database",
       "commit": "8b9e33ebed96bdcca8f349cee68b1644fbb4f688",
