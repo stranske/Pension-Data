@@ -21,6 +21,7 @@ PINNED_MAP = (
     / "real_documents"
     / "identity-map-manager.json"
 )
+PINS = ROOT / "tests" / "fixtures" / "upstream" / "PINS.json"
 EXPECTED_SHA256 = "f8f1041378a21e85715ff022099917a411baeff87fec08b57a479ac50445728f"
 
 
@@ -38,7 +39,26 @@ def test_manager_table_rows_match_the_page() -> None:
     for index, expected in enumerate(expected_names):
         row = rows[index]
         assert row.name == expected["printed_name"]
+        assert row.asset_class == "Equity"
         assert row.page == expected["page"]
+
+    ardian = next(row for row in rows if row.name.startswith("Ardian Early Secondary"))
+    assert ardian.name == "Ardian Early Secondary Fund  VI"
+    assert ardian.asset_class == "Other Assets"
+
+    garcia = next(row for row in rows if row.name == "Garcia Hamilton & Associates")
+    assert garcia.asset_class == "Fixed Income"
+
+
+def test_real_documents_identity_map_matches_pin() -> None:
+    pins = json.loads(PINS.read_text(encoding="utf-8"))
+    expected_sha = next(
+        pin["sha256"]
+        for pin in pins["pins"]
+        if pin["name"] == "manager-database-identity-real-documents"
+    )
+    digest = hashlib.sha256(PINNED_MAP.read_bytes()).hexdigest()
+    assert digest == expected_sha
 
 
 def test_real_report_managers_resolve_through_sec_map() -> None:

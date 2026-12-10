@@ -13,6 +13,8 @@ _ASSET_CLASSES: tuple[str, ...] = (
     "Private Equity",
     "Real Estate",
     "Hedge Fund",
+    "Other Assets",
+    "Cash & Cash Eq.",
     "Equity",
     "Cash",
 )
