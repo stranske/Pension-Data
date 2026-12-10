@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -130,13 +131,22 @@ def test_copied_normalizer_matches_vectors() -> None:
     assert digest == expected_sha
 
 
+def _test_function_exists(test_ref: str) -> None:
+    module_path, function_name = test_ref.split("::", 1)
+    module = importlib.import_module(module_path.replace("/", ".").removesuffix(".py"))
+    assert hasattr(module, function_name), test_ref
+    assert callable(getattr(module, function_name))
+
+
 def test_joins_file_declares_identity_join() -> None:
     payload = json.loads(JOINS.read_text(encoding="utf-8"))
     fixture_joins = [join for join in payload["joins"] if join.get("stage") == "fixtures"]
+    real_document_joins = [
+        join for join in payload["joins"] if join.get("stage") == "real_documents"
+    ]
     assert len(fixture_joins) == 1
-    join = fixture_joins[0]
-    assert join["upstream"] == "stranske/Manager-Database"
-    test_ref = join["test"]
-    assert test_ref.startswith("tests/interop/test_identity_join.py::")
-    function_name = test_ref.split("::", 1)[1]
-    assert function_name in globals()
+    assert len(real_document_joins) == 1
+
+    for join in (fixture_joins[0], real_document_joins[0]):
+        assert join["upstream"] == "stranske/Manager-Database"
+        _test_function_exists(join["test"])

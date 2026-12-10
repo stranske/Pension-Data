@@ -1,0 +1,176 @@
+{
+  "entity_type": "manager",
+  "entries": [
+    {
+      "aliases": [
+        "FRED ALGER MANAGEMENT, LLC"
+      ],
+      "canonical_id": "manager:cik_0000003520",
+      "confidence": 1.0,
+      "native_keys": {
+        "name": "FRED ALGER MANAGEMENT, LLC"
+      },
+      "registry_ids": {
+        "cik": "0000003520",
+        "crd": "106750",
+        "sec_file_number": "801-6709"
+      },
+      "resolved": true,
+      "supersedes_ids": []
+    },
+    {
+      "aliases": [
+        "ROBERT W. BAIRD & CO. INCORPORATED"
+      ],
+      "canonical_id": "manager:cik_0000810972",
+      "confidence": 1.0,
+      "native_keys": {
+        "name": "ROBERT W. BAIRD & CO. INCORPORATED"
+      },
+      "registry_ids": {
+        "cik": "0000810972",
+        "crd": "8158",
+        "sec_file_number": "801-7571"
+      },
+      "resolved": true,
+      "supersedes_ids": []
+    },
+    {
+      "aliases": [
+        "ARISTOTLE CAPITAL MANAGEMENT, LLC"
+      ],
+      "canonical_id": "manager:cik_0000860644",
+      "confidence": 1.0,
+      "native_keys": {
+        "name": "ARISTOTLE CAPITAL MANAGEMENT, LLC"
+      },
+      "registry_ids": {
+        "cik": "0000860644",
+        "crd": "109876",
+        "sec_file_number": "801-60014"
+      },
+      "resolved": true,
+      "supersedes_ids": []
+    },
+    {
+      "aliases": [
+        "WCM INVESTMENT MANAGEMENT, LLC"
+      ],
+      "canonical_id": "manager:cik_0001061186",
+      "confidence": 1.0,
+      "native_keys": {
+        "name": "WCM INVESTMENT MANAGEMENT, LLC"
+      },
+      "registry_ids": {
+        "cik": "0001061186",
+        "crd": "104702",
+        "sec_file_number": "801-11916"
+      },
+      "resolved": true,
+      "supersedes_ids": []
+    },
+    {
+      "aliases": [
+        "INTECH INVESTMENT MANAGEMENT LLC"
+      ],
+      "canonical_id": "manager:cik_0001086318",
+      "confidence": 1.0,
+      "native_keys": {
+        "name": "INTECH INVESTMENT MANAGEMENT LLC"
+      },
+      "registry_ids": {
+        "cik": "0001086318",
+        "crd": "119232",
+        "sec_file_number": "801-60987"
+      },
+      "resolved": true,
+      "supersedes_ids": []
+    },
+    {
+      "aliases": [
+        "RBC GLOBAL ASSET MANAGEMENT (U.S.) INC."
+      ],
+      "canonical_id": "manager:cik_0001179454",
+      "confidence": 1.0,
+      "native_keys": {
+        "name": "RBC GLOBAL ASSET MANAGEMENT (U.S.) INC."
+      },
+      "registry_ids": {
+        "cik": "0001179454",
+        "crd": "107173",
+        "sec_file_number": "801-20303"
+      },
+      "resolved": true,
+      "supersedes_ids": []
+    },
+    {
+      "aliases": [
+        "SSGA FUNDS MANAGEMENT, INC."
+      ],
+      "canonical_id": "manager:cik_0001257442",
+      "confidence": 1.0,
+      "native_keys": {
+        "name": "SSGA FUNDS MANAGEMENT, INC."
+      },
+      "registry_ids": {
+        "cik": "0001257442",
+        "crd": "111242",
+        "sec_file_number": "801-60103"
+      },
+      "resolved": true,
+      "supersedes_ids": []
+    },
+    {
+      "aliases": [
+        "ARTIO GLOBAL MANAGEMENT LLC"
+      ],
+      "canonical_id": "manager:cik_0001316367",
+      "confidence": 1.0,
+      "native_keys": {
+        "name": "ARTIO GLOBAL MANAGEMENT LLC"
+      },
+      "registry_ids": {
+        "cik": "0001316367"
+      },
+      "resolved": true,
+      "supersedes_ids": []
+    },
+    {
+      "aliases": [
+        "BEUTEL, GOODMAN & COMPANY LTD."
+      ],
+      "canonical_id": "manager:cik_0001361974",
+      "confidence": 1.0,
+      "native_keys": {
+        "name": "BEUTEL, GOODMAN & COMPANY LTD."
+      },
+      "registry_ids": {
+        "cik": "0001361974",
+        "crd": "135829",
+        "sec_file_number": "801-64420"
+      },
+      "resolved": true,
+      "supersedes_ids": []
+    },
+    {
+      "aliases": [
+        "WELLINGTON MANAGEMENT COMPANY LLP"
+      ],
+      "canonical_id": "manager:cik_0001633863",
+      "confidence": 1.0,
+      "native_keys": {
+        "name": "WELLINGTON MANAGEMENT COMPANY LLP"
+      },
+      "registry_ids": {
+        "cik": "0001633863",
+        "crd": "106595",
+        "sec_file_number": "801-15908"
+      },
+      "resolved": true,
+      "supersedes_ids": []
+    }
+  ],
+  "published_at": "2026-12-10T00:00:00+00:00",
+  "publisher": "stranske/Manager-Database",
+  "schema_version": "identity-map/v1"
+}

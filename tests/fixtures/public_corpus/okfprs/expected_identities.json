@@ -1,0 +1,78 @@
+{
+  "document_sha256": "f8f1041378a21e85715ff022099917a411baeff87fec08b57a479ac50445728f",
+  "page_zero_based": 84,
+  "names": [
+    {
+      "printed_name": "Chautauqua Capital Management",
+      "page": 84,
+      "expected_canonical_id": "manager:unresolved_chautauqua_capital_management",
+      "expected_resolved": false
+    },
+    {
+      "printed_name": "Chautauqua International Growth Requity QP Fund, LP",
+      "page": 84,
+      "expected_canonical_id": "manager:unresolved_chautauqua_international_growth_requity_qp_fund",
+      "expected_resolved": false
+    },
+    {
+      "printed_name": "WCM Investment Management",
+      "page": 84,
+      "expected_canonical_id": "manager:cik_0001061186",
+      "expected_resolved": true
+    },
+    {
+      "printed_name": "SSGA MSCI-ACWI US - NL (LIQP)",
+      "page": 84,
+      "expected_canonical_id": "manager:unresolved_ssga_msci_acwi_us_nl_liqp",
+      "expected_resolved": false
+    },
+    {
+      "printed_name": "RBC GAM Emerging Markets",
+      "page": 84,
+      "expected_canonical_id": "manager:unresolved_rbc_gam_emerging_markets",
+      "expected_resolved": false
+    },
+    {
+      "printed_name": "Wellington Emerging Markets",
+      "page": 84,
+      "expected_canonical_id": "manager:unresolved_wellington_emerging_markets",
+      "expected_resolved": false
+    },
+    {
+      "printed_name": "Artio Global Management LLC",
+      "page": 84,
+      "expected_canonical_id": "manager:cik_0001316367",
+      "expected_resolved": true
+    },
+    {
+      "printed_name": "Intech",
+      "page": 84,
+      "expected_canonical_id": "manager:unresolved_intech",
+      "expected_resolved": false
+    },
+    {
+      "printed_name": "Aristotle Value Equity",
+      "page": 84,
+      "expected_canonical_id": "manager:unresolved_aristotle_value_equity",
+      "expected_resolved": false
+    },
+    {
+      "printed_name": "Beutel Goodman & Company",
+      "page": 84,
+      "expected_canonical_id": "manager:cik_0001361974",
+      "expected_resolved": true
+    },
+    {
+      "printed_name": "Fred Alger Management, Inc.",
+      "page": 84,
+      "expected_canonical_id": "manager:cik_0000003520",
+      "expected_resolved": true
+    },
+    {
+      "printed_name": "SSGA S&P 500 - NL (LIQP)",
+      "page": 84,
+      "expected_canonical_id": "manager:unresolved_ssga_s_and_p_500_nl_liqp",
+      "expected_resolved": false
+    }
+  ]
+}
