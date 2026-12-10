@@ -1,0 +1,10 @@
+{
+  "joins": [
+    {
+      "id": "I1",
+      "stage": "fixtures",
+      "upstream": "stranske/Manager-Database",
+      "test": "tests/interop/test_identity_join.py::test_reference_map_resolves_manager_names"
+    }
+  ]
+}

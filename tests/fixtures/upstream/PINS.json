@@ -1,0 +1,18 @@
+{
+  "pins": [
+    {
+      "name": "manager-database-identity",
+      "repo": "stranske/Manager-Database",
+      "commit": "8b9e33ebed96bdcca8f349cee68b1644fbb4f688",
+      "command": ["bash", "scripts/emit_reference_run.sh", "{output}"],
+      "artifact": "identity/identity-map-manager.json",
+      "sha256": "dd09f619e549b329670cb347f7584cabc3b7cdd88a8967eae076e4f1bf849f16"
+    },
+    {
+      "name": "workflows-identity-normalizer",
+      "repo": "stranske/Workflows",
+      "commit": "aaa3b59feb65c4f04182f2e337c409c382788a80",
+      "artifact": "scripts/interop_identity.py"
+    }
+  ]
+}
