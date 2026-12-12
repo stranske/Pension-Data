@@ -46,7 +46,7 @@ def _provider_defaults(
 ) -> tuple[str, str, str | None]:
     if provider == "openai":
         return (
-            _env_lookup(env, "PENSION_DATA_OPENAI_MODEL") or "gpt-4o-mini",
+            _env_lookup(env, "PENSION_DATA_OPENAI_MODEL") or "gpt-5.4-mini",
             "OPENAI_API_KEY",
             _env_lookup(env, "OPENAI_BASE_URL"),
         )
