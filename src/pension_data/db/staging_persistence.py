@@ -249,7 +249,9 @@ def persist_staging_core_metrics(
         f"ORDER BY CASE WHEN fact_id = {placeholder} THEN 0 ELSE 1 END, asserted_at DESC, fact_id DESC "
         "LIMIT 1"
     )
-    select_original_sql = f"SELECT {select_columns} FROM staging_core_metrics WHERE fact_id = {placeholder}"
+    select_original_sql = (
+        f"SELECT {select_columns} FROM staging_core_metrics WHERE fact_id = {placeholder}"
+    )
     update_sql = (
         "UPDATE staging_core_metrics "
         f"SET superseded_at = {placeholder}, restated = {placeholder} "
