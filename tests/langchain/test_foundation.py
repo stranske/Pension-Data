@@ -61,6 +61,12 @@ def test_resolve_provider_config_uses_global_api_key_fallback() -> None:
     assert config.api_key_env_var == "ANTHROPIC_API_KEY"
 
 
+def test_resolve_provider_config_openai_default_model() -> None:
+    config = resolve_provider_config(env={"OPENAI_API_KEY": "test-key"})
+    assert config.provider == "openai"
+    assert config.model == "gpt-5.4-mini"
+
+
 @pytest.mark.parametrize(
     ("provider", "expected_env_var"),
     [("openai", "OPENAI_API_KEY"), ("anthropic", "ANTHROPIC_API_KEY")],
