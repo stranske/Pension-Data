@@ -85,6 +85,13 @@ def _relative_artifact_path(path: Path, root: Path) -> str:
         raise ValueError(f"artifact path is outside run root: {path}") from exc
 
 
+def _resolve_declared_path(manifest_dir: Path, declared: str) -> Path:
+    candidate = Path(declared)
+    if not candidate.is_absolute():
+        candidate = manifest_dir / candidate
+    return candidate.resolve()
+
+
 def _warning_summary(warning_path: Path) -> list[dict[str, object]]:
     warnings_payload = _read_json(warning_path)
     if not isinstance(warnings_payload, list):
@@ -126,11 +133,12 @@ def build_backplane_reference_run(
         raise ValueError("pilot run manifest missing artifact_files object")
 
     output_dir.mkdir(parents=True, exist_ok=True)
+    manifest_dir = pilot_manifest_path.parent.resolve()
     run_id = str(pilot_manifest["run_id"])
     artifact_entries: list[dict[str, object]] = []
     artifact_ids: list[str] = []
     for name, value in sorted(artifact_files.items()):
-        path = Path(str(value))
+        path = _resolve_declared_path(manifest_dir, str(value))
         if not path.exists():
             raise FileNotFoundError(f"pilot artifact missing: {path}")
         artifact_id = f"one-pdf-pilot:{name}"
@@ -145,11 +153,15 @@ def build_backplane_reference_run(
             )
         )
 
-    source_pdf = Path(str(pilot_manifest["input"]["pdf_path"]))
-    parser_result = _read_json(Path(str(artifact_files["parser_result_json"])))
-    core_rows = _read_json(Path(str(artifact_files["staging_core_metrics_json"])))
+    source_pdf = _resolve_declared_path(
+        manifest_dir, str(pilot_manifest["input"]["pdf_path"])
+    )
+    parser_result = _read_json(_resolve_declared_path(manifest_dir, str(artifact_files["parser_result_json"])))
+    core_rows = _read_json(_resolve_declared_path(manifest_dir, str(artifact_files["staging_core_metrics_json"])))
     relationship_rows = _read_json(
-        Path(str(artifact_files["staging_manager_fund_vehicle_relationships_json"]))
+        _resolve_declared_path(
+            manifest_dir, str(artifact_files["staging_manager_fund_vehicle_relationships_json"])
+        )
     )
     if not isinstance(core_rows, list) or not all(isinstance(row, dict) for row in core_rows):
         raise ValueError("staging_core_metrics_json must contain a list of objects")
@@ -157,9 +169,11 @@ def build_backplane_reference_run(
         isinstance(row, dict) for row in relationship_rows
     ):
         raise ValueError("staging_manager_fund_vehicle_relationships_json must contain a list")
-    coverage = _read_json(Path(str(artifact_files["coverage_summary_json"])))
-    component_report = _read_json(Path(str(artifact_files["component_coverage_report_json"])))
-    warning_path = Path(str(artifact_files["extraction_warnings_json"]))
+    coverage = _read_json(_resolve_declared_path(manifest_dir, str(artifact_files["coverage_summary_json"])))
+    component_report = _read_json(
+        _resolve_declared_path(manifest_dir, str(artifact_files["component_coverage_report_json"]))
+    )
+    warning_path = _resolve_declared_path(manifest_dir, str(artifact_files["extraction_warnings_json"]))
     recorded = recorded_at or datetime.now(UTC).replace(microsecond=0).isoformat()
     git_sha = _git_sha(repo_root)
 
@@ -193,7 +207,7 @@ def build_backplane_reference_run(
         artifact_entries.append(
             _artifact_entry(
                 artifact_id=evidence_id,
-                name=f"evidence-{evidence_object['fact_ref']}",
+                name=f"evidence-{evidence_id.removeprefix('evidence:')}.json",
                 kind="evidence",
                 path=evidence_path,
                 root=output_dir,
@@ -303,6 +317,8 @@ def main(argv: list[str] | None = None) -> int:
 
     from pension_data.ops.one_pdf_pilot import OnePdfPilotInput, run_one_pdf_pilot
 
+    reference_run_time = "2026-01-01T00:00:00+00:00"
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=Path("artifacts/reference"))
     parser.add_argument(
@@ -321,15 +337,18 @@ def main(argv: list[str] | None = None) -> int:
             plan_period="FY2024",
             effective_date="2024-06-30",
             ingestion_date="2026-01-01",
+            fetched_at=reference_run_time,
         ),
         output_root=args.out,
         run_id=args.run_id,
+        orchestration_clock=reference_run_time,
     )
     elapsed_ms = (time.perf_counter() - start) * 1000
     paths = build_backplane_reference_run(
         pilot_manifest_path=Path(result["run_manifest_json"]),
         output_dir=args.out,
         wall_ms=elapsed_ms,
+        recorded_at=reference_run_time,
         repo_root=Path.cwd(),
     )
     print(json.dumps({key: str(path) for key, path in paths.items()}, sort_keys=True))

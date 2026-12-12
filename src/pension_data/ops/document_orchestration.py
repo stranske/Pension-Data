@@ -743,9 +743,14 @@ def run_document_orchestration(
     run_id: str | None = None,
     max_retries_per_stage: int = 1,
     output_root: Path | None = None,
+    orchestration_clock: str | None = None,
 ) -> tuple[DocumentOrchestrationLedger, DocumentOrchestrationState, dict[str, object]]:
     """Run discovery->ingestion->parse/extract->validation->publish with idempotency."""
-    run_started = _utc_now_iso()
+
+    def _clock_now_iso() -> str:
+        return orchestration_clock if orchestration_clock is not None else _utc_now_iso()
+
+    run_started = _clock_now_iso()
     effective_run_id = run_id or f"doc-orch-{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}"
     current_state = _normalize_state(state)
     failures: list[OrchestrationFailure] = []
@@ -787,7 +792,7 @@ def run_document_orchestration(
                 notes="job contract validation failed",
             )
         )
-        completed_at = _utc_now_iso()
+        completed_at = _clock_now_iso()
         ledger = DocumentOrchestrationLedger(
             run_id=effective_run_id,
             started_at=run_started,
@@ -1587,7 +1592,7 @@ def run_document_orchestration(
         processed_artifact_ids=_sorted_unique(tuple(processed_ids)),
         published_fact_ids=_sorted_unique(tuple(published_ids)),
     )
-    completed_at = _utc_now_iso()
+    completed_at = _clock_now_iso()
     run_status: RunStatus = "failed" if failures else "success"
     ledger = DocumentOrchestrationLedger(
         run_id=effective_run_id,

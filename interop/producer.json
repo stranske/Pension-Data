@@ -1,0 +1,12 @@
+{
+  "schema_version": "interop-producer/v1",
+  "repo": "stranske/Pension-Data",
+  "reference_run": {
+    "command": [
+      "bash",
+      "scripts/emit_reference_run.sh",
+      "{output}"
+    ],
+    "timeout_seconds": 120
+  }
+}
