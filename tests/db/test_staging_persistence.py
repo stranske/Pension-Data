@@ -713,3 +713,46 @@ def test_persist_consultant_engagement_conflicting_duplicate_rolls_back_sqlite()
         connection.close()
     assert pending_count == 0
     assert existing_count == 1
+
+
+def test_weekly_review_preserve_the_active_pension_fact_when_a_superseded_original_is_retried() -> (
+    None
+):
+    connection = connect_database(resolve_database_config(database_url="sqlite:///:memory:"))
+    try:
+        apply_migrations(connection, dialect="sqlite")
+        original = _evidence_row(["p.40"])
+        replacement = {
+            **original,
+            "evidence_refs": ["p.41"],
+            "ingestion_date": "2026-04-01",
+            "source_document_id": "doc:correction",
+        }
+        for row in [original, replacement]:
+            assert persist_staging_core_metrics(connection, dialect="sqlite", rows=[row]) == 1
+        query = "SELECT * FROM staging_core_metrics ORDER BY fact_id"
+        before = [tuple(row) for row in connection.execute(query).fetchall()]
+        assert len(before) == 2
+
+        # Exact retry of the original, as extracted (open) and as retained (closed).
+        closed_original = {**original, "superseded_at": replacement["ingestion_date"]}
+        for retry in [original, closed_original]:
+            assert persist_staging_core_metrics(connection, dialect="sqlite", rows=[retry]) == 0
+        after = [tuple(row) for row in connection.execute(query).fetchall()]
+        assert after == before
+        active = connection.execute(
+            "SELECT source_document_id FROM staging_core_metrics "
+            "WHERE superseded_at IS NULL OR superseded_at = ''"
+        ).fetchall()
+        assert [row[0] for row in active] == ["doc:correction"]
+
+        # A genuinely changed payload from the same source keeps the conflict rule.
+        with pytest.raises(ValueError, match="conflicting assertion source"):
+            persist_staging_core_metrics(
+                connection,
+                dialect="sqlite",
+                rows=[{**original, "evidence_refs": ["p.changed"]}],
+            )
+        assert [tuple(row) for row in connection.execute(query).fetchall()] == before
+    finally:
+        connection.close()
