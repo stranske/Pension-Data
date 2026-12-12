@@ -76,9 +76,7 @@ def test_pilot_extracts_required_metrics_from_calpers_fixture(tmp_path: Path) ->
     run_dir = Path(result["run_manifest_json"]).parent
     declared_bundle = manifest["artifact_files"]["workspace_bundle_json"]
     resolved_bundle = (
-        Path(declared_bundle)
-        if Path(declared_bundle).is_absolute()
-        else run_dir / declared_bundle
+        Path(declared_bundle) if Path(declared_bundle).is_absolute() else run_dir / declared_bundle
     )
     assert resolved_bundle == Path(result["workspace_bundle_json"])
 

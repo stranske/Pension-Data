@@ -26,6 +26,13 @@ def _write_pdf_like_text(path: Path, text: str) -> None:
     path.write_bytes(text.encode("latin-1"))
 
 
+def _resolve_declared_artifact_path(run_root: Path, declared: str) -> Path:
+    candidate = Path(declared)
+    if candidate.is_absolute():
+        return candidate
+    return run_root / candidate
+
+
 @pytest.mark.parametrize("authority_tier", [None, *SOURCE_AUTHORITY_TIERS])
 @pytest.mark.parametrize("metadata_source", ["direct", "argument", "environment"])
 @pytest.mark.parametrize(
@@ -156,8 +163,9 @@ def test_one_pdf_pilot_writes_expected_artifact_contract(
     expected_keys.add("financial_flow_rows_json")
     assert set(artifact_files) == expected_keys
     assert set(result) == expected_result_keys
+    run_root = manifest_path.parent
     for artifact_path in artifact_files.values():
-        assert Path(artifact_path).exists()
+        assert _resolve_declared_artifact_path(run_root, artifact_path).exists()
 
     coverage = json.loads(coverage_path.read_text(encoding="utf-8"))
     assert coverage["has_required_funded_metrics"] is True
@@ -228,7 +236,10 @@ def test_one_pdf_pilot_artifacts_follow_deterministic_layout(tmp_path: Path) -> 
     )
 
     manifest = json.loads(Path(result["run_manifest_json"]).read_text(encoding="utf-8"))
-    artifact_paths = {key: Path(value) for key, value in manifest["artifact_files"].items()}
+    artifact_paths = {
+        key: _resolve_declared_artifact_path(expected_run_root, value)
+        for key, value in manifest["artifact_files"].items()
+    }
     assert artifact_paths["orchestration_ledger_json"] == (
         expected_run_root / "document_orchestration" / run_id / "ledger.json"
     )
@@ -743,7 +754,10 @@ def test_skipped_pilot_replay_preserves_disclosed_financial_flows(tmp_path, monk
     root = tmp_path / "outputs"
     first = run_one_pdf_pilot(pilot_input=pilot_input, output_root=root, run_id="replay-flows")
     manifest = json.loads(Path(first["run_manifest_json"]).read_text())
-    flow_path = Path(manifest["artifact_files"]["financial_flow_rows_json"])
+    flow_run_root = Path(first["run_manifest_json"]).parent
+    flow_path = _resolve_declared_artifact_path(
+        flow_run_root, manifest["artifact_files"]["financial_flow_rows_json"]
+    )
     before = json.loads(flow_path.read_text())
     assert len(before) == 1 and before[0]["net_external_cash_flow_usd"] == 85_000_000
     state_payload = json.loads(Path(first["orchestration_state_json"]).read_text())

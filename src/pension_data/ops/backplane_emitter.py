@@ -153,11 +153,13 @@ def build_backplane_reference_run(
             )
         )
 
-    source_pdf = _resolve_declared_path(
-        manifest_dir, str(pilot_manifest["input"]["pdf_path"])
+    source_pdf = _resolve_declared_path(manifest_dir, str(pilot_manifest["input"]["pdf_path"]))
+    parser_result = _read_json(
+        _resolve_declared_path(manifest_dir, str(artifact_files["parser_result_json"]))
     )
-    parser_result = _read_json(_resolve_declared_path(manifest_dir, str(artifact_files["parser_result_json"])))
-    core_rows = _read_json(_resolve_declared_path(manifest_dir, str(artifact_files["staging_core_metrics_json"])))
+    core_rows = _read_json(
+        _resolve_declared_path(manifest_dir, str(artifact_files["staging_core_metrics_json"]))
+    )
     relationship_rows = _read_json(
         _resolve_declared_path(
             manifest_dir, str(artifact_files["staging_manager_fund_vehicle_relationships_json"])
@@ -169,11 +171,15 @@ def build_backplane_reference_run(
         isinstance(row, dict) for row in relationship_rows
     ):
         raise ValueError("staging_manager_fund_vehicle_relationships_json must contain a list")
-    coverage = _read_json(_resolve_declared_path(manifest_dir, str(artifact_files["coverage_summary_json"])))
+    coverage = _read_json(
+        _resolve_declared_path(manifest_dir, str(artifact_files["coverage_summary_json"]))
+    )
     component_report = _read_json(
         _resolve_declared_path(manifest_dir, str(artifact_files["component_coverage_report_json"]))
     )
-    warning_path = _resolve_declared_path(manifest_dir, str(artifact_files["extraction_warnings_json"]))
+    warning_path = _resolve_declared_path(
+        manifest_dir, str(artifact_files["extraction_warnings_json"])
+    )
     recorded = recorded_at or datetime.now(UTC).replace(microsecond=0).isoformat()
     git_sha = _git_sha(repo_root)
 

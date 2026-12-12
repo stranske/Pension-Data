@@ -80,11 +80,7 @@ def test_reference_run_is_byte_identical_across_folders(tmp_path: Path) -> None:
     first_files = _reference_file_map(first)
     second_files = _reference_file_map(second)
     assert first_files.keys() == second_files.keys()
-    mismatches = [
-        rel
-        for rel, digest in first_files.items()
-        if second_files[rel] != digest
-    ]
+    mismatches = [rel for rel, digest in first_files.items() if second_files[rel] != digest]
     assert not mismatches, f"byte mismatches: {mismatches}"
 
 
@@ -98,9 +94,7 @@ def test_evidence_artifacts_close_over_evidence_refs(tmp_path: Path) -> None:
     assert isinstance(evidence_refs, list) and evidence_refs
 
     evidence_artifacts = [
-        artifact
-        for artifact in manifest_payload["artifacts"]
-        if artifact.get("kind") == "evidence"
+        artifact for artifact in manifest_payload["artifacts"] if artifact.get("kind") == "evidence"
     ]
     assert evidence_artifacts
     for artifact in evidence_artifacts:
@@ -133,9 +127,11 @@ def test_relative_and_absolute_manifest_paths_both_resolve(tmp_path: Path) -> No
 
     absolute_manifest_path = tmp_path / "run_manifest.absolute.json"
     absolute_files = {
-        key: str((pilot_run / str(value)).resolve())
-        if not Path(str(value)).is_absolute()
-        else str(value)
+        key: (
+            str((pilot_run / str(value)).resolve())
+            if not Path(str(value)).is_absolute()
+            else str(value)
+        )
         for key, value in artifact_files.items()
     }
     absolute_manifest = dict(manifest)

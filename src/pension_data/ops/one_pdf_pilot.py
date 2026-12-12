@@ -683,10 +683,7 @@ def run_one_pdf_pilot(
         "state": asdict(next_state),
         "artifact_files": {
             "financial_flow_rows_json": _run_relative_path(
-                run_root
-                / "document_orchestration"
-                / effective_run_id
-                / "financial_flow_rows.json",
+                run_root / "document_orchestration" / effective_run_id / "financial_flow_rows.json",
                 run_root,
             ),
             "parser_result_json": _run_relative_path(parser_json, run_root),
@@ -722,10 +719,7 @@ def run_one_pdf_pilot(
                 run_root,
             ),
             "orchestration_review_queue_rows_json": _run_relative_path(
-                run_root
-                / "document_orchestration"
-                / effective_run_id
-                / "review_queue_rows.json",
+                run_root / "document_orchestration" / effective_run_id / "review_queue_rows.json",
                 run_root,
             ),
             "orchestration_state_json": _run_relative_path(
