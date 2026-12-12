@@ -100,6 +100,7 @@ def test_evidence_artifacts_close_over_evidence_refs(tmp_path: Path) -> None:
     for artifact in evidence_artifacts:
         name = artifact["name"]
         assert isinstance(name, str)
+        assert name == f"evidence-{artifact['artifact_id'].removeprefix('evidence:')}.json"
         assert EVIDENCE_NAME.match(name), f"unexpected evidence artifact name: {name!r}"
 
     artifact_ids = {artifact["artifact_id"] for artifact in evidence_artifacts}

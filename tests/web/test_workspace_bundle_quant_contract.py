@@ -69,6 +69,14 @@ def _values(payload):
     }
 
 
+def _manifest_artifact_path(run: Path, key: str) -> Path:
+    declared = json.loads((run / "run_manifest.json").read_text())["artifact_files"][key]
+    path = Path(declared)
+    if not path.is_absolute():
+        path = run / path
+    return path
+
+
 def _rewrite(path, transform):
     value = json.loads(path.read_text())
     transform(value)
@@ -243,11 +251,7 @@ def test_invalid_input_never_replaces_previous_artifact(tmp_path, monkeypatch, f
             lambda value: value["artifact_files"].update(staging_core_metrics_json=str(out)),
         )
     elif failure in {"positive-benefit", "positive-refund", "multiple-flow"}:
-        flow = Path(
-            json.loads((run / "run_manifest.json").read_text())["artifact_files"][
-                "financial_flow_rows_json"
-            ]
-        )
+        flow = _manifest_artifact_path(run, "financial_flow_rows_json")
         if failure == "multiple-flow":
             _rewrite(flow, lambda rows: rows.append(copy.deepcopy(rows[0])))
         else:
@@ -301,11 +305,7 @@ def test_cli_default_output_is_nonempty_producer_only_contract(tmp_path, monkeyp
 
 def test_explicit_undisclosed_flow_publishes_funded_metrics_only(tmp_path, monkeypatch):
     run = _pilot(tmp_path, monkeypatch, cash=True)
-    flow = Path(
-        json.loads((run / "run_manifest.json").read_text())["artifact_files"][
-            "financial_flow_rows_json"
-        ]
-    )
+    flow = _manifest_artifact_path(run, "financial_flow_rows_json")
     _rewrite(
         flow,
         lambda rows: rows[0].update(
