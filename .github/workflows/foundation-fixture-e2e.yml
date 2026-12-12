@@ -80,8 +80,12 @@ jobs:
                   f"{parser_result['missing_metrics']}"
               )
 
-          persistence_contract = Path(
-              manifest["artifact_files"]["persistence_contract_json"]
+          declared_contract = manifest["artifact_files"]["persistence_contract_json"]
+          contract_path = Path(declared_contract)
+          persistence_contract = (
+              contract_path
+              if contract_path.is_absolute()
+              else run_dir / contract_path
           )
           if not persistence_contract.is_file():
               raise SystemExit(

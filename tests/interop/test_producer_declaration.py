@@ -152,27 +152,32 @@ def test_relative_and_absolute_manifest_paths_both_resolve(tmp_path: Path) -> No
         recorded_at="2026-01-01T00:00:00+00:00",
         repo_root=ROOT,
     )
-    build_quant_workspace(pilot_run)
+
+    current_document_id = manifest["input"]["source_document_id"]
+    prior_document_id = "prior:pilot-document"
+    rerun_source_locator = "sources/rerun-locator.pdf"
+    prior_relative_pdf = artifact_files["source_pdf"]
 
     prior_manifest_path = pilot_run / "prior_run_manifest.relative.json"
     prior_manifest = {
-        "input": {"source_document_id": manifest["input"]["source_document_id"]},
-        "artifact_files": {"source_pdf": artifact_files["source_pdf"]},
+        "input": {"source_document_id": prior_document_id},
+        "artifact_files": {"source_pdf": prior_relative_pdf},
     }
     prior_manifest_path.write_text(json.dumps(prior_manifest), encoding="utf-8")
     relative_locators = _resolve_source_locators_for_run(
         manifest_path=prior_manifest_path,
-        source_document_id=manifest["input"]["source_document_id"],
-        source_locator=manifest["input"]["source_locator"],
+        source_document_id=current_document_id,
+        source_locator=rerun_source_locator,
         skipped_outcomes=True,
     )
-    assert relative_locators[manifest["input"]["source_document_id"]]
+    assert relative_locators[prior_document_id] == prior_relative_pdf
+    assert relative_locators[current_document_id] == rerun_source_locator
 
     prior_manifest_abs = pilot_run / "prior_run_manifest.absolute.json"
     prior_manifest_abs.write_text(
         json.dumps(
             {
-                "input": {"source_document_id": manifest["input"]["source_document_id"]},
+                "input": {"source_document_id": prior_document_id},
                 "artifact_files": {"source_pdf": absolute_files["source_pdf"]},
             }
         ),
@@ -180,11 +185,12 @@ def test_relative_and_absolute_manifest_paths_both_resolve(tmp_path: Path) -> No
     )
     absolute_locators = _resolve_source_locators_for_run(
         manifest_path=prior_manifest_abs,
-        source_document_id=manifest["input"]["source_document_id"],
-        source_locator=manifest["input"]["source_locator"],
+        source_document_id=current_document_id,
+        source_locator=rerun_source_locator,
         skipped_outcomes=True,
     )
-    assert absolute_locators[manifest["input"]["source_document_id"]]
+    assert absolute_locators[prior_document_id] == prior_relative_pdf
+    assert absolute_locators[current_document_id] == rerun_source_locator
 
     relative_rows, relative_flows = _load_run_rows(reference_root, pilot_run)
 
@@ -195,6 +201,7 @@ def test_relative_and_absolute_manifest_paths_both_resolve(tmp_path: Path) -> No
             json.dumps(absolute_manifest, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
+        build_quant_workspace(pilot_run)
         absolute_rows, absolute_flows = _load_run_rows(reference_root, pilot_run)
     finally:
         original_manifest_path.write_text(original_manifest, encoding="utf-8")
