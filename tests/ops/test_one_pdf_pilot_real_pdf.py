@@ -73,7 +73,12 @@ def test_pilot_extracts_required_metrics_from_calpers_fixture(tmp_path: Path) ->
     workspace_bundle = json.loads(Path(result["workspace_bundle_json"]).read_text(encoding="utf-8"))
     assert workspace_bundle["data_origin"] == "generated"
     assert workspace_bundle["datasets"][0]["rows"]
-    assert manifest["artifact_files"]["workspace_bundle_json"] == result["workspace_bundle_json"]
+    run_dir = Path(result["run_manifest_json"]).parent
+    declared_bundle = manifest["artifact_files"]["workspace_bundle_json"]
+    resolved_bundle = (
+        Path(declared_bundle) if Path(declared_bundle).is_absolute() else run_dir / declared_bundle
+    )
+    assert resolved_bundle == Path(result["workspace_bundle_json"])
 
 
 def test_pilot_raises_when_required_metrics_missing(tmp_path: Path) -> None:

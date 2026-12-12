@@ -345,6 +345,10 @@ def _utc_now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _run_relative_path(path: Path, run_root: Path) -> str:
+    return path.resolve().relative_to(run_root.resolve()).as_posix()
+
+
 def _default_source_document_id(
     *,
     plan_id: str,
@@ -413,6 +417,7 @@ def run_one_pdf_pilot(
     output_root: Path,
     run_id: str | None = None,
     state: DocumentOrchestrationState | None = None,
+    orchestration_clock: str | None = None,
 ) -> dict[str, str]:
     """Run parser + orchestration for one PDF and persist a deterministic artifact contract."""
     if not pilot_input.plan_id.strip():
@@ -519,6 +524,7 @@ def run_one_pdf_pilot(
         run_id=effective_run_id,
         max_retries_per_stage=1,
         output_root=run_root,
+        orchestration_clock=orchestration_clock,
     )
 
     core_rows = cast(
@@ -676,39 +682,49 @@ def run_one_pdf_pilot(
         "document_outcome_count": len(ledger.document_outcomes),
         "state": asdict(next_state),
         "artifact_files": {
-            "financial_flow_rows_json": str(
-                (
-                    run_root
-                    / "document_orchestration"
-                    / effective_run_id
-                    / "financial_flow_rows.json"
-                ).resolve()
+            "financial_flow_rows_json": _run_relative_path(
+                run_root / "document_orchestration" / effective_run_id / "financial_flow_rows.json",
+                run_root,
             ),
-            "parser_result_json": str(parser_json),
-            "coverage_summary_json": str(coverage_json),
-            "component_coverage_report_json": str(component_coverage_report_json),
-            "source_pdf": str(effective_source_pdf),
-            "workspace_bundle_json": str(workspace_bundle_json),
-            "persistence_contract_json": persistence_paths["persistence_contract_json"],
-            "staging_core_metrics_json": persistence_paths["staging_core_metrics_json"],
-            "staging_manager_fund_vehicle_relationships_json": persistence_paths[
-                "staging_manager_fund_vehicle_relationships_json"
-            ],
-            "extraction_warnings_json": persistence_paths["extraction_warnings_json"],
-            "schema_component_datasets_manifest_json": persistence_paths[
-                "schema_component_datasets_manifest_json"
-            ],
-            "orchestration_ledger_json": str(
-                run_root / "document_orchestration" / effective_run_id / "ledger.json"
+            "parser_result_json": _run_relative_path(parser_json, run_root),
+            "coverage_summary_json": _run_relative_path(coverage_json, run_root),
+            "component_coverage_report_json": _run_relative_path(
+                component_coverage_report_json, run_root
             ),
-            "orchestration_published_rows_json": str(
-                run_root / "document_orchestration" / effective_run_id / "published_rows.json"
+            "source_pdf": _run_relative_path(effective_source_pdf, run_root),
+            "workspace_bundle_json": _run_relative_path(workspace_bundle_json, run_root),
+            "persistence_contract_json": _run_relative_path(
+                Path(persistence_paths["persistence_contract_json"]), run_root
             ),
-            "orchestration_review_queue_rows_json": str(
-                run_root / "document_orchestration" / effective_run_id / "review_queue_rows.json"
+            "staging_core_metrics_json": _run_relative_path(
+                Path(persistence_paths["staging_core_metrics_json"]), run_root
             ),
-            "orchestration_state_json": str(
-                run_root / "document_orchestration" / effective_run_id / "state.json"
+            "staging_manager_fund_vehicle_relationships_json": _run_relative_path(
+                Path(persistence_paths["staging_manager_fund_vehicle_relationships_json"]),
+                run_root,
+            ),
+            "extraction_warnings_json": _run_relative_path(
+                Path(persistence_paths["extraction_warnings_json"]), run_root
+            ),
+            "schema_component_datasets_manifest_json": _run_relative_path(
+                Path(persistence_paths["schema_component_datasets_manifest_json"]),
+                run_root,
+            ),
+            "orchestration_ledger_json": _run_relative_path(
+                run_root / "document_orchestration" / effective_run_id / "ledger.json",
+                run_root,
+            ),
+            "orchestration_published_rows_json": _run_relative_path(
+                run_root / "document_orchestration" / effective_run_id / "published_rows.json",
+                run_root,
+            ),
+            "orchestration_review_queue_rows_json": _run_relative_path(
+                run_root / "document_orchestration" / effective_run_id / "review_queue_rows.json",
+                run_root,
+            ),
+            "orchestration_state_json": _run_relative_path(
+                run_root / "document_orchestration" / effective_run_id / "state.json",
+                run_root,
             ),
         },
     }
