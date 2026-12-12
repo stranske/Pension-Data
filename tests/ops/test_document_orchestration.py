@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -10,6 +11,7 @@ import pytest
 
 import pension_data.ops.document_orchestration as document_orchestration_module
 from pension_data.extract.actuarial.metrics import RawFundedActuarialInput
+from pension_data.ingest.artifacts import RawArtifactRecord
 from pension_data.ops.document_orchestration import (
     DocumentOrchestrationState,
     SourceDocumentJobItem,
@@ -913,3 +915,69 @@ def test_invalid_cash_flow_candidate_does_not_hide_later_money_row(invalid_value
     flow = document_orchestration_module._build_financial_flow_input(raw=raw)
     assert flow.employer_contributions == 18.0
     assert flow.evidence_refs == ("p.55",)
+
+
+def test_weekly_review_bind_each_same_batch_pension_revision_to_the_artifact_for_its_bytes() -> (
+    None
+):
+    url = "https://example.org/ca-2024.pdf"
+    first_doc = _job(
+        source_url=url,
+        fetched_at="2026-03-03T00:00:00Z",
+        source_document_id="doc:ca:2024:v1",
+        content=b"doc-v1",
+    )
+    second_doc = _job(
+        source_url=url,
+        fetched_at="2026-03-05T00:00:00Z",
+        source_document_id="doc:ca:2024:v2",
+        content=b"doc-rev2",
+    )
+    seen: dict[str, str] = {}
+
+    def recording_parser(
+        item: SourceDocumentJobItem, artifact: RawArtifactRecord
+    ) -> RawFundedActuarialInput:
+        seen[item.source_document_id] = artifact.checksum_sha256
+        return _parser(item, artifact)
+
+    ledger, state, artifacts = run_document_orchestration(
+        documents=[second_doc, first_doc],
+        parser=recording_parser,
+        state=DocumentOrchestrationState(),
+        run_id="run-1",
+    )
+
+    digests = {
+        "doc:ca:2024:v1": hashlib.sha256(b"doc-v1").hexdigest(),
+        "doc:ca:2024:v2": hashlib.sha256(b"doc-rev2").hexdigest(),
+    }
+    by_digest = {row.checksum_sha256: row for row in state.artifact_records}
+    first_art = by_digest[digests["doc:ca:2024:v1"]]
+    second_art = by_digest[digests["doc:ca:2024:v2"]]
+
+    assert ledger.status == "success"
+    assert seen == digests
+    assert [o.status for o in ledger.document_outcomes] == ["processed", "processed"]
+    assert {o.artifact_id for o in ledger.document_outcomes} == {
+        first_art.artifact_id,
+        second_art.artifact_id,
+    }
+    assert not first_art.is_active
+    assert first_art.superseded_by_artifact_id == second_art.artifact_id
+    assert second_art.is_active
+    assert second_art.supersedes_artifact_id == first_art.artifact_id
+    assert set(state.processed_artifact_ids) == {first_art.artifact_id, second_art.artifact_id}
+    published = _artifact_rows(artifacts, "published_rows")
+    assert {row["source_document_id"] for row in published} == set(digests)
+
+    retry_ledger, retry_state, retry_artifacts = run_document_orchestration(
+        documents=[first_doc, second_doc],
+        parser=recording_parser,
+        state=state,
+        run_id="run-2",
+    )
+    assert [o.status for o in retry_ledger.document_outcomes] == ["skipped", "skipped"]
+    assert retry_state.artifact_records == state.artifact_records
+    assert retry_state.processed_artifact_ids == state.processed_artifact_ids
+    assert _artifact_rows(retry_artifacts, "published_rows") == []

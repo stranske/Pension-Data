@@ -136,6 +136,10 @@ def ingest_raw_artifacts(
         replacement_id = _artifact_id(
             artifact_key=artifact_key, checksum=checksum, fetched_at=fetched_at
         )
+        if replacement_id in records_by_id:
+            # Already-ingested revision replayed (batch retry): keep its recorded lineage.
+            unchanged_count += 1
+            continue
         records_by_id[active_artifact_id] = replace(
             active_row,
             is_active=False,

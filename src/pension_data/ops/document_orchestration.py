@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
@@ -76,7 +77,11 @@ from pension_data.extract.persistence import (
     WarningPersistenceContext,
     build_extraction_persistence_artifacts,
 )
-from pension_data.ingest.artifacts import RawArtifactIngestionInput, ingest_raw_artifacts
+from pension_data.ingest.artifacts import (
+    RawArtifactIngestionInput,
+    _normalize_utc_timestamp,
+    ingest_raw_artifacts,
+)
 from pension_data.normalize.financial_units import UnitScale
 from pension_data.normalize.numeric_parsing import detect_money_scale, parse_numeric_token
 from pension_data.quality.confidence import ExtractionConfidenceInput, route_confidence_rows
@@ -241,6 +246,25 @@ def _active_artifact_by_key(
         if row.is_active:
             active[(row.plan_id, row.plan_period, row.source_url)] = row
     return active
+
+
+def _artifact_for_item(
+    item: SourceDocumentJobItem,
+    records: Sequence[RawArtifactRecord],
+    active_artifacts: dict[tuple[str, str, str], RawArtifactRecord],
+) -> RawArtifactRecord | None:
+    """Resolve the artifact ingested for this item's own bytes, else the active one."""
+    checksum = hashlib.sha256(item.content_bytes).hexdigest()
+    fetched_at = _normalize_utc_timestamp(item.fetched_at)
+    for row in records:
+        if (
+            (row.plan_id, row.plan_period, row.source_url)
+            == (item.plan_id.strip(), item.plan_period.strip(), item.source_url.strip())
+            and row.checksum_sha256 == checksum
+            and row.fetched_at == fetched_at
+        ):
+            return row
+    return active_artifacts.get((item.plan_id, item.plan_period, item.source_url))
 
 
 def _confidence_inputs(
@@ -862,8 +886,7 @@ def run_document_orchestration(
     extraction_warning_rows: list[dict[str, object]] = []
 
     for item in discovered:
-        key = (item.plan_id, item.plan_period, item.source_url)
-        artifact = active_artifacts.get(key)
+        artifact = _artifact_for_item(item, ingested_records, active_artifacts)
         if artifact is None:
             parse_failures += 1
             failures.append(
