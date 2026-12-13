@@ -1017,7 +1017,72 @@ def test_weekly_review_bind_each_same_batch_pension_revision_to_the_artifact_for
     assert seen == {}
     assert retry_state == state
     assert _artifact_rows(retry_artifacts, "published_rows") == []
+    retry_dir = run_dir.parent / "run-2"
+    assert json.loads((retry_dir / "state.json").read_text(encoding="utf-8")) == persisted_state
+    assert json.loads((retry_dir / "published_rows.json").read_text(encoding="utf-8")) == []
     assert json.loads(published_path.read_text(encoding="utf-8")) == published
+
+
+def test_same_batch_retry_recovers_failed_earlier_revision() -> None:
+    first_doc = _job(
+        source_url="https://example.org/ca-2024.pdf",
+        fetched_at="2026-03-03T00:00:00Z",
+        source_document_id="doc:ca:2024:v1",
+        content=b"doc-v1",
+    )
+    second_doc = replace(
+        first_doc,
+        fetched_at="2026-03-05T00:00:00Z",
+        source_document_id="doc:ca:2024:v2",
+        content_bytes=b"doc-rev2",
+    )
+    batch = [first_doc, second_doc]
+
+    def failing_parser(
+        item: SourceDocumentJobItem, artifact: RawArtifactRecord
+    ) -> RawFundedActuarialInput:
+        if item.source_document_id == first_doc.source_document_id:
+            raise RuntimeError("earlier revision temporarily unavailable")
+        return _parser(item, artifact)
+
+    ledger, state, artifacts = run_document_orchestration(
+        documents=batch, parser=failing_parser, max_retries_per_stage=0
+    )
+
+    assert ledger.status == "failed"
+    first_art, second_art = sorted(state.artifact_records, key=lambda row: row.fetched_at)
+    assert [(outcome.artifact_id, outcome.status) for outcome in ledger.document_outcomes] == [
+        (first_art.artifact_id, "failed"),
+        (second_art.artifact_id, "processed"),
+    ]
+    assert state.processed_artifact_ids == (second_art.artifact_id,)
+
+    retry_ledger, retry_state, retry_artifacts = run_document_orchestration(
+        documents=batch, parser=_parser, state=state
+    )
+
+    assert retry_ledger.status == "success"
+    assert [
+        (outcome.artifact_id, outcome.status) for outcome in retry_ledger.document_outcomes
+    ] == [
+        (first_art.artifact_id, "processed"),
+        (second_art.artifact_id, "skipped"),
+    ]
+    assert retry_state.artifact_records == state.artifact_records
+    assert set(retry_state.processed_artifact_ids) == {
+        first_art.artifact_id,
+        second_art.artifact_id,
+    }
+    for doc, artifact, output in (
+        (second_doc, second_art, artifacts),
+        (first_doc, first_art, retry_artifacts),
+    ):
+        rows = _artifact_rows(output, "published_rows")
+        assert {(row["source_document_id"], row["artifact_id"]) for row in rows} == {
+            (doc.source_document_id, artifact.artifact_id)
+        }
+        assert artifact.checksum_sha256 == hashlib.sha256(doc.content_bytes).hexdigest()
+    assert set(state.published_fact_ids) < set(retry_state.published_fact_ids)
 
 
 def test_same_batch_retry_preserves_revisions_when_first_file_was_already_seen() -> None:
