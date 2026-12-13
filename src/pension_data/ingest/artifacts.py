@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections import defaultdict
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
@@ -35,18 +36,15 @@ def _artifact_id(*, artifact_key: tuple[str, str, str], checksum: str, fetched_a
     return f"artifact:{digest}"
 
 
-def _normalize_utc_timestamp(value: str) -> str | None:
+def _parse_utc_timestamp(value: str) -> datetime | None:
     stripped = value.strip()
-    if not stripped:
-        return None
-    iso_candidate = f"{stripped[:-1]}+00:00" if stripped.endswith("Z") else stripped
     try:
-        parsed = datetime.fromisoformat(iso_candidate)
+        parsed = datetime.fromisoformat(stripped)
     except ValueError:
         return None
     if parsed.tzinfo is None:
         return None
-    return parsed.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    return parsed.astimezone(UTC)
 
 
 def ingest_raw_artifacts(
@@ -70,62 +68,80 @@ def ingest_raw_artifacts_with_ids(
     records_by_id = {row.artifact_id: row for row in existing_records}
     input_artifact_ids: list[str | None] = [None] * len(inputs)
     active_by_key: dict[tuple[str, str, str], str] = {}
+    superseded_by_checksum: dict[tuple[str, str, str, str], list[RawArtifactRecord]] = defaultdict(
+        list
+    )
     for row in sorted(
         existing_records, key=lambda current: (current.first_seen_at, current.artifact_id)
     ):
-        if row.is_active:
-            key = _artifact_key(
-                plan_id=row.plan_id,
-                plan_period=row.plan_period,
-                source_url=row.source_url,
+        key = _artifact_key(
+            plan_id=row.plan_id,
+            plan_period=row.plan_period,
+            source_url=row.source_url,
+        )
+        if not row.is_active:
+            superseded_by_checksum[(*key, row.checksum_sha256)].append(row)
+            continue
+        existing_active = active_by_key.get(key)
+        if existing_active is not None and existing_active != row.artifact_id:
+            msg = (
+                "existing_records contains multiple active artifacts for key "
+                f"{key[0]}|{key[1]}|{key[2]}"
             )
-            existing_active = active_by_key.get(key)
-            if existing_active is not None and existing_active != row.artifact_id:
-                msg = (
-                    "existing_records contains multiple active artifacts for key "
-                    f"{key[0]}|{key[1]}|{key[2]}"
-                )
-                raise ValueError(msg)
-            active_by_key[key] = row.artifact_id
+            raise ValueError(msg)
+        active_by_key[key] = row.artifact_id
 
     new_count = 0
     unchanged_count = 0
     superseded_count = 0
     failed_count = 0
 
-    for index, item in sorted(
-        enumerate(inputs),
-        key=lambda entry: (
-            entry[1].plan_id,
-            entry[1].plan_period,
-            entry[1].source_url,
-            entry[1].fetched_at,
-        ),
-    ):
+    valid_inputs: list[tuple[tuple[str, str, str], datetime, int]] = []
+    for index, item in enumerate(inputs):
         artifact_key = _artifact_key(
             plan_id=item.plan_id,
             plan_period=item.plan_period,
             source_url=item.source_url,
         )
-        fetched_at = _normalize_utc_timestamp(item.fetched_at)
-        if not all(artifact_key) or not item.mime_type.strip() or fetched_at is None:
+        fetched_time = _parse_utc_timestamp(item.fetched_at)
+        if not all(artifact_key) or not item.mime_type.strip() or fetched_time is None:
             failed_count += 1
             continue
+        valid_inputs.append((artifact_key, fetched_time, index))
 
+    for artifact_key, fetched_time, index in sorted(valid_inputs):
+        item = inputs[index]
+        fetched_at = fetched_time.isoformat().replace("+00:00", "Z")
         checksum = _checksum_sha256(item.content_bytes)
         artifact_id = _artifact_id(
             artifact_key=artifact_key, checksum=checksum, fetched_at=fetched_at
         )
         active_artifact_id = active_by_key.get(artifact_key)
         if active_artifact_id is not None:
-            if artifact_id != active_artifact_id and artifact_id in records_by_id:
+            if artifact_id in records_by_id:
                 # Keep the original lineage when replaying an already-ingested revision.
                 input_artifact_ids[index] = artifact_id
                 unchanged_count += 1
                 continue
             active_row = records_by_id[active_artifact_id]
+            # An unchanged fetch may have used an older artifact's ID before supersession.
+            historical = max(
+                (
+                    (first_seen, row.artifact_id)
+                    for row in superseded_by_checksum.get((*artifact_key, checksum), [])
+                    if (first_seen := datetime.fromisoformat(row.first_seen_at))
+                    <= fetched_time
+                    <= datetime.fromisoformat(row.last_seen_at)
+                ),
+                default=None,
+            )
+            if historical is not None:
+                input_artifact_ids[index] = historical[1]
+                unchanged_count += 1
+                continue
             if active_row.checksum_sha256 == checksum:
-                records_by_id[active_artifact_id] = replace(active_row, last_seen_at=fetched_at)
+                if fetched_time > datetime.fromisoformat(active_row.last_seen_at):
+                    records_by_id[active_artifact_id] = replace(active_row, last_seen_at=fetched_at)
                 input_artifact_ids[index] = active_artifact_id
                 unchanged_count += 1
                 continue

@@ -917,19 +917,30 @@ def test_invalid_cash_flow_candidate_does_not_hide_later_money_row(invalid_value
     assert flow.evidence_refs == ("p.55",)
 
 
+@pytest.mark.parametrize(
+    ("first_fetch", "second_fetch"),
+    [
+        ("2026-03-03T00:00:00Z", "2026-03-05T00:00:00Z"),
+        ("2026-03-03T01:30:00+02:00", "2026-03-03T00:00:00Z"),
+        ("2026-03-03T00:00:00Z", "2026-03-03T00:00:00.1Z"),
+    ],
+    ids=["different-days", "mixed-offsets", "fractional-seconds"],
+)
 def test_weekly_review_bind_each_same_batch_pension_revision_to_the_artifact_for_its_bytes(
     tmp_path: Path,
+    first_fetch: str,
+    second_fetch: str,
 ) -> None:
     url = "https://example.org/ca-2024.pdf"
     first_doc = _job(
         source_url=url,
-        fetched_at="2026-03-03T00:00:00Z",
+        fetched_at=first_fetch,
         source_document_id="doc:ca:2024:v1",
         content=b"doc-v1",
     )
     second_doc = _job(
         source_url=url,
-        fetched_at="2026-03-05T00:00:00Z",
+        fetched_at=second_fetch,
         source_document_id="doc:ca:2024:v2",
         content=b"doc-rev2",
     )
@@ -959,7 +970,11 @@ def test_weekly_review_bind_each_same_batch_pension_revision_to_the_artifact_for
     by_digest = {row["checksum_sha256"]: row for row in persisted_state["artifact_records"]}
     first_art = by_digest[digests[first_doc.source_document_id]]
     second_art = by_digest[digests[second_doc.source_document_id]]
-    artifact_ids = [first_art["artifact_id"], second_art["artifact_id"]]
+    artifact_ids_by_doc = {
+        first_doc.source_document_id: first_art["artifact_id"],
+        second_doc.source_document_id: second_art["artifact_id"],
+    }
+    artifact_ids = [artifact_ids_by_doc[doc_id] for doc_id in seen]
 
     assert ledger.status == "success"
     assert seen == digests
@@ -1003,6 +1018,53 @@ def test_weekly_review_bind_each_same_batch_pension_revision_to_the_artifact_for
     assert retry_state == state
     assert _artifact_rows(retry_artifacts, "published_rows") == []
     assert json.loads(published_path.read_text(encoding="utf-8")) == published
+
+
+def test_same_batch_retry_preserves_revisions_when_first_file_was_already_seen() -> None:
+    first_doc = _job(
+        source_url="https://example.org/ca-2024.pdf",
+        fetched_at="2026-03-02T00:00:00Z",
+        source_document_id="doc:ca:2024:v1",
+        content=b"doc-v1",
+    )
+    _, initial_state, _ = run_document_orchestration(documents=[first_doc], parser=_parser)
+    batch = [
+        replace(first_doc, fetched_at="2026-03-03T00:00:00Z"),
+        replace(
+            first_doc,
+            fetched_at="2026-03-05T00:00:00Z",
+            source_document_id="doc:ca:2024:v2",
+            content_bytes=b"doc-rev2",
+        ),
+    ]
+    ledger, state, _ = run_document_orchestration(
+        documents=batch, parser=_parser, state=initial_state
+    )
+    assert [outcome.status for outcome in ledger.document_outcomes] == ["skipped", "processed"]
+    assert len(state.artifact_records) == 2
+
+    retry_ledger, retry_state, retry_artifacts = run_document_orchestration(
+        documents=batch, parser=_parser, state=state
+    )
+    assert retry_state == state
+    assert [outcome.status for outcome in retry_ledger.document_outcomes] == ["skipped", "skipped"]
+    assert [outcome.artifact_id for outcome in retry_ledger.document_outcomes] == [
+        outcome.artifact_id for outcome in ledger.document_outcomes
+    ]
+    assert _artifact_rows(retry_artifacts, "published_rows") == []
+
+    # The same bytes fetched again after v2 represent a new revision.
+    reverted = replace(
+        first_doc, fetched_at="2026-03-06T00:00:00Z", source_document_id="doc:ca:2024:v3"
+    )
+    revert_ledger, _, _ = run_document_orchestration(
+        documents=[reverted], parser=_parser, state=retry_state
+    )
+    assert revert_ledger.document_outcomes[0].status == "processed"
+    assert (
+        revert_ledger.document_outcomes[0].supersedes_artifact_id
+        == ledger.document_outcomes[1].artifact_id
+    )
 
 
 def test_rejected_revision_cannot_claim_the_valid_revision_artifact() -> None:
