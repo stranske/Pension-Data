@@ -249,6 +249,9 @@ def persist_staging_core_metrics(
         f"ORDER BY CASE WHEN fact_id = {placeholder} THEN 0 ELSE 1 END, asserted_at DESC, fact_id DESC "
         "LIMIT 1"
     )
+    select_original_sql = (
+        f"SELECT {select_columns} FROM staging_core_metrics WHERE fact_id = {placeholder}"
+    )
     update_sql = (
         "UPDATE staging_core_metrics "
         f"SET superseded_at = {placeholder}, restated = {placeholder} "
@@ -275,6 +278,24 @@ def persist_staging_core_metrics(
                     continue
                 if _same_assertion_source(existing, candidate_values):
                     raise ValueError(f"conflicting assertion source for {fact_id!r}")
+
+            if existing is not None and existing[0] != fact_id:
+                # The original was superseded, so the active lookup no longer finds it.
+                # Match it by its own key; its closing columns are retained history.
+                original = connection.execute(select_original_sql, (fact_id,)).fetchone()
+                if original is not None:
+                    retained = {
+                        column: original[index]
+                        for index, column in enumerate(_STAGING_CORE_METRIC_COLUMNS)
+                        if column in ("superseded_at", "restated")
+                    }
+                    open_retry = _row_values(
+                        {**row, **retained} if not row.get("superseded_at") else row
+                    )
+                    if _same_assertion(original, open_retry):
+                        continue
+                    if _same_assertion_source(original, candidate_values):
+                        raise ValueError(f"conflicting assertion source for {fact_id!r}")
 
             replacement_id = _replacement_fact_id(row) if existing is not None else None
             # Check history by assertion source as well as key so the upgrade cannot
