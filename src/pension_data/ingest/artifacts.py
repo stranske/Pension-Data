@@ -55,7 +55,20 @@ def ingest_raw_artifacts(
     inputs: list[RawArtifactIngestionInput],
 ) -> tuple[list[RawArtifactRecord], IngestionRunMetrics]:
     """Ingest raw artifacts with deterministic dedupe and supersession behavior."""
+    records, metrics, _ = ingest_raw_artifacts_with_ids(
+        existing_records=existing_records, inputs=inputs
+    )
+    return records, metrics
+
+
+def ingest_raw_artifacts_with_ids(
+    *,
+    existing_records: list[RawArtifactRecord],
+    inputs: list[RawArtifactIngestionInput],
+) -> tuple[list[RawArtifactRecord], IngestionRunMetrics, list[str | None]]:
+    """Also return each input's artifact ID in input order, or None if rejected."""
     records_by_id = {row.artifact_id: row for row in existing_records}
+    input_artifact_ids: list[str | None] = [None] * len(inputs)
     active_by_key: dict[tuple[str, str, str], str] = {}
     for row in sorted(
         existing_records, key=lambda current: (current.first_seen_at, current.artifact_id)
@@ -80,13 +93,13 @@ def ingest_raw_artifacts(
     superseded_count = 0
     failed_count = 0
 
-    for item in sorted(
-        inputs,
-        key=lambda current: (
-            current.plan_id,
-            current.plan_period,
-            current.source_url,
-            current.fetched_at,
+    for index, item in sorted(
+        enumerate(inputs),
+        key=lambda entry: (
+            entry[1].plan_id,
+            entry[1].plan_period,
+            entry[1].source_url,
+            entry[1].fetched_at,
         ),
     ):
         artifact_key = _artifact_key(
@@ -100,57 +113,37 @@ def ingest_raw_artifacts(
             continue
 
         checksum = _checksum_sha256(item.content_bytes)
-        active_artifact_id = active_by_key.get(artifact_key)
-        if active_artifact_id is None:
-            artifact_id = _artifact_id(
-                artifact_key=artifact_key, checksum=checksum, fetched_at=fetched_at
-            )
-            records_by_id[artifact_id] = RawArtifactRecord(
-                artifact_id=artifact_id,
-                plan_id=item.plan_id.strip(),
-                plan_period=item.plan_period.strip(),
-                source_url=item.source_url.strip(),
-                fetched_at=fetched_at,
-                mime_type=item.mime_type.strip(),
-                byte_size=len(item.content_bytes),
-                checksum_sha256=checksum,
-                is_active=True,
-                supersedes_artifact_id=None,
-                superseded_by_artifact_id=None,
-                first_seen_at=fetched_at,
-                last_seen_at=fetched_at,
-            )
-            active_by_key[artifact_key] = artifact_id
-            new_count += 1
-            continue
-
-        active_row = records_by_id[active_artifact_id]
-        if active_row.checksum_sha256 == checksum:
-            records_by_id[active_artifact_id] = replace(
-                active_row,
-                last_seen_at=fetched_at,
-            )
-            unchanged_count += 1
-            continue
-
-        replacement_id = _artifact_id(
+        artifact_id = _artifact_id(
             artifact_key=artifact_key, checksum=checksum, fetched_at=fetched_at
         )
-        if replacement_id in records_by_id:
-            # Already-ingested revision replayed (batch retry): keep its recorded lineage.
-            unchanged_count += 1
-            continue
-        records_by_id[active_artifact_id] = replace(
-            active_row,
-            is_active=False,
-            superseded_by_artifact_id=replacement_id,
-            last_seen_at=fetched_at,
-        )
-        records_by_id[replacement_id] = RawArtifactRecord(
-            artifact_id=replacement_id,
-            plan_id=item.plan_id.strip(),
-            plan_period=item.plan_period.strip(),
-            source_url=item.source_url.strip(),
+        active_artifact_id = active_by_key.get(artifact_key)
+        if active_artifact_id is not None:
+            if artifact_id != active_artifact_id and artifact_id in records_by_id:
+                # Keep the original lineage when replaying an already-ingested revision.
+                input_artifact_ids[index] = artifact_id
+                unchanged_count += 1
+                continue
+            active_row = records_by_id[active_artifact_id]
+            if active_row.checksum_sha256 == checksum:
+                records_by_id[active_artifact_id] = replace(active_row, last_seen_at=fetched_at)
+                input_artifact_ids[index] = active_artifact_id
+                unchanged_count += 1
+                continue
+            records_by_id[active_artifact_id] = replace(
+                active_row,
+                is_active=False,
+                superseded_by_artifact_id=artifact_id,
+                last_seen_at=fetched_at,
+            )
+            superseded_count += 1
+        else:
+            new_count += 1
+
+        records_by_id[artifact_id] = RawArtifactRecord(
+            artifact_id=artifact_id,
+            plan_id=artifact_key[0],
+            plan_period=artifact_key[1],
+            source_url=artifact_key[2],
             fetched_at=fetched_at,
             mime_type=item.mime_type.strip(),
             byte_size=len(item.content_bytes),
@@ -161,8 +154,8 @@ def ingest_raw_artifacts(
             first_seen_at=fetched_at,
             last_seen_at=fetched_at,
         )
-        active_by_key[artifact_key] = replacement_id
-        superseded_count += 1
+        active_by_key[artifact_key] = artifact_id
+        input_artifact_ids[index] = artifact_id
 
     records = sorted(
         records_by_id.values(),
@@ -182,6 +175,7 @@ def ingest_raw_artifacts(
             superseded_count=superseded_count,
             failed_count=failed_count,
         ),
+        input_artifact_ids,
     )
 
 

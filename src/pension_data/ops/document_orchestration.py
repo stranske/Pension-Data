@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
@@ -77,11 +76,7 @@ from pension_data.extract.persistence import (
     WarningPersistenceContext,
     build_extraction_persistence_artifacts,
 )
-from pension_data.ingest.artifacts import (
-    RawArtifactIngestionInput,
-    _normalize_utc_timestamp,
-    ingest_raw_artifacts,
-)
+from pension_data.ingest.artifacts import RawArtifactIngestionInput, ingest_raw_artifacts_with_ids
 from pension_data.normalize.financial_units import UnitScale
 from pension_data.normalize.numeric_parsing import detect_money_scale, parse_numeric_token
 from pension_data.quality.confidence import ExtractionConfidenceInput, route_confidence_rows
@@ -236,35 +231,6 @@ def _validate_job_items(items: Sequence[SourceDocumentJobItem]) -> list[SourceDo
         validated,
         key=lambda row: (row.plan_id, row.plan_period, row.source_url, row.fetched_at),
     )
-
-
-def _active_artifact_by_key(
-    records: Sequence[RawArtifactRecord],
-) -> dict[tuple[str, str, str], RawArtifactRecord]:
-    active: dict[tuple[str, str, str], RawArtifactRecord] = {}
-    for row in records:
-        if row.is_active:
-            active[(row.plan_id, row.plan_period, row.source_url)] = row
-    return active
-
-
-def _artifact_for_item(
-    item: SourceDocumentJobItem,
-    records: Sequence[RawArtifactRecord],
-    active_artifacts: dict[tuple[str, str, str], RawArtifactRecord],
-) -> RawArtifactRecord | None:
-    """Resolve the artifact ingested for this item's own bytes, else the active one."""
-    checksum = hashlib.sha256(item.content_bytes).hexdigest()
-    fetched_at = _normalize_utc_timestamp(item.fetched_at)
-    for row in records:
-        if (
-            (row.plan_id, row.plan_period, row.source_url)
-            == (item.plan_id.strip(), item.plan_period.strip(), item.source_url.strip())
-            and row.checksum_sha256 == checksum
-            and row.fetched_at == fetched_at
-        ):
-            return row
-    return active_artifacts.get((item.plan_id, item.plan_period, item.source_url))
 
 
 def _confidence_inputs(
@@ -839,7 +805,7 @@ def run_document_orchestration(
         )
         for item in discovered
     ]
-    ingested_records, ingestion_metrics = ingest_raw_artifacts(
+    ingested_records, ingestion_metrics, input_artifact_ids = ingest_raw_artifacts_with_ids(
         existing_records=list(current_state.artifact_records),
         inputs=ingestion_inputs,
     )
@@ -866,7 +832,7 @@ def run_document_orchestration(
             )
         )
 
-    active_artifacts = _active_artifact_by_key(ingested_records)
+    artifacts_by_id = {row.artifact_id: row for row in ingested_records}
     processed_ids = set(current_state.processed_artifact_ids)
     published_ids = set(current_state.published_fact_ids)
     parse_successes = 0
@@ -885,16 +851,15 @@ def run_document_orchestration(
     manager_relationship_rows: list[dict[str, object]] = []
     extraction_warning_rows: list[dict[str, object]] = []
 
-    for item in discovered:
-        artifact = _artifact_for_item(item, ingested_records, active_artifacts)
-        if artifact is None:
+    for item, artifact_id in zip(discovered, input_artifact_ids, strict=True):
+        if artifact_id is None:
             parse_failures += 1
             failures.append(
                 OrchestrationFailure(
                     stage="parse_extract",
                     document_key=_document_key(item),
                     attempts=1,
-                    message="active artifact not found after ingestion",
+                    message="no artifact assigned to document during ingestion",
                 )
             )
             document_outcomes.append(
@@ -907,11 +872,12 @@ def run_document_orchestration(
                     status="failed",
                     promoted_fact_count=0,
                     review_queue_count=0,
-                    notes="ingestion did not produce active artifact",
+                    notes="ingestion rejected document",
                 )
             )
             continue
 
+        artifact = artifacts_by_id[artifact_id]
         if artifact.artifact_id in processed_ids:
             document_outcomes.append(
                 DocumentOutcome(
@@ -1461,7 +1427,7 @@ def run_document_orchestration(
         new_rows = [row for row in core_rows if str(row.get("fact_id")) not in published_ids]
         for row in new_rows:
             published_ids.add(str(row["fact_id"]))
-            published_rows.append(row)
+            published_rows.append({**row, "artifact_id": artifact.artifact_id})
         manager_relationship_rows.extend(relationship_rows)
         extraction_warning_rows.extend(warning_rows)
         if financial_flow_row is not None:

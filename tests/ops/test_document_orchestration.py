@@ -917,9 +917,9 @@ def test_invalid_cash_flow_candidate_does_not_hide_later_money_row(invalid_value
     assert flow.evidence_refs == ("p.55",)
 
 
-def test_weekly_review_bind_each_same_batch_pension_revision_to_the_artifact_for_its_bytes() -> (
-    None
-):
+def test_weekly_review_bind_each_same_batch_pension_revision_to_the_artifact_for_its_bytes(
+    tmp_path: Path,
+) -> None:
     url = "https://example.org/ca-2024.pdf"
     first_doc = _job(
         source_url=url,
@@ -941,43 +941,93 @@ def test_weekly_review_bind_each_same_batch_pension_revision_to_the_artifact_for
         seen[item.source_document_id] = artifact.checksum_sha256
         return _parser(item, artifact)
 
-    ledger, state, artifacts = run_document_orchestration(
-        documents=[second_doc, first_doc],
+    batch = [second_doc, first_doc]
+    ledger, state, _ = run_document_orchestration(
+        documents=batch,
         parser=recording_parser,
         state=DocumentOrchestrationState(),
         run_id="run-1",
+        output_root=tmp_path,
     )
 
     digests = {
         "doc:ca:2024:v1": hashlib.sha256(b"doc-v1").hexdigest(),
         "doc:ca:2024:v2": hashlib.sha256(b"doc-rev2").hexdigest(),
     }
-    by_digest = {row.checksum_sha256: row for row in state.artifact_records}
-    first_art = by_digest[digests["doc:ca:2024:v1"]]
-    second_art = by_digest[digests["doc:ca:2024:v2"]]
+    run_dir = tmp_path / "document_orchestration" / "run-1"
+    persisted_state = json.loads((run_dir / "state.json").read_text(encoding="utf-8"))
+    by_digest = {row["checksum_sha256"]: row for row in persisted_state["artifact_records"]}
+    first_art = by_digest[digests[first_doc.source_document_id]]
+    second_art = by_digest[digests[second_doc.source_document_id]]
+    artifact_ids = [first_art["artifact_id"], second_art["artifact_id"]]
 
     assert ledger.status == "success"
     assert seen == digests
     assert [o.status for o in ledger.document_outcomes] == ["processed", "processed"]
-    assert {o.artifact_id for o in ledger.document_outcomes} == {
-        first_art.artifact_id,
-        second_art.artifact_id,
-    }
-    assert not first_art.is_active
-    assert first_art.superseded_by_artifact_id == second_art.artifact_id
-    assert second_art.is_active
-    assert second_art.supersedes_artifact_id == first_art.artifact_id
-    assert set(state.processed_artifact_ids) == {first_art.artifact_id, second_art.artifact_id}
-    published = _artifact_rows(artifacts, "published_rows")
-    assert {row["source_document_id"] for row in published} == set(digests)
+    assert [o.artifact_id for o in ledger.document_outcomes] == artifact_ids
+    assert len(persisted_state["artifact_records"]) == 2
+    assert first_art["is_active"] is False
+    assert first_art["superseded_by_artifact_id"] == second_art["artifact_id"]
+    assert second_art["is_active"] is True
+    assert second_art["supersedes_artifact_id"] == first_art["artifact_id"]
+    assert set(state.processed_artifact_ids) == set(artifact_ids)
 
+    published_path = run_dir / "published_rows.json"
+    published = json.loads(published_path.read_text(encoding="utf-8"))
+    digest_by_artifact_id = {row["artifact_id"]: digest for digest, row in by_digest.items()}
+    assert {
+        (row["source_document_id"], digest_by_artifact_id[row["artifact_id"]]) for row in published
+    } == set(digests.items())
+    assert {
+        row["source_document_id"]: row["normalized_value"]
+        for row in published
+        if row["metric_name"] == "funded_ratio"
+    } == {
+        first_doc.source_document_id: pytest.approx(0.784),
+        second_doc.source_document_id: pytest.approx(0.792),
+    }
+    assert set(state.published_fact_ids) == {row["fact_id"] for row in published}
+
+    seen.clear()
     retry_ledger, retry_state, retry_artifacts = run_document_orchestration(
-        documents=[first_doc, second_doc],
+        documents=batch,
         parser=recording_parser,
         state=state,
         run_id="run-2",
+        output_root=tmp_path,
     )
+    assert retry_ledger.status == "success"
     assert [o.status for o in retry_ledger.document_outcomes] == ["skipped", "skipped"]
-    assert retry_state.artifact_records == state.artifact_records
-    assert retry_state.processed_artifact_ids == state.processed_artifact_ids
+    assert [o.artifact_id for o in retry_ledger.document_outcomes] == artifact_ids
+    assert seen == {}
+    assert retry_state == state
     assert _artifact_rows(retry_artifacts, "published_rows") == []
+    assert json.loads(published_path.read_text(encoding="utf-8")) == published
+
+
+def test_rejected_revision_cannot_claim_the_valid_revision_artifact() -> None:
+    invalid = _job(
+        source_url="https://example.org/ca-2024.pdf",
+        fetched_at="2026-03-03T00:00:00",  # Ingestion requires a timezone.
+        source_document_id="doc:ca:2024:invalid",
+        content=b"doc-v1",
+    )
+    valid = replace(
+        invalid,
+        fetched_at="2026-03-05T00:00:00Z",
+        source_document_id="doc:ca:2024:v2",
+        content_bytes=b"doc-rev2",
+    )
+
+    ledger, state, artifacts = run_document_orchestration(
+        documents=[invalid, valid], parser=_parser
+    )
+
+    rejected, processed = ledger.document_outcomes
+    assert ledger.status == "failed"
+    assert rejected.status == "failed"
+    assert rejected.artifact_id is None
+    assert processed.status == "processed"
+    assert state.processed_artifact_ids == (state.artifact_records[0].artifact_id,)
+    published = _artifact_rows(artifacts, "published_rows")
+    assert {row["source_document_id"] for row in published} == {valid.source_document_id}
