@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import json
+import uuid
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
 
-from pension_data.coverage.readiness import build_readiness_artifacts, write_coverage_artifacts
+from pension_data.coverage.readiness import (
+    build_readiness_artifacts,
+    publish_readiness_run_binding,
+    write_coverage_artifacts,
+)
 from pension_data.sources.schema import (
     MISMATCH_REASONS,
     OFFICIAL_RESOLUTION_STATES,
@@ -71,6 +76,7 @@ class FoundationRunLedger:
     status: RunStatus
     stage_metrics: tuple[StageLedgerMetric, ...]
     failures: tuple[FailureLedgerRow, ...]
+    execution_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -290,6 +296,7 @@ def run_foundation_fixture_pipeline(
     fixture = _load_fixture(fixture_path)
     run_started = started_at or _utc_now_iso()
     effective_run_id = run_id or f"foundation-{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}"
+    effective_execution_id = uuid.uuid4().hex
 
     foundation_dir = output_root / "foundation"
     artifact_paths: dict[str, str] = {}
@@ -460,7 +467,15 @@ def run_foundation_fixture_pipeline(
                     coverage_artifacts,
                     output_root=output_root,
                 )
+                readiness_csv = coverage_artifact_paths["readiness_rows_csv"]
+                binding_path = publish_readiness_run_binding(
+                    readiness_csv_path=Path(readiness_csv),
+                    run_id=effective_run_id,
+                    execution_id=effective_execution_id,
+                    latest_run_ledger_path=foundation_dir / "latest_run_ledger.json",
+                )
                 artifact_paths.update(coverage_artifact_paths)
+                artifact_paths["readiness_rows_run_binding_json"] = str(binding_path)
                 stage_metrics.append(
                     StageLedgerMetric(
                         stage="coverage",
@@ -499,6 +514,7 @@ def run_foundation_fixture_pipeline(
         status="failed" if failures else "success",
         stage_metrics=tuple(stage_metrics),
         failures=tuple(failures),
+        execution_id=effective_execution_id,
     )
     ledger_paths = write_run_ledger(ledger, output_root=foundation_dir)
     artifact_paths.update(ledger_paths)

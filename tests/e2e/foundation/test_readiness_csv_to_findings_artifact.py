@@ -16,6 +16,7 @@ production acceptance.
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import os
 import shutil
@@ -23,9 +24,18 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
+from pension_data.coverage.readiness import build_readiness_artifacts, write_coverage_artifacts
 from pension_data.langchain import review_artifact_cli as artifact_cli
-from pension_data.langchain.review_artifact import validate_reviewable_findings_artifact
+from pension_data.langchain.review_artifact import (
+    ReviewableFindingsArtifactError,
+    build_extraction_quality_dashboard_artifact,
+    validate_reviewable_findings_artifact,
+)
+from pension_data.ops.foundation import run_foundation_fixture_pipeline
 from pension_data.ops.one_pdf_pilot import OnePdfPilotInput, run_one_pdf_pilot
+from pension_data.sources.schema import SourceMapRecord
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 FOUNDATION_FIXTURE_DIR = Path(__file__).parent / "fixtures"
@@ -189,6 +199,353 @@ def test_generator_fails_closed_when_readiness_csv_is_missing(tmp_path: Path) ->
     )
     assert generator_run.returncode != 0
     assert "ReviewableFindingsArtifactError" in generator_run.stderr
+    assert not output_artifact_path.exists()
+
+
+def test_success_then_failure_on_same_root_rejects_stale_readiness_for_dashboard(
+    tmp_path: Path,
+) -> None:
+    """A failed latest foundation run must not publish prior success readiness as current."""
+    persistence_contract_path = _produce_pilot_persistence_contract(
+        tmp_path / "pilot_out",
+        run_id="calpers-excerpt-success-then-failure-proof",
+    )
+    foundation_root = tmp_path / "foundation_out"
+
+    success_run = subprocess.run(
+        [
+            sys.executable,
+            str(FOUNDATION_CLI),
+            "--fixture",
+            str(FOUNDATION_FIXTURE_DIR / "foundation_fixture_success.json"),
+            "--output-root",
+            str(foundation_root),
+            "--run-id",
+            "foundation-success-before-failure",
+        ],
+        cwd=REPO_ROOT,
+        env=_subprocess_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert success_run.returncode == 0, success_run.stderr
+    success_payload = json.loads(success_run.stdout)
+    assert success_payload["status"] == "success"
+    readiness_csv_path = Path(success_payload["artifacts"]["readiness_rows_csv"])
+    assert readiness_csv_path.is_file()
+    success_artifacts = success_payload["artifacts"]
+    binding_path = Path(success_artifacts["readiness_rows_run_binding_json"])
+    binding_bytes = binding_path.read_bytes()
+    readiness_bytes = readiness_csv_path.read_bytes()
+    latest_ledger_payload = json.loads(
+        Path(success_artifacts["latest_run_ledger_json"]).read_text(encoding="utf-8")
+    )
+    assert isinstance(latest_ledger_payload["execution_id"], str)
+    assert latest_ledger_payload["execution_id"].strip()
+    assert json.loads(binding_bytes) == {
+        "run_id": "foundation-success-before-failure",
+        "execution_id": latest_ledger_payload["execution_id"],
+        "readiness_rows_csv": str(readiness_csv_path),
+        "readiness_rows_csv_sha256": hashlib.sha256(readiness_bytes).hexdigest(),
+        "latest_run_ledger_json": success_artifacts["latest_run_ledger_json"],
+    }
+    history_path = Path(success_artifacts["run_ledger_jsonl"])
+    success_history = history_path.read_text(encoding="utf-8").splitlines()
+    assert len(success_history) == 1
+    assert json.loads(success_history[0])["run_id"] == "foundation-success-before-failure"
+
+    failure_run = subprocess.run(
+        [
+            sys.executable,
+            str(FOUNDATION_CLI),
+            "--fixture",
+            str(FOUNDATION_FIXTURE_DIR / "foundation_fixture_robots_failure.json"),
+            "--output-root",
+            str(foundation_root),
+            "--run-id",
+            "foundation-failure-after-success",
+        ],
+        cwd=REPO_ROOT,
+        env=_subprocess_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert failure_run.returncode != 0
+    failure_payload = json.loads(failure_run.stdout)
+    assert failure_payload["status"] == "failed"
+    assert readiness_csv_path.read_bytes() == readiness_bytes
+    assert binding_path.read_bytes() == binding_bytes
+    history = history_path.read_text(encoding="utf-8").splitlines()
+    assert history[:-1] == success_history
+    assert json.loads(history[-1])["run_id"] == "foundation-failure-after-success"
+
+    output_artifact_path = tmp_path / "reviewable-findings" / "should-not-exist.json"
+    generator_run = subprocess.run(
+        [
+            sys.executable,
+            str(FINDINGS_GENERATOR_CLI),
+            "--persistence-contract",
+            str(persistence_contract_path),
+            "--readiness-csv",
+            str(readiness_csv_path),
+            "--output",
+            str(output_artifact_path),
+        ],
+        cwd=REPO_ROOT,
+        env=_subprocess_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert generator_run.returncode != 0
+    assert "ReviewableFindingsArtifactError" in generator_run.stderr
+    assert "foundation-failure-after-success has status 'failed'" in generator_run.stderr
+    assert "refusing readiness" in generator_run.stderr
+    assert not output_artifact_path.exists()
+
+    with pytest.raises(ReviewableFindingsArtifactError, match="refusing readiness"):
+        build_extraction_quality_dashboard_artifact(
+            persistence_contract_path=persistence_contract_path,
+            readiness_csv_path=readiness_csv_path,
+        )
+
+
+def test_standalone_rewrite_of_standard_readiness_csv_rejected_under_prior_binding(
+    tmp_path: Path,
+) -> None:
+    """A standalone rewrite of coverage/readiness_rows.csv cannot reuse a prior foundation binding."""
+    persistence_contract_path = _produce_pilot_persistence_contract(
+        tmp_path / "pilot_out",
+        run_id="calpers-excerpt-standalone-rewrite-proof",
+    )
+    foundation_root = tmp_path / "foundation_out"
+
+    success_run = subprocess.run(
+        [
+            sys.executable,
+            str(FOUNDATION_CLI),
+            "--fixture",
+            str(FOUNDATION_FIXTURE_DIR / "foundation_fixture_success.json"),
+            "--output-root",
+            str(foundation_root),
+            "--run-id",
+            "foundation-initial-success",
+        ],
+        cwd=REPO_ROOT,
+        env=_subprocess_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert success_run.returncode == 0, success_run.stderr
+    success_payload = json.loads(success_run.stdout)
+    readiness_csv_path = Path(success_payload["artifacts"]["readiness_rows_csv"])
+    binding_path = Path(success_payload["artifacts"]["readiness_rows_run_binding_json"])
+    original_csv_bytes = readiness_csv_path.read_bytes()
+    original_binding_bytes = binding_path.read_bytes()
+
+    standalone_artifacts = build_readiness_artifacts(
+        [
+            SourceMapRecord(
+                plan_id="OR-PERS",
+                plan_period="FY2024",
+                cohort="state",
+                source_url="https://example.gov/or-pers-2024.pdf",
+                source_authority_tier="official",
+                official_resolution_state="available_official",
+                expected_plan_identity="OR-PERS",
+            )
+        ],
+        target_years=(2024,),
+        system_type_by_plan_id={"or-pers": "public-pension"},
+    )
+    write_coverage_artifacts(standalone_artifacts, output_root=foundation_root)
+
+    assert readiness_csv_path.read_bytes() != original_csv_bytes
+    assert binding_path.read_bytes() == original_binding_bytes
+
+    output_artifact_path = tmp_path / "reviewable-findings" / "should-not-exist.json"
+    generator_run = subprocess.run(
+        [
+            sys.executable,
+            str(FINDINGS_GENERATOR_CLI),
+            "--persistence-contract",
+            str(persistence_contract_path),
+            "--readiness-csv",
+            str(readiness_csv_path),
+            "--output",
+            str(output_artifact_path),
+        ],
+        cwd=REPO_ROOT,
+        env=_subprocess_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert generator_run.returncode != 0
+    assert "ReviewableFindingsArtifactError" in generator_run.stderr
+    assert "digest" in generator_run.stderr.lower()
+    assert str(binding_path) in generator_run.stderr
+    assert not output_artifact_path.exists()
+
+    with pytest.raises(ReviewableFindingsArtifactError, match="digest"):
+        build_extraction_quality_dashboard_artifact(
+            persistence_contract_path=persistence_contract_path,
+            readiness_csv_path=readiness_csv_path,
+        )
+
+
+@pytest.mark.parametrize("target", ["ledger", "binding"])
+def test_invalid_utf8_in_ledger_or_binding_produces_path_specific_error_and_no_dashboard(
+    tmp_path: Path, target: str
+) -> None:
+    """Invalid UTF-8 in latest_run_ledger.json or readiness_rows.run.json fails cleanly."""
+    persistence_contract_path = _produce_pilot_persistence_contract(
+        tmp_path / "pilot_out",
+        run_id=f"calpers-excerpt-invalid-utf8-{target}",
+    )
+    foundation_root = tmp_path / "foundation_out"
+
+    success_run = subprocess.run(
+        [
+            sys.executable,
+            str(FOUNDATION_CLI),
+            "--fixture",
+            str(FOUNDATION_FIXTURE_DIR / "foundation_fixture_success.json"),
+            "--output-root",
+            str(foundation_root),
+            "--run-id",
+            f"foundation-utf8-{target}",
+        ],
+        cwd=REPO_ROOT,
+        env=_subprocess_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert success_run.returncode == 0, success_run.stderr
+    success_payload = json.loads(success_run.stdout)
+    readiness_csv_path = Path(success_payload["artifacts"]["readiness_rows_csv"])
+    corrupted_path = Path(
+        success_payload["artifacts"][
+            "latest_run_ledger_json" if target == "ledger" else "readiness_rows_run_binding_json"
+        ]
+    )
+    corrupted_path.write_bytes(b"\xff\xfe\x80")
+
+    output_artifact_path = tmp_path / "reviewable-findings" / "should-not-exist.json"
+    generator_run = subprocess.run(
+        [
+            sys.executable,
+            str(FINDINGS_GENERATOR_CLI),
+            "--persistence-contract",
+            str(persistence_contract_path),
+            "--readiness-csv",
+            str(readiness_csv_path),
+            "--output",
+            str(output_artifact_path),
+        ],
+        cwd=REPO_ROOT,
+        env=_subprocess_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert generator_run.returncode != 0
+    assert "Traceback" not in generator_run.stderr
+    assert "ReviewableFindingsArtifactError" in generator_run.stderr
+    assert str(corrupted_path) in generator_run.stderr
+    assert not output_artifact_path.exists()
+
+
+def test_binding_write_failure_records_failed_coverage_run_and_preserves_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A binding write failure records a failed coverage run and preserves prior ledger history."""
+    persistence_contract_path = _produce_pilot_persistence_contract(
+        tmp_path / "pilot_out",
+        run_id="calpers-excerpt-binding-write-failure-proof",
+    )
+    foundation_root = tmp_path / "foundation_out"
+    fixture_path = FOUNDATION_FIXTURE_DIR / "foundation_fixture_success.json"
+
+    first_ledger, first_paths = run_foundation_fixture_pipeline(
+        fixture_path=fixture_path,
+        output_root=foundation_root,
+        run_id="foundation-before-binding-failure",
+    )
+    assert first_ledger.status == "success"
+    history_path = Path(first_paths["run_ledger_jsonl"])
+    prior_history = history_path.read_text(encoding="utf-8").splitlines()
+    assert len(prior_history) == 1
+    binding_path = Path(first_paths["readiness_rows_run_binding_json"])
+    prior_binding_bytes = binding_path.read_bytes()
+
+    def _fail_binding(
+        *,
+        readiness_csv_path: Path,
+        run_id: str,
+        execution_id: str,
+        latest_run_ledger_path: Path,
+    ) -> Path:
+        raise OSError(f"simulated binding write failure for {readiness_csv_path}")
+
+    monkeypatch.setattr("pension_data.ops.foundation.publish_readiness_run_binding", _fail_binding)
+
+    failed_ledger, failed_paths = run_foundation_fixture_pipeline(
+        fixture_path=fixture_path,
+        output_root=foundation_root,
+        run_id="foundation-binding-write-failure",
+    )
+    assert failed_ledger.status == "failed"
+    coverage_metrics = [m for m in failed_ledger.stage_metrics if m.stage == "coverage"]
+    assert len(coverage_metrics) == 1
+    assert coverage_metrics[0].status == "error"
+    assert coverage_metrics[0].error_count == 1
+    assert "simulated binding write failure" in coverage_metrics[0].notes
+    assert len(failed_ledger.failures) == 1
+    assert failed_ledger.failures[0].stage == "coverage"
+    assert "simulated binding write failure" in failed_ledger.failures[0].message
+    assert "readiness_rows_run_binding_json" not in failed_paths
+
+    latest_payload = json.loads(
+        Path(failed_paths["latest_run_ledger_json"]).read_text(encoding="utf-8")
+    )
+    assert latest_payload["run_id"] == "foundation-binding-write-failure"
+    assert latest_payload["status"] == "failed"
+    assert latest_payload["failures"][0]["stage"] == "coverage"
+    assert "simulated binding write failure" in latest_payload["failures"][0]["message"]
+
+    history = history_path.read_text(encoding="utf-8").splitlines()
+    assert history[:-1] == prior_history
+    assert json.loads(history[-1])["run_id"] == "foundation-binding-write-failure"
+    assert json.loads(history[-1])["status"] == "failed"
+    assert binding_path.read_bytes() == prior_binding_bytes
+
+    output_artifact_path = tmp_path / "reviewable-findings" / "should-not-exist.json"
+    readiness_csv_path = foundation_root / "coverage" / "readiness_rows.csv"
+    generator_run = subprocess.run(
+        [
+            sys.executable,
+            str(FINDINGS_GENERATOR_CLI),
+            "--persistence-contract",
+            str(persistence_contract_path),
+            "--readiness-csv",
+            str(readiness_csv_path),
+            "--output",
+            str(output_artifact_path),
+        ],
+        cwd=REPO_ROOT,
+        env=_subprocess_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert generator_run.returncode != 0
+    assert "ReviewableFindingsArtifactError" in generator_run.stderr
+    assert "foundation-binding-write-failure has status 'failed'" in generator_run.stderr
     assert not output_artifact_path.exists()
 
 
