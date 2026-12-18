@@ -281,6 +281,11 @@ def test_fixture_pipeline_contradictory_third_party_available_official_is_not_ex
     assert "available_official requires source_authority_tier" in "; ".join(
         contradictory_discovery["source_validation_errors"]
     )
+    official_discovery = [
+        row for row in discovery_payload if row["source_url"] != contradictory_url
+    ]
+    assert official_discovery
+    assert all(not row["source_validation_errors"] for row in official_discovery)
 
     coverage_payload = json.loads(
         Path(artifact_paths["coverage_readiness_json"]).read_text(encoding="utf-8")
@@ -316,6 +321,12 @@ def test_fixture_pipeline_contradictory_third_party_available_official_is_not_ex
     ]
     assert official_readiness
     assert all(row["is_extraction_ready"] for row in official_readiness)
+
+    mirror_readiness = next(
+        row for row in coverage_payload["readiness_rows"] if row["plan_id"] == "TX-ERS"
+    )
+    assert mirror_readiness["readiness_state"] == "ready"
+    assert mirror_readiness["extraction_blocker_reason"] == ""
 
 
 def test_fixture_pipeline_fails_when_source_map_plan_id_is_not_in_registry(tmp_path: Path) -> None:
