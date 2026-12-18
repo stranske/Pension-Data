@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections import defaultdict
@@ -428,11 +429,13 @@ def publish_readiness_run_binding(
     """Persist run association for a foundation-produced readiness CSV."""
     if not run_id.strip():
         raise ValueError("run_id must be a non-empty string")
+    readiness_csv_sha256 = hashlib.sha256(readiness_csv_path.read_bytes()).hexdigest()
     binding_path = readiness_run_binding_path_for_csv(readiness_csv_path)
     binding_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "latest_run_ledger_json": str(latest_run_ledger_path.resolve()),
         "readiness_rows_csv": str(readiness_csv_path.resolve()),
+        "readiness_rows_csv_sha256": readiness_csv_sha256,
         "run_id": run_id,
     }
     _write_json(binding_path, payload)
@@ -447,6 +450,10 @@ def load_readiness_run_binding(binding_path: Path) -> dict[str, str]:
         raise ValueError(f"readiness run binding not found: {binding_path}") from exc
     except OSError as exc:
         raise ValueError(f"readiness run binding unreadable: {binding_path}: {exc}") from exc
+    except UnicodeError as exc:
+        raise ValueError(
+            f"readiness run binding is not valid UTF-8: {binding_path}: {exc}"
+        ) from exc
     try:
         payload = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -456,7 +463,12 @@ def load_readiness_run_binding(binding_path: Path) -> dict[str, str]:
     if not isinstance(payload, dict):
         raise ValueError(f"readiness run binding at {binding_path} must be a JSON object")
     normalized: dict[str, str] = {}
-    for key in ("run_id", "readiness_rows_csv", "latest_run_ledger_json"):
+    for key in (
+        "run_id",
+        "readiness_rows_csv",
+        "readiness_rows_csv_sha256",
+        "latest_run_ledger_json",
+    ):
         value = payload.get(key)
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"readiness run binding at {binding_path} missing field: {key}")

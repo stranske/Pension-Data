@@ -705,6 +705,136 @@ def test_cli_accepts_explicit_legacy_readiness_and_requires_an_explicit_ledger(
     assert not output_path.exists()
 
 
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        ("rewrite csv", "digest"),
+        ("missing digest", "readiness_rows_csv_sha256"),
+        ("wrong digest", "digest"),
+    ],
+)
+def test_build_rejects_rewritten_readiness_csv_or_invalid_binding_digest(
+    tmp_path: Path, mutation: str, message: str
+) -> None:
+    contract_path, _ = _write_real_sources(tmp_path)
+    ledger, paths = run_foundation_fixture_pipeline(
+        fixture_path=REPO_ROOT / "tests/e2e/foundation/fixtures/foundation_fixture_success.json",
+        output_root=tmp_path / "foundation_out",
+        run_id="artifact-binding-digest-check",
+    )
+    assert ledger.status == "success"
+    readiness_path = Path(paths["readiness_rows_csv"])
+    binding_path = Path(paths["readiness_rows_run_binding_json"])
+
+    if mutation == "rewrite csv":
+        readiness_path.write_text(
+            "plan_id,plan_period,is_extraction_ready\nOR-PERS,FY2024,true\n",
+            encoding="utf-8",
+        )
+    else:
+        payload = json.loads(binding_path.read_text(encoding="utf-8"))
+        if mutation == "missing digest":
+            payload.pop("readiness_rows_csv_sha256", None)
+        else:
+            payload["readiness_rows_csv_sha256"] = "0" * 64
+        binding_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ReviewableFindingsArtifactError, match=message) as exc_info:
+        build_extraction_quality_dashboard_artifact(
+            persistence_contract_path=contract_path,
+            readiness_csv_path=readiness_path,
+        )
+    assert str(binding_path) in str(exc_info.value)
+
+
+@pytest.mark.parametrize("target", ["ledger", "binding"])
+def test_build_and_cli_reject_invalid_utf8_in_ledger_or_binding_with_path(
+    tmp_path: Path,
+    target: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    contract_path, _ = _write_real_sources(tmp_path)
+    ledger, paths = run_foundation_fixture_pipeline(
+        fixture_path=REPO_ROOT / "tests/e2e/foundation/fixtures/foundation_fixture_success.json",
+        output_root=tmp_path / "foundation_out",
+        run_id=f"artifact-binding-utf8-{target}",
+    )
+    assert ledger.status == "success"
+    readiness_path = Path(paths["readiness_rows_csv"])
+    corrupted_path = Path(
+        paths["latest_run_ledger_json" if target == "ledger" else "readiness_rows_run_binding_json"]
+    )
+    corrupted_path.write_bytes(b"\xff\xfe\x80")
+
+    with pytest.raises(ReviewableFindingsArtifactError) as exc_info:
+        build_extraction_quality_dashboard_artifact(
+            persistence_contract_path=contract_path,
+            readiness_csv_path=readiness_path,
+        )
+    assert str(corrupted_path) in str(exc_info.value)
+
+    output_path = tmp_path / "should-not-exist.json"
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "reviewable-findings-artifact",
+            "--persistence-contract",
+            str(contract_path),
+            "--readiness-csv",
+            str(readiness_path),
+            "--output",
+            str(output_path),
+        ],
+    )
+    assert artifact_cli.main() == 1
+    stderr = capsys.readouterr().err
+    assert "ReviewableFindingsArtifactError" in stderr
+    assert str(corrupted_path) in stderr
+    assert not output_path.exists()
+
+
+def test_binding_write_failure_records_failed_coverage_run_and_blocks_dashboard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contract_path, _ = _write_real_sources(tmp_path)
+    foundation_out = tmp_path / "foundation_out"
+    fixture_path = REPO_ROOT / "tests/e2e/foundation/fixtures/foundation_fixture_success.json"
+
+    first_ledger, first_paths = run_foundation_fixture_pipeline(
+        fixture_path=fixture_path,
+        output_root=foundation_out,
+        run_id="artifact-binding-before-write-failure",
+    )
+    assert first_ledger.status == "success"
+    history_path = Path(first_paths["run_ledger_jsonl"])
+    prior_history = history_path.read_text(encoding="utf-8").splitlines()
+
+    def _fail_binding(**kwargs: Any) -> Path:
+        raise OSError("disk full writing readiness binding")
+
+    monkeypatch.setattr("pension_data.ops.foundation.publish_readiness_run_binding", _fail_binding)
+
+    failed_ledger, failed_paths = run_foundation_fixture_pipeline(
+        fixture_path=fixture_path,
+        output_root=foundation_out,
+        run_id="artifact-binding-write-failure",
+    )
+    assert failed_ledger.status == "failed"
+    assert any(
+        failure.stage == "coverage" and "disk full writing readiness binding" in failure.message
+        for failure in failed_ledger.failures
+    )
+    assert history_path.read_text(encoding="utf-8").splitlines()[:-1] == prior_history
+    assert "readiness_rows_run_binding_json" not in failed_paths
+
+    with pytest.raises(ReviewableFindingsArtifactError, match="artifact-binding-write-failure"):
+        build_extraction_quality_dashboard_artifact(
+            persistence_contract_path=contract_path,
+            readiness_csv_path=foundation_out / "coverage" / "readiness_rows.csv",
+        )
+
+
 def _load_findings_workspace_adapter():
     adapter_path = REPO_ROOT / "scripts" / "web" / "findings_workspace_adapter.py"
     spec = importlib.util.spec_from_file_location("findings_workspace_adapter", adapter_path)
