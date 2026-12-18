@@ -19,6 +19,7 @@ from pension_data.quality.anomaly_rules import (
 from pension_data.registry.system_type_lookup import load_system_type_by_plan_id
 from pension_data.review_queue.anomalies import route_anomalies_to_review_queue
 from pension_data.sources.schema import SourceMapRecord, is_official_source_authority_tier
+from pension_data.sources.validate import authority_resolution_consistency_errors
 
 ReadinessState = Literal["ready", "blocked_source", "blocked_quality"]
 CoverageGapState = Literal["full", "partial", "missing"]
@@ -28,6 +29,7 @@ ExtractionBlockerReason = Literal[
     "non_official_only",
     "wrong_plan",
     "stale_period",
+    "authority_resolution_mismatch",
 ]
 _YEAR_PATTERN = re.compile(r"(?:19|20)\d{2}")
 _RESOLUTION_PRIORITY = {
@@ -35,6 +37,10 @@ _RESOLUTION_PRIORITY = {
     "available_non_official_only": 1,
     "available_official": 2,
 }
+
+
+def _authority_resolution_consistency_errors(record: SourceMapRecord) -> list[str]:
+    return authority_resolution_consistency_errors(record)
 
 
 def derive_readiness_state(record: SourceMapRecord) -> ReadinessState:
@@ -45,6 +51,8 @@ def derive_readiness_state(record: SourceMapRecord) -> ReadinessState:
         return "blocked_source"
     if record.mismatch_reason in {"wrong_plan", "stale_period", "non_official_only"}:
         return "blocked_quality"
+    if _authority_resolution_consistency_errors(record):
+        return "blocked_source"
     return "ready"
 
 
@@ -56,6 +64,8 @@ def derive_extraction_blocker_reason(record: SourceMapRecord) -> ExtractionBlock
         return "non_official_only"
     if record.official_resolution_state == "not_found":
         return "official_source_unresolved"
+    if _authority_resolution_consistency_errors(record):
+        return "authority_resolution_mismatch"
     return ""
 
 
@@ -77,15 +87,23 @@ def _select_resolution_record(records: list[SourceMapRecord]) -> SourceMapRecord
     return sorted(
         records,
         key=lambda row: (
+            not _authority_resolution_consistency_errors(row)
+            and row.official_resolution_state != "not_found",
             _RESOLUTION_PRIORITY[row.official_resolution_state],
             is_official_source_authority_tier(row.source_authority_tier),
+            not _authority_resolution_consistency_errors(row),
             row.source_url,
         ),
         reverse=True,
     )[0]
 
 
-def _coverage_gap_state(official_resolution_state: str) -> CoverageGapState:
+def _coverage_gap_state_for_record(record: SourceMapRecord) -> CoverageGapState:
+    official_resolution_state = record.official_resolution_state
+    if _authority_resolution_consistency_errors(record):
+        if official_resolution_state == "available_non_official_only":
+            return "missing"
+        return "partial"
     if official_resolution_state == "available_official":
         return "full"
     if official_resolution_state == "available_non_official_only":
@@ -130,9 +148,11 @@ def _build_annual_report_gap_rows(
                 selected = _select_resolution_record(plan_year_records)
                 official_resolution_state = selected.official_resolution_state
                 annual_report_source_url = selected.source_url
+                coverage_gap_state = _coverage_gap_state_for_record(selected)
             else:
                 official_resolution_state = "not_found"
                 annual_report_source_url = "not_found"
+                coverage_gap_state = "missing"
             gap_rows.append(
                 {
                     "plan_id": plan_id,
@@ -141,7 +161,7 @@ def _build_annual_report_gap_rows(
                     "system_type": system_type,
                     "official_resolution_state": official_resolution_state,
                     "annual_report_source_url": annual_report_source_url,
-                    "coverage_gap_state": _coverage_gap_state(official_resolution_state),
+                    "coverage_gap_state": coverage_gap_state,
                 }
             )
 
@@ -255,7 +275,10 @@ def build_readiness_artifacts(
         )
         totals_by_cohort[cohort] += 1
         totals_by_system_type[system_type] += 1
-        if record.official_resolution_state != "available_official":
+        if (
+            record.official_resolution_state != "available_official"
+            or _authority_resolution_consistency_errors(record)
+        ):
             unresolved_official_by_cohort[cohort] += 1
             unresolved_official_by_system_type[system_type] += 1
         if record.mismatch_reason is not None:

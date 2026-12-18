@@ -23,7 +23,11 @@ from pension_data.sources.schema import (
     SourceAuthorityTier,
     SourceMapRecord,
 )
-from pension_data.sources.validate import load_source_map, validate_source_map_entries
+from pension_data.sources.validate import (
+    authority_resolution_consistency_errors,
+    load_source_map,
+    validate_source_map_entries,
+)
 
 StageName = Literal["registry", "source_map", "discovery", "ingestion", "coverage"]
 StageStatus = Literal["ok", "error", "skipped"]
@@ -376,20 +380,26 @@ def run_foundation_fixture_pipeline(
                     allowed_domains_by_plan=source_map_entries_by_plan,
                     registry_plan_ids=registry_plan_ids,
                 )
-                discovery_rows = [
-                    {
-                        "plan_id": record.plan_id,
-                        "plan_period": record.plan_period,
-                        "cohort": record.cohort,
-                        "source_url": record.source_url,
-                        "source_authority_tier": record.source_authority_tier,
-                        "official_resolution_state": record.official_resolution_state,
-                        "expected_plan_identity": record.expected_plan_identity,
-                        "observed_plan_identity": record.observed_plan_identity or "",
-                        "mismatch_reason": record.mismatch_reason or "",
-                    }
-                    for record in discovery_records
-                ]
+                validation_error_count = 0
+                discovery_rows = []
+                for record in discovery_records:
+                    source_validation_errors = authority_resolution_consistency_errors(record)
+                    if source_validation_errors:
+                        validation_error_count += 1
+                    discovery_rows.append(
+                        {
+                            "plan_id": record.plan_id,
+                            "plan_period": record.plan_period,
+                            "cohort": record.cohort,
+                            "source_url": record.source_url,
+                            "source_authority_tier": record.source_authority_tier,
+                            "official_resolution_state": record.official_resolution_state,
+                            "expected_plan_identity": record.expected_plan_identity,
+                            "observed_plan_identity": record.observed_plan_identity or "",
+                            "mismatch_reason": record.mismatch_reason or "",
+                            "source_validation_errors": source_validation_errors,
+                        }
+                    )
                 discovery_path = foundation_dir / "discovery_rows.json"
                 _write_json(discovery_path, discovery_rows)
                 artifact_paths["discovery_rows_json"] = str(discovery_path)
@@ -398,7 +408,7 @@ def run_foundation_fixture_pipeline(
                         stage="discovery",
                         status="ok",
                         record_count=len(discovery_records),
-                        error_count=0,
+                        error_count=validation_error_count,
                         notes="projected source-resolution discovery records",
                     )
                 )
