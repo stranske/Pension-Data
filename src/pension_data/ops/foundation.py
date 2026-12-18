@@ -9,7 +9,11 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
 
-from pension_data.coverage.readiness import build_readiness_artifacts, write_coverage_artifacts
+from pension_data.coverage.readiness import (
+    build_readiness_artifacts,
+    publish_readiness_run_binding,
+    write_coverage_artifacts,
+)
 from pension_data.sources.schema import (
     MISMATCH_REASONS,
     OFFICIAL_RESOLUTION_STATES,
@@ -492,4 +496,13 @@ def run_foundation_fixture_pipeline(
     )
     ledger_paths = write_run_ledger(ledger, output_root=foundation_dir)
     artifact_paths.update(ledger_paths)
+    if ledger.status == "success":
+        readiness_csv = artifact_paths.get("readiness_rows_csv")
+        if readiness_csv is not None:
+            binding_path = publish_readiness_run_binding(
+                readiness_csv_path=Path(readiness_csv),
+                run_id=ledger.run_id,
+                latest_run_ledger_path=Path(ledger_paths["latest_run_ledger_json"]),
+            )
+            artifact_paths["readiness_rows_run_binding_json"] = str(binding_path)
     return ledger, artifact_paths

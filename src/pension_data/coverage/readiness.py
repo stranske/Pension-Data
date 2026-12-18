@@ -375,8 +375,70 @@ def build_readiness_artifacts(
     }
 
 
+READINESS_ROWS_CSV_FILENAME = "readiness_rows.csv"
+READINESS_RUN_BINDING_FILENAME = "readiness_rows.run.json"
+
+
 def _write_json(path: Path, payload: object) -> None:
     path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def readiness_run_binding_path_for_csv(readiness_csv_path: Path) -> Path:
+    """Return the run-binding sidecar path paired with a foundation readiness CSV."""
+    return readiness_csv_path.with_name(READINESS_RUN_BINDING_FILENAME)
+
+
+def infer_latest_run_ledger_path_for_readiness_csv(readiness_csv_path: Path) -> Path | None:
+    """Infer ``<output-root>/foundation/latest_run_ledger.json`` from a standard readiness CSV path."""
+    resolved = readiness_csv_path.resolve()
+    if resolved.name != READINESS_ROWS_CSV_FILENAME or resolved.parent.name != "coverage":
+        return None
+    return resolved.parent.parent / "foundation" / "latest_run_ledger.json"
+
+
+def publish_readiness_run_binding(
+    *,
+    readiness_csv_path: Path,
+    run_id: str,
+    latest_run_ledger_path: Path,
+) -> Path:
+    """Persist run association for a foundation-produced readiness CSV."""
+    if not run_id.strip():
+        raise ValueError("run_id must be a non-empty string")
+    binding_path = readiness_run_binding_path_for_csv(readiness_csv_path)
+    binding_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "latest_run_ledger_json": str(latest_run_ledger_path.resolve()),
+        "readiness_rows_csv": str(readiness_csv_path.resolve()),
+        "run_id": run_id,
+    }
+    _write_json(binding_path, payload)
+    return binding_path
+
+
+def load_readiness_run_binding(binding_path: Path) -> dict[str, str]:
+    """Load and minimally validate a readiness run-binding sidecar."""
+    try:
+        text = binding_path.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise ValueError(f"readiness run binding not found: {binding_path}") from exc
+    except OSError as exc:
+        raise ValueError(f"readiness run binding unreadable: {binding_path}: {exc}") from exc
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"readiness run binding failed to parse as JSON: {binding_path}: {exc.msg}"
+        ) from exc
+    if not isinstance(payload, dict):
+        raise ValueError(f"readiness run binding at {binding_path} must be a JSON object")
+    normalized: dict[str, str] = {}
+    for key in ("run_id", "readiness_rows_csv", "latest_run_ledger_json"):
+        value = payload.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"readiness run binding at {binding_path} missing field: {key}")
+        normalized[key] = value
+    return normalized
 
 
 def write_coverage_artifacts(

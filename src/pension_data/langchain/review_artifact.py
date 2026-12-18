@@ -10,6 +10,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from pension_data.coverage.readiness import (
+    infer_latest_run_ledger_path_for_readiness_csv,
+    load_readiness_run_binding,
+    readiness_run_binding_path_for_csv,
+)
+
 REVIEWABLE_FINDINGS_SCHEMA_VERSION = 1
 REVIEWABLE_FINDINGS_ARTIFACT_TYPE = "pension_data.reviewable_findings"
 REVIEWABLE_FINDINGS_ARTIFACT_PATH = (
@@ -335,6 +341,82 @@ def _readiness_contract_columns(
     )
 
 
+def _load_foundation_latest_run_ledger(path: Path) -> Mapping[str, Any]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise ReviewableFindingsArtifactError(f"foundation run ledger not found: {path}") from exc
+    except OSError as exc:
+        raise ReviewableFindingsArtifactError(
+            f"foundation run ledger unreadable: {path}: {exc}"
+        ) from exc
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ReviewableFindingsArtifactError(
+            f"foundation run ledger failed to parse as JSON: {path}: {exc.msg}"
+        ) from exc
+    if not isinstance(payload, Mapping):
+        raise ReviewableFindingsArtifactError(
+            f"foundation run ledger at {path} must be a JSON object"
+        )
+    return payload
+
+
+def _assert_foundation_readiness_matches_latest_run(
+    readiness_csv_path: Path,
+    *,
+    latest_run_ledger_path: Path | None = None,
+) -> None:
+    """Refuse stale foundation readiness when the latest run ledger is failed or mismatched."""
+    ledger_path = latest_run_ledger_path
+    if ledger_path is None:
+        ledger_path = infer_latest_run_ledger_path_for_readiness_csv(readiness_csv_path)
+    if ledger_path is None or not ledger_path.is_file():
+        return
+
+    ledger = _load_foundation_latest_run_ledger(ledger_path)
+    run_id = ledger.get("run_id")
+    status = ledger.get("status")
+    if not isinstance(run_id, str) or not run_id.strip():
+        raise ReviewableFindingsArtifactError(
+            f"foundation run ledger at {ledger_path} is missing run_id"
+        )
+    if status != "success":
+        raise ReviewableFindingsArtifactError(
+            "foundation latest run "
+            f"{run_id} has status {status!r}; refusing readiness from {readiness_csv_path}"
+        )
+
+    binding_path = readiness_run_binding_path_for_csv(readiness_csv_path)
+    if not binding_path.is_file():
+        raise ReviewableFindingsArtifactError(
+            f"readiness CSV at {readiness_csv_path} has no run binding at {binding_path}"
+        )
+    try:
+        binding = load_readiness_run_binding(binding_path)
+    except ValueError as exc:
+        raise ReviewableFindingsArtifactError(str(exc)) from exc
+
+    bound_csv = Path(binding["readiness_rows_csv"]).resolve()
+    if bound_csv != readiness_csv_path.resolve():
+        raise ReviewableFindingsArtifactError(
+            "readiness run binding "
+            f"{binding_path} targets {bound_csv}, not {readiness_csv_path.resolve()}"
+        )
+    bound_ledger = Path(binding["latest_run_ledger_json"]).resolve()
+    if bound_ledger != ledger_path.resolve():
+        raise ReviewableFindingsArtifactError(
+            "readiness run binding "
+            f"{binding_path} references ledger {bound_ledger}, expected {ledger_path.resolve()}"
+        )
+    if binding["run_id"] != run_id:
+        raise ReviewableFindingsArtifactError(
+            f"readiness run binding run_id {binding['run_id']!r} does not match "
+            f"foundation latest run {run_id!r}"
+        )
+
+
 def _read_readiness_rows(path: Path) -> list[dict[str, str]]:
     try:
         handle = path.open("r", encoding="utf-8", newline="")
@@ -502,7 +584,14 @@ def _build_from_sources(
     readiness_csv_path: Path,
     generated_at: str,
     artifact_date: str,
+    foundation_latest_run_ledger_path: Path | None = None,
+    skip_foundation_run_binding_check: bool = False,
 ) -> dict[str, Any]:
+    if not skip_foundation_run_binding_check:
+        _assert_foundation_readiness_matches_latest_run(
+            readiness_csv_path,
+            latest_run_ledger_path=foundation_latest_run_ledger_path,
+        )
     persistence_contract = _read_persistence_contract(persistence_contract_path)
     contract_columns = _readiness_contract_columns(
         persistence_contract,
@@ -595,6 +684,8 @@ def build_extraction_quality_dashboard_artifact(
     artifact_date: str | None = None,
     persistence_contract_path: str | Path | None = None,
     readiness_csv_path: str | Path | None = None,
+    foundation_latest_run_ledger_path: str | Path | None = None,
+    skip_foundation_run_binding_check: bool = False,
 ) -> dict[str, Any]:
     """Build the extraction-quality dashboard artifact payload.
 
@@ -616,11 +707,18 @@ def build_extraction_quality_dashboard_artifact(
         raise ReviewableFindingsArtifactError(
             "both persistence_contract_path and readiness_csv_path must be provided"
         )
+    ledger_path = (
+        Path(foundation_latest_run_ledger_path)
+        if foundation_latest_run_ledger_path is not None
+        else None
+    )
     return _build_from_sources(
         persistence_contract_path=Path(persistence_contract_path),
         readiness_csv_path=Path(readiness_csv_path),
         generated_at=normalized_generated_at,
         artifact_date=normalized_artifact_date,
+        foundation_latest_run_ledger_path=ledger_path,
+        skip_foundation_run_binding_check=skip_foundation_run_binding_check,
     )
 
 

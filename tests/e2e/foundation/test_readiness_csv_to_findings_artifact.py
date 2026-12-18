@@ -23,8 +23,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from pension_data.langchain import review_artifact_cli as artifact_cli
-from pension_data.langchain.review_artifact import validate_reviewable_findings_artifact
+from pension_data.langchain.review_artifact import (
+    ReviewableFindingsArtifactError,
+    build_extraction_quality_dashboard_artifact,
+    validate_reviewable_findings_artifact,
+)
 from pension_data.ops.one_pdf_pilot import OnePdfPilotInput, run_one_pdf_pilot
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -190,6 +196,100 @@ def test_generator_fails_closed_when_readiness_csv_is_missing(tmp_path: Path) ->
     assert generator_run.returncode != 0
     assert "ReviewableFindingsArtifactError" in generator_run.stderr
     assert not output_artifact_path.exists()
+
+
+def test_success_then_failure_on_same_root_rejects_stale_readiness_for_dashboard(
+    tmp_path: Path,
+) -> None:
+    """A failed latest foundation run must not publish prior success readiness as current."""
+    persistence_contract_path = _produce_pilot_persistence_contract(
+        tmp_path / "pilot_out",
+        run_id="calpers-excerpt-success-then-failure-proof",
+    )
+    foundation_root = tmp_path / "foundation_out"
+
+    success_run = subprocess.run(
+        [
+            sys.executable,
+            str(FOUNDATION_CLI),
+            "--fixture",
+            str(FOUNDATION_FIXTURE_DIR / "foundation_fixture_success.json"),
+            "--output-root",
+            str(foundation_root),
+            "--run-id",
+            "foundation-success-before-failure",
+        ],
+        cwd=REPO_ROOT,
+        env=_subprocess_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert success_run.returncode == 0, success_run.stderr
+    success_payload = json.loads(success_run.stdout)
+    assert success_payload["status"] == "success"
+    readiness_csv_path = Path(success_payload["artifacts"]["readiness_rows_csv"])
+    assert readiness_csv_path.is_file()
+    binding_path = readiness_csv_path.with_name("readiness_rows.run.json")
+    assert binding_path.is_file()
+
+    failure_run = subprocess.run(
+        [
+            sys.executable,
+            str(FOUNDATION_CLI),
+            "--fixture",
+            str(FOUNDATION_FIXTURE_DIR / "foundation_fixture_robots_failure.json"),
+            "--output-root",
+            str(foundation_root),
+            "--run-id",
+            "foundation-failure-after-success",
+        ],
+        cwd=REPO_ROOT,
+        env=_subprocess_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert failure_run.returncode != 0
+    failure_payload = json.loads(failure_run.stdout)
+    assert failure_payload["status"] == "failed"
+    assert readiness_csv_path.is_file(), "historical readiness CSV must be retained"
+
+    output_artifact_path = tmp_path / "reviewable-findings" / "should-not-exist.json"
+    generator_run = subprocess.run(
+        [
+            sys.executable,
+            str(FINDINGS_GENERATOR_CLI),
+            "--persistence-contract",
+            str(persistence_contract_path),
+            "--readiness-csv",
+            str(readiness_csv_path),
+            "--output",
+            str(output_artifact_path),
+        ],
+        cwd=REPO_ROOT,
+        env=_subprocess_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert generator_run.returncode != 0
+    assert "ReviewableFindingsArtifactError" in generator_run.stderr
+    assert "refusing readiness" in generator_run.stderr
+    assert not output_artifact_path.exists()
+
+    with pytest.raises(ReviewableFindingsArtifactError, match="refusing readiness"):
+        build_extraction_quality_dashboard_artifact(
+            persistence_contract_path=persistence_contract_path,
+            readiness_csv_path=readiness_csv_path,
+        )
+
+    stale_artifact = build_extraction_quality_dashboard_artifact(
+        persistence_contract_path=persistence_contract_path,
+        readiness_csv_path=readiness_csv_path,
+        skip_foundation_run_binding_check=True,
+    )
+    validate_reviewable_findings_artifact(stale_artifact)
 
 
 def test_failed_discovery_emits_no_readiness_csv_and_generator_fails_closed(

@@ -15,6 +15,7 @@ from pension_data.langchain.review_artifact import (
 
 DEFAULT_PERSISTENCE_CONTRACT_PATH = "extraction_persistence/persistence_contract.json"
 DEFAULT_READINESS_CSV_PATH = "artifacts/coverage/readiness_rows.csv"
+DEFAULT_FOUNDATION_LATEST_RUN_LEDGER_PATH = "artifacts/foundation/latest_run_ledger.json"
 
 
 def parse_args() -> argparse.Namespace:
@@ -59,6 +60,15 @@ def parse_args() -> argparse.Namespace:
             "or an equivalent source-authority readiness output."
         ),
     )
+    parser.add_argument(
+        "--foundation-latest-run-ledger",
+        default=None,
+        help=(
+            "Optional path to artifacts/foundation/latest_run_ledger.json for the output root "
+            "that produced --readiness-csv. When omitted, the ledger path is inferred from a "
+            "standard <output-root>/coverage/readiness_rows.csv layout."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -70,6 +80,7 @@ def main() -> int:
             artifact_date=args.artifact_date,
             persistence_contract_path=args.persistence_contract,
             readiness_csv_path=args.readiness_csv,
+            foundation_latest_run_ledger_path=args.foundation_latest_run_ledger,
         )
         path = write_reviewable_findings_artifact(artifact, output_path=args.output)
     except ReviewableFindingsArtifactError as exc:

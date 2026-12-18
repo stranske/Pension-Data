@@ -602,6 +602,66 @@ def test_validator_rejects_compare_without_two_distinct_findings() -> None:
         validate_reviewable_findings_artifact(artifact)
 
 
+def test_build_accepts_foundation_readiness_when_run_binding_matches_latest_ledger(
+    tmp_path: Path,
+) -> None:
+    contract_path, _ = _write_real_sources(tmp_path)
+    ledger, paths = run_foundation_fixture_pipeline(
+        fixture_path=REPO_ROOT / "tests/e2e/foundation/fixtures/foundation_fixture_success.json",
+        output_root=tmp_path / "foundation_out",
+        run_id="artifact-binding-success",
+    )
+    assert ledger.status == "success"
+    readiness_path = Path(paths["readiness_rows_csv"])
+
+    artifact = build_extraction_quality_dashboard_artifact(
+        persistence_contract_path=contract_path,
+        readiness_csv_path=readiness_path,
+    )
+    validate_reviewable_findings_artifact(artifact)
+
+
+def test_build_rejects_stale_readiness_when_latest_foundation_run_failed(tmp_path: Path) -> None:
+    contract_path, _ = _write_real_sources(tmp_path)
+    ledger, paths = run_foundation_fixture_pipeline(
+        fixture_path=REPO_ROOT / "tests/e2e/foundation/fixtures/foundation_fixture_success.json",
+        output_root=tmp_path / "foundation_out",
+        run_id="artifact-binding-success",
+    )
+    assert ledger.status == "success"
+    readiness_path = Path(paths["readiness_rows_csv"])
+    ledger_path = Path(paths["latest_run_ledger_json"])
+    failed_payload = json.loads(ledger_path.read_text(encoding="utf-8"))
+    failed_payload["status"] = "failed"
+    failed_payload["run_id"] = "artifact-binding-failed-rerun"
+    ledger_path.write_text(json.dumps(failed_payload, indent=2, sort_keys=True) + "\n")
+
+    with pytest.raises(ReviewableFindingsArtifactError, match="refusing readiness"):
+        build_extraction_quality_dashboard_artifact(
+            persistence_contract_path=contract_path,
+            readiness_csv_path=readiness_path,
+        )
+
+
+def test_build_rejects_when_readiness_run_binding_is_missing(tmp_path: Path) -> None:
+    contract_path, _ = _write_real_sources(tmp_path)
+    ledger, paths = run_foundation_fixture_pipeline(
+        fixture_path=REPO_ROOT / "tests/e2e/foundation/fixtures/foundation_fixture_success.json",
+        output_root=tmp_path / "foundation_out",
+        run_id="artifact-binding-missing-sidecar",
+    )
+    assert ledger.status == "success"
+    readiness_path = Path(paths["readiness_rows_csv"])
+    binding_path = readiness_path.with_name("readiness_rows.run.json")
+    binding_path.unlink()
+
+    with pytest.raises(ReviewableFindingsArtifactError, match="no run binding"):
+        build_extraction_quality_dashboard_artifact(
+            persistence_contract_path=contract_path,
+            readiness_csv_path=readiness_path,
+        )
+
+
 def _load_findings_workspace_adapter():
     adapter_path = REPO_ROOT / "scripts" / "web" / "findings_workspace_adapter.py"
     spec = importlib.util.spec_from_file_location("findings_workspace_adapter", adapter_path)
