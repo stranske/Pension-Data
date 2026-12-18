@@ -324,6 +324,40 @@ def test_valid_non_official_only_wins_over_contradictory_available_official_same
     assert readiness_row["extraction_blocker_reason"] == "non_official_only"
 
 
+def test_contradictory_available_official_wins_over_clean_not_found_same_plan_year() -> None:
+    records = [
+        SourceMapRecord(
+            plan_id="ZZ-TEST",
+            plan_period="FY2024",
+            cohort="state",
+            source_url="https://example.com/zz-not-found",
+            source_authority_tier="high-confidence-third-party",
+            official_resolution_state="not_found",
+            expected_plan_identity="ZZ-TEST",
+            mismatch_reason=None,
+        ),
+        SourceMapRecord(
+            plan_id="ZZ-TEST",
+            plan_period="FY2024",
+            cohort="state",
+            source_url="https://example.com/zz-contradictory-official.pdf",
+            source_authority_tier="high-confidence-third-party",
+            official_resolution_state="available_official",
+            expected_plan_identity="ZZ-TEST",
+            mismatch_reason=None,
+        ),
+    ]
+    artifacts = build_readiness_artifacts(
+        records,
+        target_years=(2024,),
+        system_type_by_plan_id={"zz-test": "public-pension"},
+    )
+    readiness_row = artifacts["plan_year_readiness_rows"][0]
+    assert readiness_row["plan_id"] == "ZZ-TEST"
+    assert readiness_row["plan_year"] == 2024
+    assert readiness_row["extraction_blocker_reason"] == "authority_resolution_mismatch"
+
+
 def test_available_official_third_party_without_mismatch_is_authority_resolution_mismatch() -> None:
     record = SourceMapRecord(
         plan_id="CA-PERS",
