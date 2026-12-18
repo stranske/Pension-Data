@@ -11,6 +11,7 @@ from pension_data.sources.discovery import classify_official_resolution, discove
 from pension_data.sources.schema import SourceMapRecord
 from pension_data.sources.validate import (
     SourceValidationError,
+    authority_resolution_consistency_errors,
     validate_source_map,
     validate_source_map_record,
 )
@@ -34,6 +35,73 @@ def test_validate_source_map_record_requires_valid_authority_tier() -> None:
     record = replace(_valid_record(), source_authority_tier="high-confidence-third-party")
     errors = validate_source_map_record(record)
     assert "available_official requires source_authority_tier" in "\n".join(errors)
+
+
+def test_validate_source_map_record_accepts_official_mirror_with_available_official() -> None:
+    record = replace(_valid_record(), source_authority_tier="official-mirror")
+    assert validate_source_map_record(record) == []
+
+
+def test_validate_source_map_record_accepts_stale_period_on_official_source() -> None:
+    record = replace(
+        _valid_record(),
+        source_authority_tier="official",
+        mismatch_reason="stale_period",
+    )
+    assert validate_source_map_record(record) == []
+
+
+def test_validate_source_map_record_accepts_legitimate_third_party_non_official_context() -> None:
+    record = replace(
+        _valid_record(),
+        plan_id="TX-ERS",
+        official_resolution_state="available_non_official_only",
+        source_authority_tier="high-confidence-third-party",
+        mismatch_reason="non_official_only",
+    )
+    assert validate_source_map_record(record) == []
+
+
+def test_validate_source_map_record_rejects_official_tier_with_non_official_only_resolution() -> (
+    None
+):
+    record = replace(
+        _valid_record(),
+        official_resolution_state="available_non_official_only",
+        source_authority_tier="official",
+        mismatch_reason="non_official_only",
+    )
+    errors = validate_source_map_record(record)
+    assert "available_non_official_only cannot use an official authority tier" in "\n".join(errors)
+
+
+def test_authority_resolution_consistency_errors_flags_third_party_available_official() -> None:
+    record = replace(
+        _valid_record(),
+        source_authority_tier="high-confidence-third-party",
+        official_resolution_state="available_official",
+    )
+    errors = authority_resolution_consistency_errors(record)
+    assert errors == [
+        "available_official requires source_authority_tier of 'official' or 'official-mirror'"
+    ]
+
+
+def test_authority_resolution_consistency_errors_accepts_official_and_contextual_third_party() -> (
+    None
+):
+    official = _valid_record()
+    stale_official = replace(official, mismatch_reason="stale_period")
+    third_party = replace(
+        official,
+        plan_id="TX-ERS",
+        official_resolution_state="available_non_official_only",
+        source_authority_tier="high-confidence-third-party",
+        mismatch_reason="non_official_only",
+    )
+    assert authority_resolution_consistency_errors(official) == []
+    assert authority_resolution_consistency_errors(stale_official) == []
+    assert authority_resolution_consistency_errors(third_party) == []
 
 
 def test_validate_source_map_record_rejects_unknown_mismatch_reason() -> None:
