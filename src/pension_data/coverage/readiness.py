@@ -273,8 +273,9 @@ def build_readiness_artifacts(
         )
         totals_by_cohort[cohort] += 1
         totals_by_system_type[system_type] += 1
-        if record.official_resolution_state != "available_official" or _authority_resolution_consistency_errors(
-            record
+        if (
+            record.official_resolution_state != "available_official"
+            or _authority_resolution_consistency_errors(record)
         ):
             unresolved_official_by_cohort[cohort] += 1
             unresolved_official_by_system_type[system_type] += 1
