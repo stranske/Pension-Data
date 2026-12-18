@@ -294,6 +294,23 @@ def test_fixture_pipeline_contradictory_third_party_available_official_is_not_ex
     assert contradictory_readiness["readiness_state"] == "blocked_source"
     assert contradictory_readiness["extraction_blocker_reason"] == "authority_resolution_mismatch"
 
+    contradictory_gap = next(
+        row
+        for row in coverage_payload["annual_report_gap_rows"]
+        if row["plan_id"] == "CA-PERS" and row["plan_year"] == 2023
+    )
+    assert contradictory_gap["coverage_gap_state"] == "partial"
+    assert contradictory_gap["annual_report_source_url"] == contradictory_url
+
+    contradictory_plan_year = next(
+        row
+        for row in coverage_payload["plan_year_readiness_rows"]
+        if row["plan_id"] == "CA-PERS" and row["plan_year"] == 2023
+    )
+    assert contradictory_plan_year["is_extraction_ready"] is False
+    assert contradictory_plan_year["readiness_state"] == "blocked_source"
+    assert contradictory_plan_year["extraction_blocker_reason"] == "authority_resolution_mismatch"
+
     official_readiness = [
         row for row in coverage_payload["readiness_rows"] if row["plan_period"] == "FY2024"
     ]
