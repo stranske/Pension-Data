@@ -281,6 +281,22 @@ def test_extraction_blocker_reason_distinguishes_unresolved_official_sources() -
     }
 
 
+def test_available_official_third_party_without_mismatch_is_authority_resolution_mismatch() -> None:
+    record = SourceMapRecord(
+        plan_id="CA-PERS",
+        plan_period="FY2023",
+        cohort="state",
+        source_url="https://example.com/ca-third-party.pdf",
+        source_authority_tier="high-confidence-third-party",
+        official_resolution_state="available_official",
+        expected_plan_identity="CA-PERS",
+        mismatch_reason=None,
+    )
+
+    assert derive_extraction_blocker_reason(record) == "authority_resolution_mismatch"
+    assert derive_readiness_state(record) == "blocked_source"
+
+
 def test_non_official_only_mismatch_is_always_blocked_source() -> None:
     record = SourceMapRecord(
         plan_id="TX-ERS",

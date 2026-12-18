@@ -424,29 +424,9 @@ def _normalized_overrides(
     return tuple(sorted(overrides.items()))
 
 
-def _validate_source_map_record(
-    record: SourceMapRecord,
-) -> tuple[list[str], tuple[tuple[str, bool | int | str], ...]]:
-    """Return validation errors and normalized overrides for one source-map record."""
+def authority_resolution_consistency_errors(record: SourceMapRecord) -> list[str]:
+    """Return authority-tier vs official-resolution consistency violations for one record."""
     errors: list[str] = []
-
-    if record.source_authority_tier not in SOURCE_AUTHORITY_TIERS:
-        errors.append(
-            f"invalid source_authority_tier '{record.source_authority_tier}' "
-            f"for {record.plan_id}:{record.plan_period}"
-        )
-
-    if record.official_resolution_state not in OFFICIAL_RESOLUTION_STATES:
-        errors.append(
-            f"invalid official_resolution_state '{record.official_resolution_state}' "
-            f"for {record.plan_id}:{record.plan_period}"
-        )
-
-    if record.mismatch_reason is not None and record.mismatch_reason not in MISMATCH_REASONS:
-        errors.append(
-            f"invalid mismatch_reason '{record.mismatch_reason}' "
-            f"for {record.plan_id}:{record.plan_period}"
-        )
 
     if record.official_resolution_state == "available_official" and (
         not is_official_source_authority_tier(record.source_authority_tier)
@@ -459,15 +439,6 @@ def _validate_source_map_record(
         is_official_source_authority_tier(record.source_authority_tier)
     ):
         errors.append("available_non_official_only cannot use an official authority tier")
-
-    if record.mismatch_reason == "wrong_plan":
-        if record.observed_plan_identity is None:
-            errors.append("wrong_plan mismatch requires observed_plan_identity")
-        elif record.observed_plan_identity == record.expected_plan_identity:
-            errors.append("wrong_plan mismatch requires different expected/observed identities")
-
-    if record.mismatch_reason != "wrong_plan" and record.observed_plan_identity is not None:
-        errors.append("observed_plan_identity is only valid when mismatch_reason is wrong_plan")
 
     if (
         record.official_resolution_state == "available_non_official_only"
@@ -492,6 +463,44 @@ def _validate_source_map_record(
             "non_official_only mismatch requires official_resolution_state "
             "of available_non_official_only"
         )
+
+    return errors
+
+
+def _validate_source_map_record(
+    record: SourceMapRecord,
+) -> tuple[list[str], tuple[tuple[str, bool | int | str], ...]]:
+    """Return validation errors and normalized overrides for one source-map record."""
+    errors: list[str] = []
+
+    if record.source_authority_tier not in SOURCE_AUTHORITY_TIERS:
+        errors.append(
+            f"invalid source_authority_tier '{record.source_authority_tier}' "
+            f"for {record.plan_id}:{record.plan_period}"
+        )
+
+    if record.official_resolution_state not in OFFICIAL_RESOLUTION_STATES:
+        errors.append(
+            f"invalid official_resolution_state '{record.official_resolution_state}' "
+            f"for {record.plan_id}:{record.plan_period}"
+        )
+
+    if record.mismatch_reason is not None and record.mismatch_reason not in MISMATCH_REASONS:
+        errors.append(
+            f"invalid mismatch_reason '{record.mismatch_reason}' "
+            f"for {record.plan_id}:{record.plan_period}"
+        )
+
+    errors.extend(authority_resolution_consistency_errors(record))
+
+    if record.mismatch_reason == "wrong_plan":
+        if record.observed_plan_identity is None:
+            errors.append("wrong_plan mismatch requires observed_plan_identity")
+        elif record.observed_plan_identity == record.expected_plan_identity:
+            errors.append("wrong_plan mismatch requires different expected/observed identities")
+
+    if record.mismatch_reason != "wrong_plan" and record.observed_plan_identity is not None:
+        errors.append("observed_plan_identity is only valid when mismatch_reason is wrong_plan")
 
     normalized_overrides = _normalized_overrides(record, errors)
 
