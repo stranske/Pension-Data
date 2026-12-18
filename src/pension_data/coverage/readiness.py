@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from collections import defaultdict
 from collections.abc import Mapping
@@ -412,27 +413,38 @@ def readiness_run_binding_path_for_csv(readiness_csv_path: Path) -> Path:
     return readiness_csv_path.with_name(READINESS_RUN_BINDING_FILENAME)
 
 
+def _standard_ledger_path_for_candidate(candidate: Path) -> Path | None:
+    if candidate.name != READINESS_ROWS_CSV_FILENAME or candidate.parent.name != "coverage":
+        return None
+    return candidate.parent.parent / "foundation" / "latest_run_ledger.json"
+
+
 def infer_latest_run_ledger_path_for_readiness_csv(readiness_csv_path: Path) -> Path | None:
     """Infer ``<output-root>/foundation/latest_run_ledger.json`` from a standard readiness CSV path."""
-    resolved = readiness_csv_path.resolve()
-    if resolved.name != READINESS_ROWS_CSV_FILENAME or resolved.parent.name != "coverage":
-        return None
-    return resolved.parent.parent / "foundation" / "latest_run_ledger.json"
+    supplied = Path(os.path.abspath(readiness_csv_path))
+    inferred = _standard_ledger_path_for_candidate(supplied)
+    if inferred is not None:
+        return inferred
+    return _standard_ledger_path_for_candidate(readiness_csv_path.resolve())
 
 
 def publish_readiness_run_binding(
     *,
     readiness_csv_path: Path,
     run_id: str,
+    execution_id: str,
     latest_run_ledger_path: Path,
 ) -> Path:
     """Persist run association for a foundation-produced readiness CSV."""
     if not run_id.strip():
         raise ValueError("run_id must be a non-empty string")
+    if not execution_id.strip():
+        raise ValueError("execution_id must be a non-empty string")
     readiness_csv_sha256 = hashlib.sha256(readiness_csv_path.read_bytes()).hexdigest()
     binding_path = readiness_run_binding_path_for_csv(readiness_csv_path)
     binding_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
+        "execution_id": execution_id,
         "latest_run_ledger_json": str(latest_run_ledger_path.resolve()),
         "readiness_rows_csv": str(readiness_csv_path.resolve()),
         "readiness_rows_csv_sha256": readiness_csv_sha256,
@@ -465,6 +477,7 @@ def load_readiness_run_binding(binding_path: Path) -> dict[str, str]:
     normalized: dict[str, str] = {}
     for key in (
         "run_id",
+        "execution_id",
         "readiness_rows_csv",
         "readiness_rows_csv_sha256",
         "latest_run_ledger_json",

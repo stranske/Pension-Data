@@ -835,6 +835,102 @@ def test_binding_write_failure_records_failed_coverage_run_and_blocks_dashboard(
         )
 
 
+def test_symlinked_standard_readiness_csv_cannot_bypass_ledger_validation(
+    tmp_path: Path,
+) -> None:
+    contract_path, _ = _write_real_sources(tmp_path)
+    foundation_out = tmp_path / "foundation_out"
+    coverage_dir = foundation_out / "coverage"
+    coverage_dir.mkdir(parents=True)
+    shared_csv = tmp_path / "shared" / "readiness.csv"
+    shared_csv.parent.mkdir(parents=True)
+    shared_csv.write_text("", encoding="utf-8")
+    symlinked_csv = coverage_dir / "readiness_rows.csv"
+    symlinked_csv.symlink_to(shared_csv)
+
+    success_ledger, _ = run_foundation_fixture_pipeline(
+        fixture_path=REPO_ROOT / "tests/e2e/foundation/fixtures/foundation_fixture_success.json",
+        output_root=foundation_out,
+        run_id="symlink-success-run",
+    )
+    assert success_ledger.status == "success"
+    artifact = build_extraction_quality_dashboard_artifact(
+        persistence_contract_path=contract_path,
+        readiness_csv_path=symlinked_csv,
+    )
+    validate_reviewable_findings_artifact(artifact)
+
+    failed_ledger, _ = run_foundation_fixture_pipeline(
+        fixture_path=REPO_ROOT
+        / "tests/e2e/foundation/fixtures/foundation_fixture_robots_failure.json",
+        output_root=foundation_out,
+        run_id="symlink-failed-run",
+    )
+    assert failed_ledger.status == "failed"
+
+    with pytest.raises(ReviewableFindingsArtifactError, match="symlink-failed-run"):
+        build_extraction_quality_dashboard_artifact(
+            persistence_contract_path=contract_path,
+            readiness_csv_path=symlinked_csv,
+        )
+
+
+def test_interrupted_run_reusing_run_id_cannot_bind_to_prior_success_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contract_path, _ = _write_real_sources(tmp_path)
+    foundation_out = tmp_path / "foundation_out"
+    fixture_dir = REPO_ROOT / "tests/e2e/foundation/fixtures"
+    success_fixture = fixture_dir / "foundation_fixture_success.json"
+
+    first_ledger, first_paths = run_foundation_fixture_pipeline(
+        fixture_path=success_fixture,
+        output_root=foundation_out,
+        run_id="reused-run-id",
+    )
+    assert first_ledger.status == "success"
+    readiness_path = Path(first_paths["readiness_rows_csv"])
+    first_csv_bytes = readiness_path.read_bytes()
+
+    modified_payload = json.loads(success_fixture.read_text(encoding="utf-8"))
+    modified_payload["discovered_records"] = [modified_payload["discovered_records"][0]]
+    modified_payload["ingestion_items"] = [
+        item
+        for item in modified_payload["ingestion_items"]
+        if item["source_url"] == modified_payload["discovered_records"][0]["source_url"]
+    ]
+    modified_fixture = tmp_path / "modified_fixture.json"
+    modified_fixture.write_text(json.dumps(modified_payload), encoding="utf-8")
+    (tmp_path / "registry_seed.csv").write_text(
+        (fixture_dir / "registry_seed.csv").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (tmp_path / "source_map.csv").write_text(
+        (fixture_dir / "source_map.csv").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+
+    def _interrupt_before_ledger(*args: Any, **kwargs: Any) -> dict[str, str]:
+        raise RuntimeError("simulated interruption before write_run_ledger")
+
+    monkeypatch.setattr("pension_data.ops.foundation.write_run_ledger", _interrupt_before_ledger)
+
+    with pytest.raises(RuntimeError, match="simulated interruption"):
+        run_foundation_fixture_pipeline(
+            fixture_path=modified_fixture,
+            output_root=foundation_out,
+            run_id="reused-run-id",
+        )
+
+    assert readiness_path.read_bytes() != first_csv_bytes
+
+    with pytest.raises(ReviewableFindingsArtifactError, match="execution_id"):
+        build_extraction_quality_dashboard_artifact(
+            persistence_contract_path=contract_path,
+            readiness_csv_path=readiness_path,
+        )
+
+
 def _load_findings_workspace_adapter():
     adapter_path = REPO_ROOT / "scripts" / "web" / "findings_workspace_adapter.py"
     spec = importlib.util.spec_from_file_location("findings_workspace_adapter", adapter_path)

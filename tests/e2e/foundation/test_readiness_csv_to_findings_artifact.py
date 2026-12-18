@@ -238,8 +238,14 @@ def test_success_then_failure_on_same_root_rejects_stale_readiness_for_dashboard
     binding_path = Path(success_artifacts["readiness_rows_run_binding_json"])
     binding_bytes = binding_path.read_bytes()
     readiness_bytes = readiness_csv_path.read_bytes()
+    latest_ledger_payload = json.loads(
+        Path(success_artifacts["latest_run_ledger_json"]).read_text(encoding="utf-8")
+    )
+    assert isinstance(latest_ledger_payload["execution_id"], str)
+    assert latest_ledger_payload["execution_id"].strip()
     assert json.loads(binding_bytes) == {
         "run_id": "foundation-success-before-failure",
+        "execution_id": latest_ledger_payload["execution_id"],
         "readiness_rows_csv": str(readiness_csv_path),
         "readiness_rows_csv_sha256": hashlib.sha256(readiness_bytes).hexdigest(),
         "latest_run_ledger_json": success_artifacts["latest_run_ledger_json"],
@@ -481,6 +487,7 @@ def test_binding_write_failure_records_failed_coverage_run_and_preserves_history
         *,
         readiness_csv_path: Path,
         run_id: str,
+        execution_id: str,
         latest_run_ledger_path: Path,
     ) -> Path:
         raise OSError(f"simulated binding write failure for {readiness_csv_path}")

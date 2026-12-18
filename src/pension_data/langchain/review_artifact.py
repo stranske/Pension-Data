@@ -393,6 +393,7 @@ def _assert_foundation_readiness_matches_latest_run(
     ledger = _load_foundation_latest_run_ledger(ledger_path)
     run_id = ledger.get("run_id")
     status = ledger.get("status")
+    execution_id = ledger.get("execution_id")
     if not isinstance(run_id, str) or not run_id.strip():
         raise ReviewableFindingsArtifactError(
             f"foundation run ledger at {ledger_path} is missing run_id"
@@ -402,8 +403,23 @@ def _assert_foundation_readiness_matches_latest_run(
             "foundation latest run "
             f"{run_id} has status {status!r}; refusing readiness from {readiness_csv_path}"
         )
+    if not isinstance(execution_id, str) or not execution_id.strip():
+        raise ReviewableFindingsArtifactError(
+            f"foundation run ledger at {ledger_path} is missing execution_id"
+        )
 
     binding_path = readiness_run_binding_path_for_csv(readiness_csv_path)
+    if not binding_path.is_file():
+        resolved_csv = readiness_csv_path.resolve()
+        resolved_binding_path = readiness_run_binding_path_for_csv(resolved_csv)
+        resolved_ledger_path = infer_latest_run_ledger_path_for_readiness_csv(resolved_csv)
+        if (
+            resolved_binding_path != binding_path
+            and resolved_ledger_path is not None
+            and resolved_ledger_path.resolve() == ledger_path.resolve()
+            and resolved_binding_path.is_file()
+        ):
+            binding_path = resolved_binding_path
     if not binding_path.is_file():
         raise ReviewableFindingsArtifactError(
             f"readiness CSV at {readiness_csv_path} has no run binding at {binding_path}"
@@ -429,6 +445,11 @@ def _assert_foundation_readiness_matches_latest_run(
         raise ReviewableFindingsArtifactError(
             f"readiness run binding run_id {binding['run_id']!r} does not match "
             f"foundation latest run {run_id!r}"
+        )
+    if binding["execution_id"] != execution_id:
+        raise ReviewableFindingsArtifactError(
+            f"readiness run binding execution_id {binding['execution_id']!r} does not match "
+            f"foundation latest run execution_id {execution_id!r}"
         )
     readiness_bytes = _read_readiness_bytes(readiness_csv_path)
     actual_sha256 = hashlib.sha256(readiness_bytes).hexdigest()
