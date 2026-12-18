@@ -435,6 +435,8 @@ def test_multi_source_readiness_csv_yields_one_review_finding_per_plan_period(
         system_type_by_plan_id=_system_type_lookup(),
     )
     paths = write_coverage_artifacts(artifacts, output_root=tmp_path)
+    # This standalone coverage export is an explicit legacy input to the dashboard.
+    readiness_csv_path = Path(paths["readiness_rows_csv"]).rename(tmp_path / "legacy_readiness.csv")
     contract_path = tmp_path / "persistence_contract.json"
     contract_path.write_text(
         json.dumps({"source_authority_readiness": ["plan_id", "plan_period"]}),
@@ -445,7 +447,7 @@ def test_multi_source_readiness_csv_yields_one_review_finding_per_plan_period(
         generated_at="2026-11-17T00:00:00Z",
         artifact_date="2026-11-17",
         persistence_contract_path=contract_path,
-        readiness_csv_path=paths["readiness_rows_csv"],
+        readiness_csv_path=readiness_csv_path,
     )
 
     validate_reviewable_findings_artifact(review_artifact)
