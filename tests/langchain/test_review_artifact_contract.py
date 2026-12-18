@@ -643,7 +643,17 @@ def test_build_rejects_stale_readiness_when_latest_foundation_run_failed(tmp_pat
         )
 
 
-def test_build_rejects_when_readiness_run_binding_is_missing(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("problem", "message"),
+    [
+        ("missing binding", "no run binding"),
+        ("missing ledger", "foundation run ledger not found"),
+        ("different successful run", "does not match foundation latest run 'newer-success'"),
+    ],
+)
+def test_build_rejects_invalid_foundation_run_evidence(
+    tmp_path: Path, problem: str, message: str
+) -> None:
     contract_path, _ = _write_real_sources(tmp_path)
     ledger, paths = run_foundation_fixture_pipeline(
         fixture_path=REPO_ROOT / "tests/e2e/foundation/fixtures/foundation_fixture_success.json",
@@ -652,14 +662,47 @@ def test_build_rejects_when_readiness_run_binding_is_missing(tmp_path: Path) -> 
     )
     assert ledger.status == "success"
     readiness_path = Path(paths["readiness_rows_csv"])
-    binding_path = readiness_path.with_name("readiness_rows.run.json")
-    binding_path.unlink()
+    ledger_path = Path(paths["latest_run_ledger_json"])
+    if problem == "missing binding":
+        Path(paths["readiness_rows_run_binding_json"]).unlink()
+    elif problem == "missing ledger":
+        ledger_path.unlink()
+    else:
+        payload = json.loads(ledger_path.read_text(encoding="utf-8"))
+        payload["run_id"] = "newer-success"
+        ledger_path.write_text(json.dumps(payload), encoding="utf-8")
 
-    with pytest.raises(ReviewableFindingsArtifactError, match="no run binding"):
+    with pytest.raises(ReviewableFindingsArtifactError, match=message):
         build_extraction_quality_dashboard_artifact(
             persistence_contract_path=contract_path,
             readiness_csv_path=readiness_path,
         )
+
+
+def test_cli_accepts_explicit_legacy_readiness_and_requires_an_explicit_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    contract_path, readiness_path = _write_real_sources(tmp_path)
+    output_path = tmp_path / "dashboard.json"
+    argv = [
+        "reviewable-findings-artifact",
+        "--persistence-contract",
+        str(contract_path),
+        "--readiness-csv",
+        str(readiness_path),
+        "--output",
+        str(output_path),
+    ]
+    monkeypatch.setattr("sys.argv", argv)
+    assert artifact_cli.main() == 0
+    validate_reviewable_findings_artifact(json.loads(output_path.read_text(encoding="utf-8")))
+    output_path.unlink()
+
+    missing_ledger = tmp_path / "missing-ledger.json"
+    monkeypatch.setattr("sys.argv", [*argv, "--foundation-latest-run-ledger", str(missing_ledger)])
+    assert artifact_cli.main() == 1
+    assert f"foundation run ledger not found: {missing_ledger}" in capsys.readouterr().err
+    assert not output_path.exists()
 
 
 def _load_findings_workspace_adapter():

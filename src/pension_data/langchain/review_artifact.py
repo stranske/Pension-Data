@@ -372,7 +372,7 @@ def _assert_foundation_readiness_matches_latest_run(
     ledger_path = latest_run_ledger_path
     if ledger_path is None:
         ledger_path = infer_latest_run_ledger_path_for_readiness_csv(readiness_csv_path)
-    if ledger_path is None or not ledger_path.is_file():
+    if ledger_path is None:
         return
 
     ledger = _load_foundation_latest_run_ledger(ledger_path)
@@ -585,13 +585,11 @@ def _build_from_sources(
     generated_at: str,
     artifact_date: str,
     foundation_latest_run_ledger_path: Path | None = None,
-    skip_foundation_run_binding_check: bool = False,
 ) -> dict[str, Any]:
-    if not skip_foundation_run_binding_check:
-        _assert_foundation_readiness_matches_latest_run(
-            readiness_csv_path,
-            latest_run_ledger_path=foundation_latest_run_ledger_path,
-        )
+    _assert_foundation_readiness_matches_latest_run(
+        readiness_csv_path,
+        latest_run_ledger_path=foundation_latest_run_ledger_path,
+    )
     persistence_contract = _read_persistence_contract(persistence_contract_path)
     contract_columns = _readiness_contract_columns(
         persistence_contract,
@@ -685,7 +683,6 @@ def build_extraction_quality_dashboard_artifact(
     persistence_contract_path: str | Path | None = None,
     readiness_csv_path: str | Path | None = None,
     foundation_latest_run_ledger_path: str | Path | None = None,
-    skip_foundation_run_binding_check: bool = False,
 ) -> dict[str, Any]:
     """Build the extraction-quality dashboard artifact payload.
 
@@ -718,7 +715,6 @@ def build_extraction_quality_dashboard_artifact(
         generated_at=normalized_generated_at,
         artifact_date=normalized_artifact_date,
         foundation_latest_run_ledger_path=ledger_path,
-        skip_foundation_run_binding_check=skip_foundation_run_binding_check,
     )
 
 

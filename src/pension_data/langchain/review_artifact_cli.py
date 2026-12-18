@@ -64,9 +64,9 @@ def parse_args() -> argparse.Namespace:
         "--foundation-latest-run-ledger",
         default=None,
         help=(
-            "Optional path to artifacts/foundation/latest_run_ledger.json for the output root "
-            "that produced --readiness-csv. When omitted, the ledger path is inferred from a "
-            "standard <output-root>/coverage/readiness_rows.csv layout."
+            f"Path to the latest foundation run ledger (typically {DEFAULT_FOUNDATION_LATEST_RUN_LEDGER_PATH}). "
+            "The ledger is required for a standard <output-root>/coverage/readiness_rows.csv "
+            "and inferred from that layout when this option is omitted."
         ),
     )
     return parser.parse_args()

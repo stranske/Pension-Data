@@ -230,8 +230,19 @@ def test_success_then_failure_on_same_root_rejects_stale_readiness_for_dashboard
     assert success_payload["status"] == "success"
     readiness_csv_path = Path(success_payload["artifacts"]["readiness_rows_csv"])
     assert readiness_csv_path.is_file()
-    binding_path = readiness_csv_path.with_name("readiness_rows.run.json")
-    assert binding_path.is_file()
+    success_artifacts = success_payload["artifacts"]
+    binding_path = Path(success_artifacts["readiness_rows_run_binding_json"])
+    binding_bytes = binding_path.read_bytes()
+    assert json.loads(binding_bytes) == {
+        "run_id": "foundation-success-before-failure",
+        "readiness_rows_csv": str(readiness_csv_path),
+        "latest_run_ledger_json": success_artifacts["latest_run_ledger_json"],
+    }
+    readiness_bytes = readiness_csv_path.read_bytes()
+    history_path = Path(success_artifacts["run_ledger_jsonl"])
+    success_history = history_path.read_text(encoding="utf-8").splitlines()
+    assert len(success_history) == 1
+    assert json.loads(success_history[0])["run_id"] == "foundation-success-before-failure"
 
     failure_run = subprocess.run(
         [
@@ -253,7 +264,11 @@ def test_success_then_failure_on_same_root_rejects_stale_readiness_for_dashboard
     assert failure_run.returncode != 0
     failure_payload = json.loads(failure_run.stdout)
     assert failure_payload["status"] == "failed"
-    assert readiness_csv_path.is_file(), "historical readiness CSV must be retained"
+    assert readiness_csv_path.read_bytes() == readiness_bytes
+    assert binding_path.read_bytes() == binding_bytes
+    history = history_path.read_text(encoding="utf-8").splitlines()
+    assert history[:-1] == success_history
+    assert json.loads(history[-1])["run_id"] == "foundation-failure-after-success"
 
     output_artifact_path = tmp_path / "reviewable-findings" / "should-not-exist.json"
     generator_run = subprocess.run(
@@ -275,6 +290,7 @@ def test_success_then_failure_on_same_root_rejects_stale_readiness_for_dashboard
     )
     assert generator_run.returncode != 0
     assert "ReviewableFindingsArtifactError" in generator_run.stderr
+    assert "foundation-failure-after-success has status 'failed'" in generator_run.stderr
     assert "refusing readiness" in generator_run.stderr
     assert not output_artifact_path.exists()
 
@@ -283,13 +299,6 @@ def test_success_then_failure_on_same_root_rejects_stale_readiness_for_dashboard
             persistence_contract_path=persistence_contract_path,
             readiness_csv_path=readiness_csv_path,
         )
-
-    stale_artifact = build_extraction_quality_dashboard_artifact(
-        persistence_contract_path=persistence_contract_path,
-        readiness_csv_path=readiness_csv_path,
-        skip_foundation_run_binding_check=True,
-    )
-    validate_reviewable_findings_artifact(stale_artifact)
 
 
 def test_failed_discovery_emits_no_readiness_csv_and_generator_fails_closed(
