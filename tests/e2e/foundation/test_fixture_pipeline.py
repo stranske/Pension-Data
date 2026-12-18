@@ -218,6 +218,89 @@ def test_fixture_pipeline_domain_validation_allows_source_urls_with_port(tmp_pat
     assert ledger.status == "success"
 
 
+def test_fixture_pipeline_contradictory_third_party_available_official_is_not_extraction_ready(
+    tmp_path: Path,
+) -> None:
+    payload = _load_fixture_payload("foundation_fixture_success.json")
+    contradictory_url = "https://reports.ca.gov/pensions/ca-pers-fy2023-third-party.pdf"
+    discovered_rows = payload["discovered_records"]
+    ingestion_rows = payload["ingestion_items"]
+    assert isinstance(discovered_rows, list)
+    assert isinstance(ingestion_rows, list)
+    discovered_rows.append(
+        {
+            "plan_id": "CA-PERS",
+            "plan_period": "FY2023",
+            "cohort": "state",
+            "source_url": contradictory_url,
+            "source_authority_tier": "high-confidence-third-party",
+            "official_resolution_state": "available_official",
+            "expected_plan_identity": "CA-PERS",
+            "observed_plan_identity": "CA-PERS",
+            "mismatch_reason": None,
+        }
+    )
+    ingestion_rows.append(
+        {
+            "plan_id": "CA-PERS",
+            "plan_period": "FY2023",
+            "source_url": contradictory_url,
+            "fetched_at": "2026-02-01T00:00:00Z",
+            "byte_size": 64000,
+            "revised_of_source_url": None,
+        }
+    )
+
+    fixture_path = tmp_path / "fixture-contradictory-authority.json"
+    fixture_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    (tmp_path / "registry_seed.csv").write_text(
+        (FIXTURE_DIR / "registry_seed.csv").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (tmp_path / "source_map.csv").write_text(
+        (FIXTURE_DIR / "source_map.csv").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+
+    ledger, artifact_paths = run_foundation_fixture_pipeline(
+        fixture_path=fixture_path,
+        output_root=tmp_path,
+        run_id="fixture-contradictory-authority",
+        started_at="2026-03-02T00:00:00+00:00",
+        completed_at="2026-03-02T00:00:30+00:00",
+    )
+    assert ledger.status == "success"
+
+    discovery_payload = json.loads(
+        Path(artifact_paths["discovery_rows_json"]).read_text(encoding="utf-8")
+    )
+    contradictory_discovery = next(
+        row for row in discovery_payload if row["source_url"] == contradictory_url
+    )
+    assert contradictory_discovery["source_validation_errors"]
+    assert "available_official requires source_authority_tier" in "; ".join(
+        contradictory_discovery["source_validation_errors"]
+    )
+
+    coverage_payload = json.loads(
+        Path(artifact_paths["coverage_readiness_json"]).read_text(encoding="utf-8")
+    )
+    contradictory_readiness = next(
+        row
+        for row in coverage_payload["readiness_rows"]
+        if row["plan_id"] == "CA-PERS" and row["plan_period"] == "FY2023"
+    )
+    assert contradictory_readiness["is_extraction_ready"] is False
+    assert contradictory_readiness["readiness_state"] == "blocked_source"
+    assert contradictory_readiness["extraction_blocker_reason"] == "authority_resolution_mismatch"
+
+    official_readiness = [
+        row for row in coverage_payload["readiness_rows"] if row["plan_period"] == "FY2024"
+    ]
+    assert official_readiness
+    assert all(row["is_extraction_ready"] for row in official_readiness)
+
+
 def test_fixture_pipeline_fails_when_source_map_plan_id_is_not_in_registry(tmp_path: Path) -> None:
     source_map_with_unknown_plan = (FIXTURE_DIR / "source_map.csv").read_text(
         encoding="utf-8"
