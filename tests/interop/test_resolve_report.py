@@ -7,10 +7,14 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from pension_data.interop import resolve_report
+from pension_data.interop.manager_table import ManagerRow
 from pension_data.interop.resolve_report import main
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -127,3 +131,154 @@ def test_negative_page_index_exits_two(tmp_path: Path, capsys: pytest.CaptureFix
     assert exit_code == 2
     assert captured.err.strip()
     assert not (out_dir / "resolutions.json").exists()
+
+
+def test_controlled_rows_preserve_order_and_all_fields(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    identity_map_path = tmp_path / "identity-map.json"
+    identity_map_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "identity-map/v1",
+                "entity_type": "manager",
+                "entries": [
+                    {
+                        "canonical_id": "manager:cik_0000000001",
+                        "aliases": ["Alpha Capital Management LLC"],
+                    },
+                    {
+                        "canonical_id": "manager:cik_0000000002",
+                        "aliases": ["Shared Name Advisors"],
+                    },
+                    {
+                        "canonical_id": "manager:cik_0000000003",
+                        "aliases": ["Shared Name Advisors Inc."],
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    pdf_path = tmp_path / "report.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n%%EOF\n")
+    out_dir = tmp_path / "out"
+
+    controlled_rows = [
+        ManagerRow(name="Beta Unlisted Partners LP", asset_class="Private Equity", page=3),
+        ManagerRow(name="Alpha Capital Management", asset_class="Equity", page=3),
+        ManagerRow(name="Shared Name Advisors", asset_class="Fixed Income", page=3),
+        ManagerRow(name="Gamma Unknown LLC", asset_class="Real Estate", page=3),
+    ]
+
+    def _fake_extract_manager_rows(path: Path | str, page_index: int) -> list[ManagerRow]:
+        assert Path(path) == pdf_path
+        assert page_index == 3
+        return controlled_rows
+
+    monkeypatch.setattr(resolve_report, "extract_manager_rows", _fake_extract_manager_rows)
+
+    exit_code = main(
+        [
+            "--identity-map",
+            str(identity_map_path),
+            "--pdf",
+            str(pdf_path),
+            "--page-index",
+            "3",
+            "--out",
+            str(out_dir),
+        ]
+    )
+    captured = capsys.readouterr()
+
+    assert exit_code == 0
+    assert captured.out == "resolved 1 of 4 (page_index 3)\n"
+
+    payload = json.loads((out_dir / "resolutions.json").read_text(encoding="utf-8"))
+    assert payload == {
+        "schema_version": "pension-data-resolutions/v1",
+        "pdf_sha256": hashlib.sha256(pdf_path.read_bytes()).hexdigest(),
+        "identity_map_sha256": hashlib.sha256(identity_map_path.read_bytes()).hexdigest(),
+        "page_index": 3,
+        "total": 4,
+        "resolved": 1,
+        "rows": [
+            {
+                "printed_name": "Beta Unlisted Partners LP",
+                "asset_class": "Private Equity",
+                "page": 3,
+                "canonical_id": "manager:unresolved_beta_unlisted_partners",
+                "resolved": False,
+                "reason": "no_match",
+            },
+            {
+                "printed_name": "Alpha Capital Management",
+                "asset_class": "Equity",
+                "page": 3,
+                "canonical_id": "manager:cik_0000000001",
+                "resolved": True,
+                "reason": "exact_alias",
+            },
+            {
+                "printed_name": "Shared Name Advisors",
+                "asset_class": "Fixed Income",
+                "page": 3,
+                "canonical_id": "manager:unresolved_shared_name_advisors",
+                "resolved": False,
+                "reason": "ambiguous",
+            },
+            {
+                "printed_name": "Gamma Unknown LLC",
+                "asset_class": "Real Estate",
+                "page": 3,
+                "canonical_id": "manager:unresolved_gamma_unknown",
+                "resolved": False,
+                "reason": "no_match",
+            },
+        ],
+    }
+
+
+def test_write_failure_leaves_no_partial_report(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    out_dir = tmp_path / "out"
+    real_named_temporary_file = tempfile.NamedTemporaryFile
+
+    class _PartialWriteFile:
+        def __init__(self, wrapped: Any) -> None:
+            self._wrapped = wrapped
+            self.name = wrapped.name
+
+        def __enter__(self) -> _PartialWriteFile:
+            self._wrapped.__enter__()
+            return self
+
+        def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+            return bool(self._wrapped.__exit__(exc_type, exc, tb))
+
+        def write(self, data: str) -> int:
+            self._wrapped.write(data[:16])
+            self._wrapped.flush()
+            raise OSError("simulated disk full after partial write")
+
+        def flush(self) -> None:
+            self._wrapped.flush()
+
+    def _failing_named_temporary_file(*args: Any, **kwargs: Any) -> _PartialWriteFile:
+        return _PartialWriteFile(real_named_temporary_file(*args, **kwargs))
+
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", _failing_named_temporary_file)
+
+    exit_code = main(_cli_args(out_dir))
+    captured = capsys.readouterr()
+
+    assert exit_code == 2
+    assert "simulated disk full after partial write" in captured.err
+    assert not (out_dir / "resolutions.json").exists()
+    assert list(out_dir.iterdir()) == []

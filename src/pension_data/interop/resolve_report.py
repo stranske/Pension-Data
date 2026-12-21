@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +25,30 @@ SCHEMA_VERSION = "pension-data-resolutions/v1"
 def _sha256_file(path: Path) -> str:
     with path.open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def _write_json_atomic(out_path: Path, payload: dict[str, Any]) -> None:
+    content = json.dumps(payload, indent=2) + "\n"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=out_path.parent,
+            prefix=f".{out_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(content)
+            handle.flush()
+        os.replace(tmp_path, out_path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink()
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -101,9 +128,7 @@ def main(argv: list[str] | None = None) -> int:
             "rows": rows_payload,
         }
 
-        out_dir.mkdir(parents=True, exist_ok=True)
-        out_path = out_dir / "resolutions.json"
-        out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        _write_json_atomic(out_dir / "resolutions.json", payload)
     except (IdentityMapError, OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
