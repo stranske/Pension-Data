@@ -343,6 +343,7 @@ def test_mixed_batch_continues_valid_items_when_one_has_blank_source_document_id
     )
 
     assert mixed_ledger.status == "failed"
+    assert len(solo_fact_ids) > 0
     assert _artifact_rows(mixed_artifacts, "published_rows") == _artifact_rows(
         solo_artifacts, "published_rows"
     )
@@ -354,7 +355,10 @@ def test_mixed_batch_continues_valid_items_when_one_has_blank_source_document_id
     assert discovery.error_count == 1
     discovery_failures = [f for f in mixed_ledger.failures if f.stage == "discovery"]
     assert len(discovery_failures) == 1
-    assert "source_document_id" in discovery_failures[0].message
+    invalid_index = 1 if valid_first else 0
+    assert discovery_failures[0].message == (
+        f"index={invalid_index} missing required field: source_document_id"
+    )
     assert discovery_failures[0].document_key == (
         "CA-PERS|FY2024|https://example.org/ca-2024-other.pdf"
     )
