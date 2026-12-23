@@ -112,12 +112,14 @@ def test_output_hashes_match_bytes_used_for_resolution(
     captured = capsys.readouterr()
 
     assert exit_code == 0, captured.err
+    assert identity_map_read_count == 1, "identity map must be read once for hash and parse"
     payload = json.loads((out_dir / "resolutions.json").read_text(encoding="utf-8"))
 
     parsed_digest = hashlib.sha256(parsed_map_bytes).hexdigest()
     hashed_digest = hashlib.sha256(hashed_map_bytes).hexdigest()
     pdf_digest = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
-    # Pre-fix code can hash the first read (empty map) but parse the second (full map).
+    # Pre-fix double-read: hash from first read (empty map) but parse from on-disk (full map).
+    # Post-fix single-read: hash and parse share the first read, so resolved stays false here.
     if payload["rows"][0]["resolved"]:
         assert payload["identity_map_sha256"] == parsed_digest
         assert payload["identity_map_sha256"] != hashed_digest

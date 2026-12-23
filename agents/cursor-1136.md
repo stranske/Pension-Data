@@ -11,7 +11,7 @@ pytest tests/interop/test_resolve_report_toctou.py::test_output_hashes_match_byt
 python3 scripts/check_deliberate_break.py --base origin/main --head HEAD --pr-body-file agents/cursor-1136.md
 ```
 
-### Results (run 2026-12-23, re-verified keepalive)
+### Results (run 2026-12-23, re-verified keepalive r2)
 
 **After fix (HEAD):** `1 passed` — regression test passes; `resolve_report` reads each input once and reported digests match parsed bytes (`identity_map_sha256` and `pdf_sha256`).
 
@@ -21,9 +21,13 @@ python3 scripts/check_deliberate_break.py --base origin/main --head HEAD --pr-bo
 
 ### Task reconciliation (issue #1136)
 
+All six PR checklist lines (primary + “Additional PR tasks” duplicates) are satisfied on HEAD:
+
 - [x] Test `src/pension_data/interop/resolve_report.py` on current `main` for a mismatch between hashed and parsed inputs, or cite the code path that confirms or rules out the mismatch.
 - [x] If the defect is confirmed, fix `src/pension_data/interop/resolve_report.py` and add a regression test that fails before the fix.
 - [x] Verify one of two outcomes: fix on branch `cursor/issue-1136` with the same hash-and-parse regression test (`tests/interop/test_resolve_report_toctou.py::test_output_hashes_match_bytes_used_for_resolution`) recorded failing on `origin/main` and passing on HEAD (see Results above).
+
+**Code path (confirmed on `origin/main`):** `identity_map_sha256 = _sha256_file(...)` then `load_identity_map(...)` re-reads the file (`resolve_report.py` + `identity_join.load_identity_map` → `read_text`), so digests can disagree with parsed content under TOCTOU.
 
 ### Acceptance Criteria
 
