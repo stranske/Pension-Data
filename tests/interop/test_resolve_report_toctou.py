@@ -159,9 +159,9 @@ def test_output_hashes_match_bytes_used_for_resolution(
     if uses_bytes_pipeline:
         assert identity_map_read_count == 1, "identity map must be read once for hash and parse"
         assert pdf_read_count == 1, "PDF must be read once for hash and parse"
-        assert (
-            identity_map_open_count == 0
-        ), "identity map must not be reopened via Path.open after single read_bytes"
+        assert identity_map_open_count == 0, (
+            "identity map must not be reopened via Path.open after single read_bytes"
+        )
 
 
 def test_pdf_hash_matches_bytes_used_for_extraction(
