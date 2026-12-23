@@ -14,17 +14,16 @@ from typing import Any
 
 from pension_data.interop.identity_join import (
     IdentityMapError,
-    load_identity_map,
+    load_identity_map_bytes,
     resolve_names,
 )
-from pension_data.interop.manager_table import extract_manager_rows
+from pension_data.interop.manager_table import extract_manager_rows_from_bytes
 
 SCHEMA_VERSION = "pension-data-resolutions/v1"
 
 
-def _sha256_file(path: Path) -> str:
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
 def _write_json_atomic(out_path: Path, payload: dict[str, Any]) -> None:
@@ -96,11 +95,13 @@ def main(argv: list[str] | None = None) -> int:
         if page_index < 0:
             raise ValueError(f"page_index must be non-negative, got {page_index}")
 
-        identity_map_sha256 = _sha256_file(identity_map_path)
-        identity_map = load_identity_map(identity_map_path)
+        identity_map_bytes = identity_map_path.read_bytes()
+        identity_map_sha256 = _sha256_bytes(identity_map_bytes)
+        identity_map = load_identity_map_bytes(identity_map_path, identity_map_bytes)
 
-        pdf_sha256 = _sha256_file(pdf_path)
-        manager_rows = extract_manager_rows(pdf_path, page_index)
+        pdf_bytes = pdf_path.read_bytes()
+        pdf_sha256 = _sha256_bytes(pdf_bytes)
+        manager_rows = extract_manager_rows_from_bytes(pdf_bytes, page_index)
         resolutions = resolve_names([row.name for row in manager_rows], identity_map)
 
         rows_payload: list[dict[str, Any]] = [
