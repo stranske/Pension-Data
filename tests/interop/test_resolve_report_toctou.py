@@ -8,10 +8,34 @@ import json
 from pathlib import Path
 
 import pytest
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
-from pension_data.interop import resolve_report
+from pension_data.interop import manager_table, resolve_report
 from pension_data.interop.manager_table import ManagerRow
 from pension_data.interop.resolve_report import main
+
+
+def _manager_pdf_bytes(manager_line: str) -> bytes:
+    """Build a one-page PDF whose text holds a single manager-table line."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+    )
+    stream = DecodedStreamObject()
+    stream.set_data(f"BT /F1 12 Tf 72 700 Td ({manager_line}) Tj ET".encode())
+    page[NameObject("/Contents")] = stream
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
 
 
 def test_output_hashes_match_bytes_used_for_resolution(
@@ -138,3 +162,72 @@ def test_output_hashes_match_bytes_used_for_resolution(
         assert (
             identity_map_open_count == 0
         ), "identity map must not be reopened via Path.open after single read_bytes"
+
+
+def test_pdf_hash_matches_bytes_used_for_extraction(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Successive PDF reads return different valid PDFs; hash must match parsed bytes."""
+    pdf_first = _manager_pdf_bytes("  Alpha Capital Management Equity 100 1.0% 2.0%")
+    pdf_second = _manager_pdf_bytes("  Beta Different Partners Equity 200 3.0% 4.0%")
+    rows_first = manager_table.extract_manager_rows_from_bytes(pdf_first, 0)
+    rows_second = manager_table.extract_manager_rows_from_bytes(pdf_second, 0)
+    assert [row.name for row in rows_first] == ["Alpha Capital Management"]
+    assert [row.name for row in rows_second] == ["Beta Different Partners"]
+    assert hashlib.sha256(pdf_first).hexdigest() != hashlib.sha256(pdf_second).hexdigest()
+
+    identity_map_path = tmp_path / "identity-map.json"
+    identity_map_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "identity-map/v1",
+                "entity_type": "manager",
+                "entries": [
+                    {
+                        "canonical_id": "manager:cik_0000000001",
+                        "aliases": ["Alpha Capital Management LLC"],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    pdf_path = tmp_path / "report.pdf"
+    pdf_path.write_bytes(pdf_second)
+    out_dir = tmp_path / "out"
+
+    pdf_read_count = 0
+    real_read_bytes = Path.read_bytes
+
+    def _patched_read_bytes(self: Path) -> bytes:
+        nonlocal pdf_read_count
+        if self == pdf_path:
+            pdf_read_count += 1
+            if pdf_read_count == 1:
+                return pdf_first
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", _patched_read_bytes)
+
+    exit_code = main(
+        [
+            "--identity-map",
+            str(identity_map_path),
+            "--pdf",
+            str(pdf_path),
+            "--page-index",
+            "0",
+            "--out",
+            str(out_dir),
+        ]
+    )
+    captured = capsys.readouterr()
+
+    assert exit_code == 0, captured.err
+    payload = json.loads((out_dir / "resolutions.json").read_text(encoding="utf-8"))
+    assert payload["pdf_sha256"] == hashlib.sha256(pdf_first).hexdigest()
+    assert payload["pdf_sha256"] != hashlib.sha256(pdf_second).hexdigest()
+    assert [row["printed_name"] for row in payload["rows"]] == ["Alpha Capital Management"]
+    assert pdf_read_count == 1, "PDF must be read once for hash and parse"
