@@ -173,12 +173,16 @@ def test_controlled_rows_preserve_order_and_all_fields(
         ManagerRow(name="Gamma Unknown LLC", asset_class="Real Estate", page=3),
     ]
 
-    def _fake_extract_manager_rows(path: Path | str, page_index: int) -> list[ManagerRow]:
-        assert Path(path) == pdf_path
+    def _fake_extract_manager_rows_from_bytes(
+        pdf_bytes: bytes, page_index: int
+    ) -> list[ManagerRow]:
+        assert pdf_bytes == pdf_path.read_bytes()
         assert page_index == 3
         return controlled_rows
 
-    monkeypatch.setattr(resolve_report, "extract_manager_rows", _fake_extract_manager_rows)
+    monkeypatch.setattr(
+        resolve_report, "extract_manager_rows_from_bytes", _fake_extract_manager_rows_from_bytes
+    )
 
     exit_code = main(
         [

@@ -47,9 +47,9 @@ def _require_mapping(path: Path, payload: object) -> dict[str, Any]:
     return payload
 
 
-def load_identity_map(path: Path | str, *, entity_type: str = "manager") -> IdentityMap:
-    map_path = Path(path)
-    payload = json.loads(map_path.read_text(encoding="utf-8"))
+def _identity_map_from_payload(
+    map_path: Path, payload: object, *, entity_type: str = "manager"
+) -> IdentityMap:
     data = _require_mapping(map_path, payload)
 
     schema_version = data.get("schema_version")
@@ -94,6 +94,22 @@ def load_identity_map(path: Path | str, *, entity_type: str = "manager") -> Iden
         entity_type=entity_type,
         schema_version=schema_version,
         entries=tuple(entries),
+    )
+
+
+def load_identity_map(path: Path | str, *, entity_type: str = "manager") -> IdentityMap:
+    map_path = Path(path)
+    return _identity_map_from_payload(
+        map_path, json.loads(map_path.read_text(encoding="utf-8")), entity_type=entity_type
+    )
+
+
+def load_identity_map_bytes(
+    path: Path | str, data: bytes, *, entity_type: str = "manager"
+) -> IdentityMap:
+    map_path = Path(path)
+    return _identity_map_from_payload(
+        map_path, json.loads(data.decode("utf-8")), entity_type=entity_type
     )
 
 
