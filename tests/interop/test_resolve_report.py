@@ -294,8 +294,6 @@ def test_output_hashes_match_bytes_used_for_resolution(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Regression for hash-then-reparse TOCTOU (issue #1136)."""
-    import io
-
     hashed_map = {
         "schema_version": "identity-map/v1",
         "entity_type": "manager",
@@ -335,18 +333,19 @@ def test_output_hashes_match_bytes_used_for_resolution(
         resolve_report, "extract_manager_rows_from_bytes", _fake_extract_manager_rows_from_bytes
     )
 
-    rb_open_count = 0
-    real_open = Path.open
+    identity_map_read_count = 0
+    real_read_bytes = Path.read_bytes
 
-    def _patched_open(self: Path, mode: str = "r", *args: object, **kwargs: object):  # noqa: ANN001
-        nonlocal rb_open_count
-        if self == identity_map_path and "b" in mode:
-            rb_open_count += 1
-            if rb_open_count == 1:
-                return io.BytesIO(hashed_map_bytes)
-        return real_open(self, mode, *args, **kwargs)
+    def _patched_read_bytes(self: Path) -> bytes:
+        nonlocal identity_map_read_count
+        if self == identity_map_path:
+            identity_map_read_count += 1
+            if identity_map_read_count == 1:
+                return hashed_map_bytes
+            return real_read_bytes(self)
+        return real_read_bytes(self)
 
-    monkeypatch.setattr(Path, "open", _patched_open)
+    monkeypatch.setattr(Path, "read_bytes", _patched_read_bytes)
 
     exit_code = main(
         [
@@ -365,6 +364,11 @@ def test_output_hashes_match_bytes_used_for_resolution(
     assert exit_code == 0, captured.err
     payload = json.loads((out_dir / "resolutions.json").read_text(encoding="utf-8"))
 
-    resolved = payload["rows"][0]["resolved"]
-    expected_map_bytes = parsed_map_bytes if resolved else hashed_map_bytes
-    assert payload["identity_map_sha256"] == hashlib.sha256(expected_map_bytes).hexdigest()
+    assert identity_map_read_count == 1
+    parsed_digest = hashlib.sha256(parsed_map_bytes).hexdigest()
+    hashed_digest = hashlib.sha256(hashed_map_bytes).hexdigest()
+    if payload["rows"][0]["resolved"]:
+        assert payload["identity_map_sha256"] == parsed_digest
+        assert payload["identity_map_sha256"] != hashed_digest
+    else:
+        assert payload["identity_map_sha256"] == hashed_digest
