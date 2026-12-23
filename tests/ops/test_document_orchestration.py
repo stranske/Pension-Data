@@ -222,6 +222,49 @@ def _published_fact_ids(artifacts: dict[str, object]) -> list[str]:
     return sorted(str(row["fact_id"]) for row in rows)
 
 
+def test_validate_job_items_partitions_valid_and_invalid_without_raising() -> None:
+    """Contract validation must collect every rejection; raising aborts unaffected items."""
+    valid = _job(
+        source_url="https://example.org/ca-2024.pdf",
+        fetched_at="2026-03-03T00:00:00Z",
+        source_document_id="doc:ca:2024:v1",
+        content=b"doc-v1",
+    )
+    missing_source_id = replace(
+        valid,
+        source_url="https://example.org/ca-2024-other.pdf",
+        fetched_at="2026-03-04T00:00:00Z",
+        source_document_id="",
+        content_bytes=b"doc-other",
+    )
+    missing_plan_id = replace(
+        valid,
+        source_url="https://example.org/ca-2024-third.pdf",
+        fetched_at="2026-03-05T00:00:00Z",
+        plan_id="",
+        content_bytes=b"doc-third",
+    )
+
+    valid_items, errors = document_orchestration_module._validate_job_items(
+        [valid, missing_source_id, missing_plan_id]
+    )
+
+    assert [item.source_document_id for item in valid_items] == [valid.source_document_id]
+    assert len(errors) == 2
+    assert errors[0].index == 1
+    assert errors[0].field == "source_document_id"
+    assert errors[0].document_key == ("CA-PERS|FY2024|https://example.org/ca-2024-other.pdf")
+    assert errors[1].index == 2
+    assert errors[1].field == "plan_id"
+    assert errors[1].document_key is None
+
+    all_invalid_items, all_invalid_errors = document_orchestration_module._validate_job_items(
+        [missing_source_id, missing_plan_id]
+    )
+    assert all_invalid_items == []
+    assert len(all_invalid_errors) == 2
+
+
 def test_mixed_batch_passes_only_valid_items_to_raw_artifact_ingestion() -> None:
     """ingest_raw_artifacts_with_ids should not see contract-rejected job items."""
     valid = _job(
