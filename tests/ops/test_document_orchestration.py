@@ -321,8 +321,24 @@ def test_mixed_batch_continues_valid_items_when_one_has_blank_source_document_id
         max_retries_per_stage=1,
     )
     assert retry_ledger.status == "success"
+    assert len(retry_ledger.document_outcomes) == 1
+    assert retry_ledger.document_outcomes[0].status == "skipped"
     assert retry_state == mixed_state
-    assert _artifact_rows(retry_artifacts, "published_rows") == []
+    assert retry_state.published_fact_ids == mixed_state.published_fact_ids
+    assert _artifact_payload(retry_artifacts) == {
+        "published_rows": [],
+        "review_queue_rows": [],
+        "financial_flow_rows": [],
+        "risk_exposure_rows": [],
+        "consultant_entity_rows": [],
+        "consultant_engagement_rows": [],
+        "consultant_recommendation_rows": [],
+        "consultant_attribution_rows": [],
+        "lifecycle_event_rows": [],
+        "manager_relationship_rows": [],
+        "extraction_warning_rows": [],
+        "component_coverage_reports": [],
+    }
     assert _published_fact_ids(retry_artifacts) == []
 
 
