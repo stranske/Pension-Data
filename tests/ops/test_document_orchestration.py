@@ -216,6 +216,75 @@ def test_one_document_run_is_reproducible_and_idempotent() -> None:
     assert second_state.published_fact_ids == first_state.published_fact_ids
 
 
+def _published_fact_ids(artifacts: dict[str, object]) -> list[str]:
+    rows = _artifact_rows(artifacts, "published_rows")
+    return sorted(str(row["fact_id"]) for row in rows)
+
+
+@pytest.mark.parametrize("valid_first", [True, False])
+def test_mixed_batch_continues_valid_items_when_one_has_blank_source_document_id(
+    valid_first: bool,
+) -> None:
+    valid = _job(
+        source_url="https://example.org/ca-2024.pdf",
+        fetched_at="2026-03-03T00:00:00Z",
+        source_document_id="doc:ca:2024:v1",
+        content=b"doc-v1",
+    )
+    invalid = replace(
+        valid,
+        source_url="https://example.org/ca-2024-other.pdf",
+        fetched_at="2026-03-04T00:00:00Z",
+        source_document_id="",
+        content_bytes=b"doc-other",
+    )
+    batch = [valid, invalid] if valid_first else [invalid, valid]
+
+    solo_ledger, solo_state, solo_artifacts = run_document_orchestration(
+        documents=[valid],
+        parser=_parser,
+        state=DocumentOrchestrationState(),
+        run_id="run-solo",
+        max_retries_per_stage=1,
+    )
+    assert solo_ledger.status == "success"
+    solo_fact_ids = _published_fact_ids(solo_artifacts)
+
+    mixed_ledger, mixed_state, mixed_artifacts = run_document_orchestration(
+        documents=batch,
+        parser=_parser,
+        state=DocumentOrchestrationState(),
+        run_id="run-mixed",
+        max_retries_per_stage=1,
+    )
+
+    assert mixed_ledger.status == "failed"
+    assert _published_fact_ids(mixed_artifacts) == solo_fact_ids
+    assert mixed_state.processed_artifact_ids == solo_state.processed_artifact_ids
+    assert mixed_state.published_fact_ids == solo_state.published_fact_ids
+
+    discovery = next(m for m in mixed_ledger.stage_metrics if m.stage == "discovery")
+    assert discovery.error_count == 1
+    discovery_failures = [f for f in mixed_ledger.failures if f.stage == "discovery"]
+    assert len(discovery_failures) == 1
+    assert "source_document_id" in discovery_failures[0].message
+    assert discovery_failures[0].document_key == (
+        "CA-PERS|FY2024|https://example.org/ca-2024-other.pdf"
+    )
+
+    retry_ledger, retry_state, retry_artifacts = run_document_orchestration(
+        documents=[valid],
+        parser=_parser,
+        state=mixed_state,
+        run_id="run-mixed-replay",
+        max_retries_per_stage=1,
+    )
+    assert retry_ledger.status == "success"
+    assert retry_state == mixed_state
+    assert _artifact_rows(retry_artifacts, "published_rows") == []
+    assert _published_fact_ids(retry_artifacts) == []
+
+
 def test_consultant_engagement_orchestration_import_selects_staging_row(tmp_path: Path) -> None:
     from pension_data.db.consultant_engagement_import import (
         import_consultant_engagements_from_run,

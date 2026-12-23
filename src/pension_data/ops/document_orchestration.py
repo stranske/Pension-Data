@@ -207,30 +207,59 @@ def _retry[T](func: Callable[[], T], *, max_retries: int) -> tuple[T, int]:
                 raise
 
 
-def _validate_job_items(items: Sequence[SourceDocumentJobItem]) -> list[SourceDocumentJobItem]:
+@dataclass(frozen=True, slots=True)
+class JobItemValidationError:
+    """One rejected job item from discovery contract validation."""
+
+    index: int
+    document_key: str | None
+    field: str
+
+
+_JOB_ITEM_REQUIRED_FIELDS: tuple[str, ...] = (
+    "plan_id",
+    "plan_period",
+    "source_url",
+    "source_document_id",
+    "effective_date",
+    "ingestion_date",
+    "mime_type",
+    "fetched_at",
+)
+
+
+def _validation_document_key(item: SourceDocumentJobItem) -> str | None:
+    if not item.plan_id.strip() or not item.plan_period.strip() or not item.source_url.strip():
+        return None
+    return _document_key(item)
+
+
+def _validate_job_items(
+    items: Sequence[SourceDocumentJobItem],
+) -> tuple[list[SourceDocumentJobItem], list[JobItemValidationError]]:
     validated: list[SourceDocumentJobItem] = []
-    for item in items:
-        if not item.plan_id.strip():
-            raise ValueError("plan_id is required")
-        if not item.plan_period.strip():
-            raise ValueError("plan_period is required")
-        if not item.source_url.strip():
-            raise ValueError("source_url is required")
-        if not item.source_document_id.strip():
-            raise ValueError("source_document_id is required")
-        if not item.effective_date.strip():
-            raise ValueError("effective_date is required")
-        if not item.ingestion_date.strip():
-            raise ValueError("ingestion_date is required")
-        if not item.mime_type.strip():
-            raise ValueError("mime_type is required")
-        if not item.fetched_at.strip():
-            raise ValueError("fetched_at is required")
+    errors: list[JobItemValidationError] = []
+    for index, item in enumerate(items):
+        missing_field: str | None = None
+        for field_name in _JOB_ITEM_REQUIRED_FIELDS:
+            if not str(getattr(item, field_name)).strip():
+                missing_field = field_name
+                break
+        if missing_field is not None:
+            errors.append(
+                JobItemValidationError(
+                    index=index,
+                    document_key=_validation_document_key(item),
+                    field=missing_field,
+                )
+            )
+            continue
         validated.append(item)
-    return sorted(
+    sorted_validated = sorted(
         validated,
         key=lambda row: (row.plan_id, row.plan_period, row.source_url, row.fetched_at),
     )
+    return sorted_validated, errors
 
 
 def _confidence_inputs(
@@ -751,37 +780,27 @@ def run_document_orchestration(
     component_coverage_reports: list[dict[str, object]] = []
     total_attempts = 0
 
-    try:
-        discovered = _validate_job_items(documents)
-        stage_metrics.append(
-            OrchestrationStageMetric(
-                stage="discovery",
-                status="ok",
-                record_count=len(discovered),
-                error_count=0,
-                attempt_count=1,
-                notes="validated source document job contract",
-            )
-        )
-    except Exception as exc:  # noqa: BLE001
+    discovered, validation_errors = _validate_job_items(documents)
+    for err in validation_errors:
         failures.append(
             OrchestrationFailure(
                 stage="discovery",
-                document_key=None,
+                document_key=err.document_key,
                 attempts=1,
-                message=f"{type(exc).__name__}: {exc}",
+                message=(f"index={err.index} missing required field: {err.field}"),
             )
         )
-        stage_metrics.append(
-            OrchestrationStageMetric(
-                stage="discovery",
-                status="error",
-                record_count=0,
-                error_count=1,
-                attempt_count=1,
-                notes="job contract validation failed",
-            )
+    stage_metrics.append(
+        OrchestrationStageMetric(
+            stage="discovery",
+            status="error" if validation_errors else "ok",
+            record_count=len(discovered),
+            error_count=len(validation_errors),
+            attempt_count=1,
+            notes="validated source document job contract",
         )
+    )
+    if not discovered and validation_errors:
         completed_at = _clock_now_iso()
         ledger = DocumentOrchestrationLedger(
             run_id=effective_run_id,
