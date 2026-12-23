@@ -343,6 +343,9 @@ def test_mixed_batch_continues_valid_items_when_one_has_blank_source_document_id
     )
 
     assert mixed_ledger.status == "failed"
+    assert _artifact_rows(mixed_artifacts, "published_rows") == _artifact_rows(
+        solo_artifacts, "published_rows"
+    )
     assert _published_fact_ids(mixed_artifacts) == solo_fact_ids
     assert mixed_state.processed_artifact_ids == solo_state.processed_artifact_ids
     assert mixed_state.published_fact_ids == solo_state.published_fact_ids
