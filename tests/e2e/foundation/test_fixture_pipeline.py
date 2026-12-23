@@ -359,3 +359,140 @@ def test_fixture_pipeline_fails_when_source_map_plan_id_is_not_in_registry(tmp_p
     assert ledger.failures[0].stage == "source_map"
     assert ledger.failures[0].category == "source_map_breakage"
     assert "not present in registry seed" in ledger.failures[0].message
+
+
+def test_fixture_pipeline_blocks_unflagged_tx_ers_plan_identity_mismatch(
+    tmp_path: Path,
+) -> None:
+    payload = _load_fixture_payload("foundation_fixture_success.json")
+    discovered_rows = payload["discovered_records"]
+    assert isinstance(discovered_rows, list)
+
+    tx_rows = [
+        row for row in discovered_rows if isinstance(row, dict) and row.get("plan_id") == "TX-ERS"
+    ]
+    assert len(tx_rows) == 1
+    tx_rows[0]["observed_plan_identity"] = "CA-PERS"
+    assert tx_rows[0]["mismatch_reason"] is None
+
+    fixture_path = tmp_path / "fixture-tx-ers-identity-mismatch.json"
+    fixture_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    (tmp_path / "registry_seed.csv").write_text(
+        (FIXTURE_DIR / "registry_seed.csv").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (tmp_path / "source_map.csv").write_text(
+        (FIXTURE_DIR / "source_map.csv").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+
+    ledger, artifact_paths = run_foundation_fixture_pipeline(
+        fixture_path=fixture_path,
+        output_root=tmp_path,
+        run_id="fixture-tx-ers-identity-mismatch",
+        started_at="2026-03-02T00:00:00+00:00",
+        completed_at="2026-03-02T00:00:30+00:00",
+    )
+    assert ledger.status == "success"
+
+    coverage_payload = json.loads(
+        Path(artifact_paths["coverage_readiness_json"]).read_text(encoding="utf-8")
+    )
+    tx_readiness = next(
+        row
+        for row in coverage_payload["readiness_rows"]
+        if row["plan_id"] == "TX-ERS" and row["plan_period"] == "FY2024"
+    )
+    assert tx_readiness["mismatch_reason"] == "wrong_plan"
+    assert tx_readiness["extraction_blocker_reason"] == "wrong_plan"
+    assert tx_readiness["readiness_state"] == "blocked_quality"
+    assert tx_readiness["is_extraction_ready"] is False
+
+    tx_plan_year = next(
+        row
+        for row in coverage_payload["plan_year_readiness_rows"]
+        if row["plan_id"] == "TX-ERS" and row["plan_year"] == 2024
+    )
+    assert tx_plan_year["extraction_blocker_reason"] == "wrong_plan"
+    assert tx_plan_year["readiness_state"] == "blocked_quality"
+    assert tx_plan_year["is_extraction_ready"] is False
+
+    ca_readiness = [
+        row for row in coverage_payload["readiness_rows"] if row["plan_id"] == "CA-PERS"
+    ]
+    assert len(ca_readiness) == 2
+    assert all(row["readiness_state"] == "ready" for row in ca_readiness)
+    assert all(row["is_extraction_ready"] is True for row in ca_readiness)
+    assert all(row["extraction_blocker_reason"] == "" for row in ca_readiness)
+
+    ca_plan_year = next(
+        row
+        for row in coverage_payload["plan_year_readiness_rows"]
+        if row["plan_id"] == "CA-PERS" and row["plan_year"] == 2024
+    )
+    assert ca_plan_year["readiness_state"] == "ready"
+    assert ca_plan_year["is_extraction_ready"] is True
+    assert ca_plan_year["extraction_blocker_reason"] == ""
+
+    assert coverage_payload["summary_by_cohort"][0]["mismatch_count"] == 1
+
+    discovery_metric = next(item for item in ledger.stage_metrics if item.stage == "discovery")
+    assert discovery_metric.error_count == 0
+
+    discovery_payload = json.loads(
+        Path(artifact_paths["discovery_rows_json"]).read_text(encoding="utf-8")
+    )
+    tx_discovery = next(row for row in discovery_payload if row["plan_id"] == "TX-ERS")
+    assert tx_discovery["expected_plan_identity"] == "TX-ERS"
+    assert tx_discovery["observed_plan_identity"] == "CA-PERS"
+    assert tx_discovery["mismatch_reason"] == "wrong_plan"
+    assert tx_discovery["source_validation_errors"] == []
+
+    ca_discovery = [row for row in discovery_payload if row["plan_id"] == "CA-PERS"]
+    assert len(ca_discovery) == 2
+    assert all(row["mismatch_reason"] == "" for row in ca_discovery)
+    assert all(row["source_validation_errors"] == [] for row in ca_discovery)
+
+
+def test_fixture_pipeline_discovery_records_source_map_validation_errors_in_ledger(
+    tmp_path: Path,
+) -> None:
+    payload = _load_fixture_payload("foundation_fixture_success.json")
+    discovered_rows = payload["discovered_records"]
+    assert isinstance(discovered_rows, list)
+
+    tx_row = next(
+        row for row in discovered_rows if isinstance(row, dict) and row.get("plan_id") == "TX-ERS"
+    )
+    tx_row["observed_plan_identity"] = "CA-PERS"
+    tx_row["mismatch_reason"] = "stale_period"
+
+    fixture_path = tmp_path / "fixture-tx-ers-conflicting-reason.json"
+    fixture_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    (tmp_path / "registry_seed.csv").write_text(
+        (FIXTURE_DIR / "registry_seed.csv").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (tmp_path / "source_map.csv").write_text(
+        (FIXTURE_DIR / "source_map.csv").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+
+    ledger, artifact_paths = run_foundation_fixture_pipeline(
+        fixture_path=fixture_path,
+        output_root=tmp_path,
+        run_id="fixture-tx-ers-conflicting-reason",
+        started_at="2026-03-02T00:00:00+00:00",
+        completed_at="2026-03-02T00:00:30+00:00",
+    )
+    assert ledger.status == "success"
+    discovery_metric = next(item for item in ledger.stage_metrics if item.stage == "discovery")
+    assert discovery_metric.error_count == 1
+
+    discovery_payload = json.loads(
+        Path(artifact_paths["discovery_rows_json"]).read_text(encoding="utf-8")
+    )
+    tx_discovery = next(row for row in discovery_payload if row["plan_id"] == "TX-ERS")
+    assert tx_discovery["source_validation_errors"] == [
+        "observed_plan_identity is only valid when mismatch_reason is wrong_plan"
+    ]
