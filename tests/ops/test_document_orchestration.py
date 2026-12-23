@@ -6,6 +6,7 @@ import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -214,6 +215,228 @@ def test_one_document_run_is_reproducible_and_idempotent() -> None:
         "component_coverage_reports": [],
     }
     assert second_state.published_fact_ids == first_state.published_fact_ids
+
+
+def _published_fact_ids(artifacts: dict[str, object]) -> list[str]:
+    rows = _artifact_rows(artifacts, "published_rows")
+    return sorted(str(row["fact_id"]) for row in rows)
+
+
+def test_validate_job_items_partitions_valid_and_invalid_without_raising() -> None:
+    """Contract validation must collect every rejection; raising aborts unaffected items."""
+    valid = _job(
+        source_url="https://example.org/ca-2024.pdf",
+        fetched_at="2026-03-03T00:00:00Z",
+        source_document_id="doc:ca:2024:v1",
+        content=b"doc-v1",
+    )
+    missing_source_id = replace(
+        valid,
+        source_url="https://example.org/ca-2024-other.pdf",
+        fetched_at="2026-03-04T00:00:00Z",
+        source_document_id="",
+        content_bytes=b"doc-other",
+    )
+    missing_plan_id = replace(
+        valid,
+        source_url="https://example.org/ca-2024-third.pdf",
+        fetched_at="2026-03-05T00:00:00Z",
+        plan_id="",
+        content_bytes=b"doc-third",
+    )
+
+    valid_items, errors = document_orchestration_module._validate_job_items(
+        [valid, missing_source_id, missing_plan_id]
+    )
+
+    assert [item.source_document_id for item in valid_items] == [valid.source_document_id]
+    assert len(errors) == 2
+    assert errors[0].index == 1
+    assert errors[0].field == "source_document_id"
+    assert errors[0].document_key == ("CA-PERS|FY2024|https://example.org/ca-2024-other.pdf")
+    assert errors[1].index == 2
+    assert errors[1].field == "plan_id"
+    assert errors[1].document_key is None
+
+    all_invalid_items, all_invalid_errors = document_orchestration_module._validate_job_items(
+        [missing_source_id, missing_plan_id]
+    )
+    assert all_invalid_items == []
+    assert len(all_invalid_errors) == 2
+
+
+@pytest.mark.parametrize("valid_first", [True, False])
+def test_mixed_batch_passes_only_valid_items_to_raw_artifact_ingestion(
+    valid_first: bool,
+) -> None:
+    """ingest_raw_artifacts_with_ids should not see contract-rejected job items."""
+    valid = _job(
+        source_url="https://example.org/ca-2024.pdf",
+        fetched_at="2026-03-03T00:00:00Z",
+        source_document_id="doc:ca:2024:v1",
+        content=b"doc-v1",
+    )
+    invalid = replace(
+        valid,
+        source_url="https://example.org/ca-2024-other.pdf",
+        fetched_at="2026-03-04T00:00:00Z",
+        source_document_id="",
+        content_bytes=b"doc-other",
+    )
+    batch = [valid, invalid] if valid_first else [invalid, valid]
+    ingestion_input_urls: list[str] = []
+    original_ingest = document_orchestration_module.ingest_raw_artifacts_with_ids
+
+    def record_ingestion_inputs(**kwargs: object) -> object:
+        inputs = kwargs["inputs"]
+        assert isinstance(inputs, list)
+        ingestion_input_urls.extend(row.source_url for row in inputs)
+        return original_ingest(**kwargs)
+
+    with patch.object(
+        document_orchestration_module,
+        "ingest_raw_artifacts_with_ids",
+        side_effect=record_ingestion_inputs,
+    ):
+        run_document_orchestration(
+            documents=batch,
+            parser=_parser,
+            state=DocumentOrchestrationState(),
+            run_id="run-ingest-spy",
+            max_retries_per_stage=1,
+        )
+
+    assert ingestion_input_urls == [valid.source_url]
+
+
+@pytest.mark.parametrize("valid_first", [True, False])
+def test_mixed_batch_continues_valid_items_when_one_has_blank_source_document_id(
+    valid_first: bool,
+) -> None:
+    valid = _job(
+        source_url="https://example.org/ca-2024.pdf",
+        fetched_at="2026-03-03T00:00:00Z",
+        source_document_id="doc:ca:2024:v1",
+        content=b"doc-v1",
+    )
+    invalid = replace(
+        valid,
+        source_url="https://example.org/ca-2024-other.pdf",
+        fetched_at="2026-03-04T00:00:00Z",
+        source_document_id="",
+        content_bytes=b"doc-other",
+    )
+    batch = [valid, invalid] if valid_first else [invalid, valid]
+
+    solo_ledger, solo_state, solo_artifacts = run_document_orchestration(
+        documents=[valid],
+        parser=_parser,
+        state=DocumentOrchestrationState(),
+        run_id="run-solo",
+        max_retries_per_stage=1,
+    )
+    assert solo_ledger.status == "success"
+    solo_fact_ids = _published_fact_ids(solo_artifacts)
+
+    mixed_ledger, mixed_state, mixed_artifacts = run_document_orchestration(
+        documents=batch,
+        parser=_parser,
+        state=DocumentOrchestrationState(),
+        run_id="run-mixed",
+        max_retries_per_stage=1,
+    )
+
+    assert mixed_ledger.status == "failed"
+    assert len(solo_fact_ids) == 14
+    assert _artifact_rows(mixed_artifacts, "published_rows") == _artifact_rows(
+        solo_artifacts, "published_rows"
+    )
+    assert _published_fact_ids(mixed_artifacts) == solo_fact_ids
+    assert mixed_state.processed_artifact_ids == solo_state.processed_artifact_ids
+    assert mixed_state.published_fact_ids == solo_state.published_fact_ids
+
+    discovery = next(m for m in mixed_ledger.stage_metrics if m.stage == "discovery")
+    assert discovery.error_count == 1
+    discovery_failures = [f for f in mixed_ledger.failures if f.stage == "discovery"]
+    assert len(discovery_failures) == 1
+    invalid_index = 1 if valid_first else 0
+    assert discovery_failures[0].message == (
+        f"index={invalid_index} missing required field: source_document_id"
+    )
+    assert discovery_failures[0].document_key == (
+        "CA-PERS|FY2024|https://example.org/ca-2024-other.pdf"
+    )
+
+    retry_ledger, retry_state, retry_artifacts = run_document_orchestration(
+        documents=[valid],
+        parser=_parser,
+        state=mixed_state,
+        run_id="run-mixed-replay",
+        max_retries_per_stage=1,
+    )
+    assert retry_ledger.status == "success"
+    assert len(retry_ledger.document_outcomes) == 1
+    assert retry_ledger.document_outcomes[0].status == "skipped"
+    assert retry_state == mixed_state
+    assert retry_state.published_fact_ids == mixed_state.published_fact_ids
+    assert _artifact_payload(retry_artifacts) == {
+        "published_rows": [],
+        "review_queue_rows": [],
+        "financial_flow_rows": [],
+        "risk_exposure_rows": [],
+        "consultant_entity_rows": [],
+        "consultant_engagement_rows": [],
+        "consultant_recommendation_rows": [],
+        "consultant_attribution_rows": [],
+        "lifecycle_event_rows": [],
+        "manager_relationship_rows": [],
+        "extraction_warning_rows": [],
+        "component_coverage_reports": [],
+    }
+    assert _published_fact_ids(retry_artifacts) == []
+
+
+def test_all_invalid_batch_fails_at_discovery_without_publishing() -> None:
+    """All-invalid input keeps the early-return path with no ingestion side effects."""
+    valid = _job(
+        source_url="https://example.org/ca-2024.pdf",
+        fetched_at="2026-03-03T00:00:00Z",
+        source_document_id="doc:ca:2024:v1",
+        content=b"doc-v1",
+    )
+    missing_source_id = replace(
+        valid,
+        source_url="https://example.org/ca-2024-other.pdf",
+        fetched_at="2026-03-04T00:00:00Z",
+        source_document_id="",
+        content_bytes=b"doc-other",
+    )
+    missing_plan_id = replace(
+        valid,
+        source_url="https://example.org/ca-2024-third.pdf",
+        fetched_at="2026-03-05T00:00:00Z",
+        plan_id="",
+        content_bytes=b"doc-third",
+    )
+    initial_state = DocumentOrchestrationState()
+
+    ledger, after_state, artifacts = run_document_orchestration(
+        documents=[missing_source_id, missing_plan_id],
+        parser=_parser,
+        state=initial_state,
+        run_id="run-all-invalid",
+        max_retries_per_stage=1,
+    )
+
+    assert ledger.status == "failed"
+    assert ledger.document_outcomes == ()
+    assert artifacts == {}
+    assert after_state == initial_state
+    assert len(ledger.failures) == 2
+    discovery = next(m for m in ledger.stage_metrics if m.stage == "discovery")
+    assert discovery.status == "error"
+    assert discovery.error_count == 2
+    assert discovery.record_count == 0
 
 
 def test_consultant_engagement_orchestration_import_selects_staging_row(tmp_path: Path) -> None:

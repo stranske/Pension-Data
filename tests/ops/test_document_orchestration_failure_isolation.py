@@ -26,7 +26,7 @@ from pension_data.ops.document_orchestration import (
     run_document_orchestration,
 )
 
-from .test_document_orchestration import _job, _parser
+from .test_document_orchestration import _artifact_rows, _job, _parser
 
 _ARTIFACT_KEYS = (
     "published_rows",
@@ -261,10 +261,8 @@ def test_a_discovery_failure_still_records_the_stage_metric():
     assert discovery[0].record_count == 0
 
 
-def test_one_malformed_document_stops_the_whole_batch():
-    """Discovery validates the contract, not the content: if the CALLER built the job list wrong,
-    processing the well-formed half writes a partial batch that looks complete.
-    """
+def test_one_malformed_document_does_not_block_valid_items_in_the_same_batch():
+    """Invalid contract rows are rejected at discovery; well-formed items still publish."""
     good = _document()
     bad = dataclasses.replace(
         good,
@@ -274,8 +272,9 @@ def test_one_malformed_document_stops_the_whole_batch():
     ledger, _, artifacts = _run(documents=[good, bad])
 
     assert ledger.status == "failed"
-    assert artifacts == {}
-    assert ledger.document_outcomes == ()
+    assert len(_artifact_rows(artifacts, "published_rows")) > 0
+    assert len(ledger.document_outcomes) == 1
+    assert ledger.document_outcomes[0].status == "processed"
 
 
 def test_an_empty_document_list_is_not_a_failure():

@@ -47,3 +47,6 @@ Related contracts:
 - Parser/extract stage retries are configurable via `max_retries_per_stage`.
 - Failures are recorded as structured `OrchestrationFailure` rows with stage + message.
 - Runs continue processing unaffected documents in the same batch.
+- Discovery rejects individual job items with missing required fields; valid items in the same
+  batch still run through ingestion and publish. Any rejected item keeps the run ledger status
+  `failed`.
