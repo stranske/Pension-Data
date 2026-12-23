@@ -385,6 +385,49 @@ def test_mixed_batch_continues_valid_items_when_one_has_blank_source_document_id
     assert _published_fact_ids(retry_artifacts) == []
 
 
+def test_all_invalid_batch_fails_at_discovery_without_publishing() -> None:
+    """All-invalid input keeps the early-return path with no ingestion side effects."""
+    valid = _job(
+        source_url="https://example.org/ca-2024.pdf",
+        fetched_at="2026-03-03T00:00:00Z",
+        source_document_id="doc:ca:2024:v1",
+        content=b"doc-v1",
+    )
+    missing_source_id = replace(
+        valid,
+        source_url="https://example.org/ca-2024-other.pdf",
+        fetched_at="2026-03-04T00:00:00Z",
+        source_document_id="",
+        content_bytes=b"doc-other",
+    )
+    missing_plan_id = replace(
+        valid,
+        source_url="https://example.org/ca-2024-third.pdf",
+        fetched_at="2026-03-05T00:00:00Z",
+        plan_id="",
+        content_bytes=b"doc-third",
+    )
+    initial_state = DocumentOrchestrationState()
+
+    ledger, after_state, artifacts = run_document_orchestration(
+        documents=[missing_source_id, missing_plan_id],
+        parser=_parser,
+        state=initial_state,
+        run_id="run-all-invalid",
+        max_retries_per_stage=1,
+    )
+
+    assert ledger.status == "failed"
+    assert ledger.document_outcomes == ()
+    assert artifacts == {}
+    assert after_state == initial_state
+    assert len(ledger.failures) == 2
+    discovery = next(m for m in ledger.stage_metrics if m.stage == "discovery")
+    assert discovery.status == "error"
+    assert discovery.error_count == 2
+    assert discovery.record_count == 0
+
+
 def test_consultant_engagement_orchestration_import_selects_staging_row(tmp_path: Path) -> None:
     from pension_data.db.consultant_engagement_import import (
         import_consultant_engagements_from_run,
