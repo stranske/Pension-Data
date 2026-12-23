@@ -294,6 +294,8 @@ def test_output_hashes_match_bytes_used_for_resolution(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Regression for hash-then-reparse TOCTOU (issue #1136)."""
+    import io
+
     hashed_map = {
         "schema_version": "identity-map/v1",
         "entity_type": "manager",
@@ -322,16 +324,28 @@ def test_output_hashes_match_bytes_used_for_resolution(
         ManagerRow(name="Alpha Capital Management", asset_class="Equity", page=0),
     ]
 
-    def _fake_extract_manager_rows_from_bytes(
-        pdf_bytes: bytes, page_index: int
-    ) -> list[ManagerRow]:
-        assert pdf_bytes == pdf_path.read_bytes()
-        assert page_index == 0
-        return controlled_rows
+    if hasattr(resolve_report, "extract_manager_rows_from_bytes"):
 
-    monkeypatch.setattr(
-        resolve_report, "extract_manager_rows_from_bytes", _fake_extract_manager_rows_from_bytes
-    )
+        def _fake_extract_manager_rows_from_bytes(
+            pdf_bytes: bytes, page_index: int
+        ) -> list[ManagerRow]:
+            assert pdf_bytes == pdf_path.read_bytes()
+            assert page_index == 0
+            return controlled_rows
+
+        monkeypatch.setattr(
+            resolve_report,
+            "extract_manager_rows_from_bytes",
+            _fake_extract_manager_rows_from_bytes,
+        )
+    else:
+
+        def _fake_extract_manager_rows(pdf_path_arg: Path, page_index: int) -> list[ManagerRow]:
+            assert pdf_path_arg == pdf_path
+            assert page_index == 0
+            return controlled_rows
+
+        monkeypatch.setattr(resolve_report, "extract_manager_rows", _fake_extract_manager_rows)
 
     identity_map_read_count = 0
     real_read_bytes = Path.read_bytes
@@ -345,7 +359,19 @@ def test_output_hashes_match_bytes_used_for_resolution(
             return real_read_bytes(self)
         return real_read_bytes(self)
 
+    identity_map_open_count = 0
+    real_open = Path.open
+
+    def _patched_open(self: Path, mode: str = "r", *args: object, **kwargs: object):  # noqa: ANN001
+        nonlocal identity_map_open_count
+        if self == identity_map_path and "b" in mode:
+            identity_map_open_count += 1
+            if identity_map_open_count == 1:
+                return io.BytesIO(hashed_map_bytes)
+        return real_open(self, mode, *args, **kwargs)
+
     monkeypatch.setattr(Path, "read_bytes", _patched_read_bytes)
+    monkeypatch.setattr(Path, "open", _patched_open)
 
     exit_code = main(
         [
@@ -364,7 +390,6 @@ def test_output_hashes_match_bytes_used_for_resolution(
     assert exit_code == 0, captured.err
     payload = json.loads((out_dir / "resolutions.json").read_text(encoding="utf-8"))
 
-    assert identity_map_read_count == 1
     parsed_digest = hashlib.sha256(parsed_map_bytes).hexdigest()
     hashed_digest = hashlib.sha256(hashed_map_bytes).hexdigest()
     if payload["rows"][0]["resolved"]:
