@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 
 from pypdf import PdfReader
@@ -45,10 +46,9 @@ def _parse_manager_line(line: str) -> tuple[str, str] | None:
     return name, match.group("asset_class")
 
 
-def extract_manager_rows(pdf_path: Path | str, page_index: int) -> list[ManagerRow]:
-    """Return portfolio manager rows from a single PDF page (zero-based index)."""
-    path = Path(pdf_path)
-    reader = PdfReader(str(path), strict=False)
+def extract_manager_rows_from_bytes(pdf_bytes: bytes, page_index: int) -> list[ManagerRow]:
+    """Return portfolio manager rows from one PDF page using an in-memory byte buffer."""
+    reader = PdfReader(BytesIO(pdf_bytes), strict=False)
     if page_index < 0 or page_index >= len(reader.pages):
         return []
     page_text = reader.pages[page_index].extract_text() or ""
@@ -60,3 +60,8 @@ def extract_manager_rows(pdf_path: Path | str, page_index: int) -> list[ManagerR
         name, asset_class = parsed
         rows.append(ManagerRow(name=name, asset_class=asset_class, page=page_index))
     return rows
+
+
+def extract_manager_rows(pdf_path: Path | str, page_index: int) -> list[ManagerRow]:
+    """Return portfolio manager rows from a single PDF page (zero-based index)."""
+    return extract_manager_rows_from_bytes(Path(pdf_path).read_bytes(), page_index)
