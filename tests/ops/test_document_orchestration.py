@@ -265,7 +265,10 @@ def test_validate_job_items_partitions_valid_and_invalid_without_raising() -> No
     assert len(all_invalid_errors) == 2
 
 
-def test_mixed_batch_passes_only_valid_items_to_raw_artifact_ingestion() -> None:
+@pytest.mark.parametrize("valid_first", [True, False])
+def test_mixed_batch_passes_only_valid_items_to_raw_artifact_ingestion(
+    valid_first: bool,
+) -> None:
     """ingest_raw_artifacts_with_ids should not see contract-rejected job items."""
     valid = _job(
         source_url="https://example.org/ca-2024.pdf",
@@ -280,6 +283,7 @@ def test_mixed_batch_passes_only_valid_items_to_raw_artifact_ingestion() -> None
         source_document_id="",
         content_bytes=b"doc-other",
     )
+    batch = [valid, invalid] if valid_first else [invalid, valid]
     ingestion_input_urls: list[str] = []
     original_ingest = document_orchestration_module.ingest_raw_artifacts_with_ids
 
@@ -295,7 +299,7 @@ def test_mixed_batch_passes_only_valid_items_to_raw_artifact_ingestion() -> None
         side_effect=record_ingestion_inputs,
     ):
         run_document_orchestration(
-            documents=[valid, invalid],
+            documents=batch,
             parser=_parser,
             state=DocumentOrchestrationState(),
             run_id="run-ingest-spy",

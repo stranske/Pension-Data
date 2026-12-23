@@ -64,7 +64,12 @@ def ingest_raw_artifacts_with_ids(
     existing_records: list[RawArtifactRecord],
     inputs: list[RawArtifactIngestionInput],
 ) -> tuple[list[RawArtifactRecord], IngestionRunMetrics, list[str | None]]:
-    """Also return each input's artifact ID in input order, or None if rejected."""
+    """Also return each input's artifact ID in input order, or None if rejected.
+
+    Job-item contract validation (required source-document fields) runs in document
+    orchestration discovery before inputs are built; this layer ingests only the
+    rows callers pass through.
+    """
     records_by_id = {row.artifact_id: row for row in existing_records}
     input_artifact_ids: list[str | None] = [None] * len(inputs)
     active_by_key: dict[tuple[str, str, str], str] = {}
