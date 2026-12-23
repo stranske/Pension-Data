@@ -116,9 +116,11 @@ def test_output_hashes_match_bytes_used_for_resolution(
 
     parsed_digest = hashlib.sha256(parsed_map_bytes).hexdigest()
     hashed_digest = hashlib.sha256(hashed_map_bytes).hexdigest()
+    pdf_digest = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
     # Pre-fix code can hash the first read (empty map) but parse the second (full map).
     if payload["rows"][0]["resolved"]:
         assert payload["identity_map_sha256"] == parsed_digest
         assert payload["identity_map_sha256"] != hashed_digest
     else:
         assert payload["identity_map_sha256"] == hashed_digest
+    assert payload["pdf_sha256"] == pdf_digest
