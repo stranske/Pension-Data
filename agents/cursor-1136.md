@@ -11,11 +11,11 @@ pytest tests/interop/test_resolve_report_toctou.py::test_output_hashes_match_byt
 python3 scripts/check_deliberate_break.py --base origin/main --head HEAD --pr-body-file agents/cursor-1136.md
 ```
 
-### Results (run 2026-12-23, re-verified keepalive r2)
+### Results (run 2026-12-23, re-verified keepalive r3)
 
 **After fix (HEAD):** `1 passed` — regression test passes; `resolve_report` reads each input once and reported digests match parsed bytes (`identity_map_sha256` and `pdf_sha256`).
 
-**Before fix (`origin/main` + candidate test):** `FAILED test_output_hashes_match_bytes_used_for_resolution` — `identity_map_sha256` was `4209d524…` (empty map read) while resolution used the parsed map digest `f4265a50…` (`resolved=True`).
+**Before fix (`origin/main` + candidate test):** `FAILED test_output_hashes_match_bytes_used_for_resolution` — `resolved=True` but `identity_map_sha256` matched the empty-map digest (`4209d524…`), not the on-disk parsed map (`f4265a50…`).
 
 **`check_deliberate_break.py`:** `PASS` / `head-passed-base-failed`.
 

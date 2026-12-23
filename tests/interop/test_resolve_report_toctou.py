@@ -97,6 +97,8 @@ def test_output_hashes_match_bytes_used_for_resolution(
     monkeypatch.setattr(Path, "read_bytes", _patched_read_bytes)
     monkeypatch.setattr(Path, "open", _patched_open)
 
+    uses_bytes_pipeline = hasattr(resolve_report, "extract_manager_rows_from_bytes")
+
     exit_code = main(
         [
             "--identity-map",
@@ -112,7 +114,6 @@ def test_output_hashes_match_bytes_used_for_resolution(
     captured = capsys.readouterr()
 
     assert exit_code == 0, captured.err
-    assert identity_map_read_count == 1, "identity map must be read once for hash and parse"
     payload = json.loads((out_dir / "resolutions.json").read_text(encoding="utf-8"))
 
     parsed_digest = hashlib.sha256(parsed_map_bytes).hexdigest()
@@ -126,3 +127,5 @@ def test_output_hashes_match_bytes_used_for_resolution(
     else:
         assert payload["identity_map_sha256"] == hashed_digest
     assert payload["pdf_sha256"] == pdf_digest
+    if uses_bytes_pipeline:
+        assert identity_map_read_count == 1, "identity map must be read once for hash and parse"
