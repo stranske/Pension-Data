@@ -6,6 +6,7 @@ import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -219,6 +220,46 @@ def test_one_document_run_is_reproducible_and_idempotent() -> None:
 def _published_fact_ids(artifacts: dict[str, object]) -> list[str]:
     rows = _artifact_rows(artifacts, "published_rows")
     return sorted(str(row["fact_id"]) for row in rows)
+
+
+def test_mixed_batch_passes_only_valid_items_to_raw_artifact_ingestion() -> None:
+    """ingest_raw_artifacts_with_ids should not see contract-rejected job items."""
+    valid = _job(
+        source_url="https://example.org/ca-2024.pdf",
+        fetched_at="2026-03-03T00:00:00Z",
+        source_document_id="doc:ca:2024:v1",
+        content=b"doc-v1",
+    )
+    invalid = replace(
+        valid,
+        source_url="https://example.org/ca-2024-other.pdf",
+        fetched_at="2026-03-04T00:00:00Z",
+        source_document_id="",
+        content_bytes=b"doc-other",
+    )
+    ingestion_input_urls: list[str] = []
+    original_ingest = document_orchestration_module.ingest_raw_artifacts_with_ids
+
+    def record_ingestion_inputs(**kwargs: object) -> object:
+        inputs = kwargs["inputs"]
+        assert isinstance(inputs, list)
+        ingestion_input_urls.extend(row.source_url for row in inputs)
+        return original_ingest(**kwargs)
+
+    with patch.object(
+        document_orchestration_module,
+        "ingest_raw_artifacts_with_ids",
+        side_effect=record_ingestion_inputs,
+    ):
+        run_document_orchestration(
+            documents=[valid, invalid],
+            parser=_parser,
+            state=DocumentOrchestrationState(),
+            run_id="run-ingest-spy",
+            max_retries_per_stage=1,
+        )
+
+    assert ingestion_input_urls == [valid.source_url]
 
 
 @pytest.mark.parametrize("valid_first", [True, False])

@@ -780,7 +780,7 @@ def run_document_orchestration(
     component_coverage_reports: list[dict[str, object]] = []
     total_attempts = 0
 
-    discovered, validation_errors = _validate_job_items(documents)
+    valid_items, validation_errors = _validate_job_items(documents)
     for err in validation_errors:
         failures.append(
             OrchestrationFailure(
@@ -794,13 +794,13 @@ def run_document_orchestration(
         OrchestrationStageMetric(
             stage="discovery",
             status="error" if validation_errors else "ok",
-            record_count=len(discovered),
+            record_count=len(valid_items),
             error_count=len(validation_errors),
             attempt_count=1,
             notes="validated source document job contract",
         )
     )
-    if not discovered and validation_errors:
+    if not valid_items and validation_errors:
         completed_at = _clock_now_iso()
         ledger = DocumentOrchestrationLedger(
             run_id=effective_run_id,
@@ -822,7 +822,7 @@ def run_document_orchestration(
             mime_type=item.mime_type,
             content_bytes=item.content_bytes,
         )
-        for item in discovered
+        for item in valid_items
     ]
     ingested_records, ingestion_metrics, input_artifact_ids = ingest_raw_artifacts_with_ids(
         existing_records=list(current_state.artifact_records),
@@ -870,7 +870,7 @@ def run_document_orchestration(
     manager_relationship_rows: list[dict[str, object]] = []
     extraction_warning_rows: list[dict[str, object]] = []
 
-    for item, artifact_id in zip(discovered, input_artifact_ids, strict=True):
+    for item, artifact_id in zip(valid_items, input_artifact_ids, strict=True):
         if artifact_id is None:
             parse_failures += 1
             failures.append(
