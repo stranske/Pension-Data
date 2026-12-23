@@ -41,7 +41,8 @@ def test_output_hashes_match_bytes_used_for_resolution(
     hashed_map_bytes = json.dumps(hashed_map).encode("utf-8")
 
     pdf_path = tmp_path / "report.pdf"
-    pdf_path.write_bytes(b"%PDF-1.4\n%%EOF\n")
+    pdf_bytes = b"%PDF-1.4\n%%EOF\n"
+    pdf_path.write_bytes(pdf_bytes)
     out_dir = tmp_path / "out"
 
     controlled_rows = [
@@ -51,9 +52,9 @@ def test_output_hashes_match_bytes_used_for_resolution(
     if hasattr(resolve_report, "extract_manager_rows_from_bytes"):
 
         def _fake_extract_manager_rows_from_bytes(
-            pdf_bytes: bytes, page_index: int
+            pdf_bytes_arg: bytes, page_index: int
         ) -> list[ManagerRow]:
-            assert pdf_bytes == pdf_path.read_bytes()
+            assert pdf_bytes_arg == pdf_bytes
             assert page_index == 0
             return controlled_rows
 
@@ -72,15 +73,18 @@ def test_output_hashes_match_bytes_used_for_resolution(
         monkeypatch.setattr(resolve_report, "extract_manager_rows", _fake_extract_manager_rows)
 
     identity_map_read_count = 0
+    pdf_read_count = 0
     real_read_bytes = Path.read_bytes
 
     def _patched_read_bytes(self: Path) -> bytes:
-        nonlocal identity_map_read_count
+        nonlocal identity_map_read_count, pdf_read_count
         if self == identity_map_path:
             identity_map_read_count += 1
             if identity_map_read_count == 1:
                 return hashed_map_bytes
             return real_read_bytes(self)
+        if self == pdf_path:
+            pdf_read_count += 1
         return real_read_bytes(self)
 
     identity_map_open_count = 0
@@ -99,6 +103,7 @@ def test_output_hashes_match_bytes_used_for_resolution(
 
     uses_bytes_pipeline = hasattr(resolve_report, "extract_manager_rows_from_bytes")
 
+    pdf_read_count = 0
     exit_code = main(
         [
             "--identity-map",
@@ -118,7 +123,7 @@ def test_output_hashes_match_bytes_used_for_resolution(
 
     parsed_digest = hashlib.sha256(parsed_map_bytes).hexdigest()
     hashed_digest = hashlib.sha256(hashed_map_bytes).hexdigest()
-    pdf_digest = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
+    pdf_digest = hashlib.sha256(pdf_bytes).hexdigest()
     # Pre-fix double-read: hash from first read (empty map) but parse from on-disk (full map).
     # Post-fix single-read: hash and parse share the first read, so resolved stays false here.
     if payload["rows"][0]["resolved"]:
@@ -129,6 +134,7 @@ def test_output_hashes_match_bytes_used_for_resolution(
     assert payload["pdf_sha256"] == pdf_digest
     if uses_bytes_pipeline:
         assert identity_map_read_count == 1, "identity map must be read once for hash and parse"
+        assert pdf_read_count == 1, "PDF must be read once for hash and parse"
         assert (
             identity_map_open_count == 0
         ), "identity map must not be reopened via Path.open after single read_bytes"

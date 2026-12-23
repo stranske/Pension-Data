@@ -11,7 +11,7 @@ pytest tests/interop/test_resolve_report_toctou.py::test_output_hashes_match_byt
 python3 scripts/check_deliberate_break.py --base origin/main --head HEAD --pr-body-file agents/cursor-1136.md
 ```
 
-### Results (run 2026-12-23, re-verified keepalive r5)
+### Results (run 2026-12-23, re-verified keepalive r6)
 
 **Commands this round:**
 
