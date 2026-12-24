@@ -187,6 +187,39 @@ def test_funded_status_wrapper_returns_funded_subset_only() -> None:
     assert diagnostics == []
 
 
+def test_canadian_dollar_metrics_preserve_cad_unit_and_emit_warning() -> None:
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_text_raw(
+            "Amounts in thousands of Canadian dollars. "
+            "Actuarial accrued liability was C$900,000."
+        ),
+    )
+    aal = next(item for item in facts if item.metric_name == "aal_usd")
+    assert aal.normalized_unit == "cad"
+    assert aal.as_reported_unit == "thousand_cad"
+    assert aal.normalized_value == 900_000_000.0
+    assert any(
+        diagnostic.code == "non_usd_currency" and diagnostic.metric_name == "aal_usd"
+        for diagnostic in diagnostics
+    )
+
+    eur_facts, eur_diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_text_raw("AAL was €250 million."),
+    )
+    eur_aal = next(item for item in eur_facts if item.metric_name == "aal_usd")
+    assert eur_aal.normalized_unit == "eur"
+    assert eur_aal.as_reported_unit == "million_eur"
+    assert eur_aal.normalized_value == 250_000_000.0
+    assert any(
+        diagnostic.code == "non_usd_currency" and diagnostic.metric_name == "aal_usd"
+        for diagnostic in eur_diagnostics
+    )
+
+
 def test_extraction_is_deterministic_for_same_input_payload() -> None:
     fixture = _load_fixture()["table_layout_complete"]
     raw = _raw(fixture["raw"])

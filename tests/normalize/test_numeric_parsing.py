@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from pension_data.normalize.numeric_parsing import detect_money_scale, parse_numeric_token
+from pension_data.normalize.numeric_parsing import (
+    detect_currency,
+    detect_money_scale,
+    parse_numeric_token,
+)
 
 
 def test_parse_numeric_token_skips_year_like_tokens_by_default() -> None:
@@ -23,6 +27,32 @@ def test_detect_money_scale_preserves_existing_keywords() -> None:
     assert detect_money_scale("assets in mm", fallback="thousand_usd") == "million_usd"
     assert detect_money_scale("assets in k", fallback="million_usd") == "thousand_usd"
     assert detect_money_scale("assets", fallback="million_usd") == "million_usd"
+
+
+def test_detect_currency_recognizes_explicit_tokens() -> None:
+    assert detect_currency("C$900,000") == "cad"
+    assert detect_currency("CAD 500 million") == "cad"
+    assert detect_currency("Amounts in Canadian dollars") == "cad"
+    assert detect_currency("€250 million") == "eur"
+    assert detect_currency("EUR 1.2 billion") == "eur"
+    assert detect_currency("£80 million") == "gbp"
+    assert detect_currency("GBP 12 mm") == "gbp"
+    assert detect_currency("US$ 40 million") == "usd"
+    assert detect_currency("USD 25k") == "usd"
+    assert detect_currency("$40 million") == "usd"
+    assert detect_currency("assets 40 million", fallback="cad") == "cad"
+
+
+def test_detect_money_scale_applies_detected_currency() -> None:
+    assert (
+        detect_money_scale(
+            "Amounts in thousands of Canadian dollars C$900,000",
+            fallback="million_usd",
+        )
+        == "thousand_cad"
+    )
+    assert detect_money_scale("AAL €250 million", fallback="usd") == "million_eur"
+    assert detect_money_scale("assets in bn GBP", fallback="million_usd") == "billion_gbp"
 
 
 def test_detect_money_scale_handles_adjacent_abbreviations() -> None:
