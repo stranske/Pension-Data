@@ -61,6 +61,19 @@ def test_detect_money_scale_handles_adjacent_abbreviations() -> None:
     assert detect_money_scale("$7k", fallback="million_usd") == "thousand_usd"
 
 
+def test_detect_money_scale_falls_back_to_page_context_when_cell_has_no_tier() -> None:
+    heading = "Amounts in thousands of Canadian dollars"
+    cell = "C$900,000"
+    assert (
+        detect_money_scale(
+            f"{heading} Actuarial Accrued Liability {cell}",
+            fallback="usd",
+            magnitude_hint=cell,
+        )
+        == "thousand_cad"
+    )
+
+
 def test_detect_money_scale_uses_magnitude_hint_over_page_context() -> None:
     page = "AAL $600 million AVA $0.5 billion"
     assert (

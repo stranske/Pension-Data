@@ -219,6 +219,34 @@ def test_canadian_dollar_metrics_preserve_cad_unit_and_emit_warning() -> None:
         for diagnostic in eur_diagnostics
     )
 
+    table_facts, table_diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=RawFundedActuarialInput(
+            source_document_id="doc:x",
+            source_url="",
+            effective_date="2024-06-30",
+            ingestion_date="2025-01-05",
+            default_money_unit_scale="usd",
+            text_blocks=("Amounts in thousands of Canadian dollars",),
+            table_rows=(
+                {
+                    "label": "Actuarial Accrued Liability",
+                    "2024": "C$900,000",
+                    "evidence_ref": "table:1",
+                },
+            ),
+        ),
+    )
+    table_aal = next(item for item in table_facts if item.metric_name == "aal_usd")
+    assert table_aal.normalized_unit == "cad"
+    assert table_aal.as_reported_unit == "thousand_cad"
+    assert table_aal.normalized_value == 900_000_000.0
+    assert any(
+        diagnostic.code == "non_usd_currency" and diagnostic.metric_name == "aal_usd"
+        for diagnostic in table_diagnostics
+    )
+
 
 def test_extraction_is_deterministic_for_same_input_payload() -> None:
     fixture = _load_fixture()["table_layout_complete"]

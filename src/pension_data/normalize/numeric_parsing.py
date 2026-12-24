@@ -112,6 +112,23 @@ def detect_currency(text: str, *, fallback: CurrencyCode = "usd") -> CurrencyCod
     return fallback
 
 
+def _money_scale_tier_source(text: str, magnitude_hint: str | None) -> str:
+    """Prefer per-cell scale keywords; otherwise use page/heading context in ``text``."""
+    if magnitude_hint is None:
+        return text
+    lowered_hint = magnitude_hint.lower()
+    if (
+        "billion" in lowered_hint
+        or "million" in lowered_hint
+        or "thousand" in lowered_hint
+        or _BILLION_ABBREVIATION_PATTERN.search(lowered_hint)
+        or _MILLION_ABBREVIATION_PATTERN.search(lowered_hint)
+        or _THOUSAND_ABBREVIATION_PATTERN.search(lowered_hint)
+    ):
+        return magnitude_hint
+    return text
+
+
 def detect_money_scale(
     text: str,
     *,
@@ -126,7 +143,7 @@ def detect_money_scale(
     millions on the same page).
     """
     currency = detect_currency(text, fallback=currency_from_unit_scale(fallback))
-    lowered = (magnitude_hint if magnitude_hint is not None else text).lower()
+    lowered = _money_scale_tier_source(text, magnitude_hint).lower()
     if "billion" in lowered or _BILLION_ABBREVIATION_PATTERN.search(lowered):
         return replace_unit_scale_currency("billion_usd", currency=currency)
     if "million" in lowered or _MILLION_ABBREVIATION_PATTERN.search(lowered):
