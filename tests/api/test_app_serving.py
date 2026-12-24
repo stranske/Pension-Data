@@ -170,6 +170,9 @@ def test_metric_history_route_is_authenticated(monkeypatch) -> None:
     assert payload["rows"][0]["metric_name"] == "funded_ratio"
 
 
+# deliberate-break gate (issue #1153): revert `app.py` to
+# `@app.get("/api/metric-history/{entity_id}")` without `:path`; unencoded
+# `Police & Fire / Quebec` requests must fail (`404 == 200`).
 def test_metric_history_supports_entity_id_with_slash(tmp_path: Path, monkeypatch) -> None:
     output_root = tmp_path / "slash-plans"
     slash_plan_id = "Police & Fire / Quebec"
@@ -247,8 +250,8 @@ def test_metric_history_supports_entity_id_with_slash(tmp_path: Path, monkeypatc
     assert trailing_slash.status_code in {404, 422}
 
     whitespace_only = client.get("/api/metric-history/%20", headers=headers)
+    assert whitespace_only.status_code == 404
     assert whitespace_only.status_code != 500
-    assert whitespace_only.status_code in {404, 422}
 
 
 def test_metric_history_serves_pilot_staging_not_hardcoded_fixture(
