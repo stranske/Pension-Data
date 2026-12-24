@@ -62,8 +62,8 @@ source_collection = [
 dev = [
     "pytest==9.2.0",
     "pytest-cov==7.1.0",
-    "ruff==0.17.7",
-    "mypy==2.4.1",
+    "ruff==0.17.8",
+    "mypy==2.5.0",
     "black==26.12.0",
     # app behavior baseline kit (tests/baseline/) -- shared core + golden-master glue.
     # pytest-regressions' num_regression fixture needs numpy AND pandas.
