@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
@@ -13,6 +14,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from pension_data.extract.actuarial.metrics import extract_funded_and_actuarial_metrics
 from pension_data.ops.one_pdf_pilot import resolve_one_pdf_pilot_input, run_one_pdf_pilot
+from pension_data.parser import pdf_pipeline
 from pension_data.parser.doc_lineage_backend import DocLineagePages
 from pension_data.parser.pdf_pipeline import (
     PDFParserInput,
@@ -289,6 +291,64 @@ def test_deliberate_break_collapsed_heading_row_picks_older_year_first_value() -
     assert rows[0]["value"] == "81.0%"
     assert rows[0]["2023"] == "77.0%"
     assert rows[0]["2024"] == "81.0%"
+
+
+def test_deliberate_break_collapsed_separators_ignore_target_year_yields_wrong_fy2024_ratio(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Simulate pre-#1151 whitespace collapse + no period-aware column pick (FY2024 -> 0.77)."""
+
+    original_extract_table_rows = pdf_pipeline._extract_table_rows
+
+    def broken_extract_table_rows(
+        *,
+        page_number: int,
+        lines: Sequence[str],
+        target_year: str | None = None,
+    ) -> list[dict[str, str]]:
+        collapsed_lines = [" ".join(line.split()) for line in lines]
+        return original_extract_table_rows(
+            page_number=page_number,
+            lines=collapsed_lines,
+            target_year=None,
+        )
+
+    monkeypatch.setattr(pdf_pipeline, "_extract_table_rows", broken_extract_table_rows)
+
+    space_aligned_pdf = tmp_path / "deliberate_break_heading.pdf"
+    space_aligned_pdf.write_bytes(
+        _build_text_pdf(
+            [
+                "Schedule (in thousands)",
+                "Fiscal year   2023   2024",
+                "Funded ratio   77.0%   81.0%",
+                "AAL   $480,000   $500,000",
+                "AVA   $369,600   $405,000",
+                "Discount rate   7.00%   6.75%",
+                "Employer contribution rate   13.9%   14.2%",
+                "Employee contribution rate   7.5%   7.5%",
+                "Participant count   21,100   21,408",
+            ]
+        )
+    )
+
+    artifacts = run_one_pdf_pilot(
+        pilot_input=resolve_one_pdf_pilot_input(
+            pdf_path=space_aligned_pdf,
+            plan_id="T",
+            plan_period="FY2024",
+            effective_date="2024-06-30",
+            ingestion_date="2026-12-24",
+            default_money_unit_scale="thousand_usd",
+        ),
+        output_root=tmp_path / "deliberate_break_out",
+        run_id="deliberate_break_heading",
+    )
+    stored_rows = json.loads(
+        Path(artifacts["staging_core_metrics_json"]).read_text(encoding="utf-8")
+    )
+    by_metric = {row["metric_name"]: row["normalized_value"] for row in stored_rows}
+    assert by_metric["funded_ratio"] == pytest.approx(0.77)
 
 
 def test_multiline_header_incomplete_row_does_not_invent_missing_year_and_resets_after_text() -> (
