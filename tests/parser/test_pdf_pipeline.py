@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from pypdf import PdfReader, PdfWriter
 
 from pension_data.extract.actuarial.metrics import extract_funded_and_actuarial_metrics
 from pension_data.parser.hybrid_backend import (
@@ -373,11 +375,23 @@ TWO_COLUMN_POSITIONED_FIXTURE = (
     Path(__file__).parent / "fixtures" / "two_column_positioned_metrics.pdf"
 )
 
+# Page 1: label x=60, value x=330. Page 2: wider spacing with label x=40, value x=400.
+_TWO_COLUMN_SPACING_VARIANTS: tuple[tuple[str, int], ...] = (
+    ("x60_x330", 0),
+    ("x40_x400", 1),
+)
 
-def test_two_column_positioned_pdf_parses_under_pypdf() -> None:
-    """Positioned drawString tables must keep label/value pairs on one logical row."""
-    pytest.importorskip("doc_lineage")
-    pdf_bytes = TWO_COLUMN_POSITIONED_FIXTURE.read_bytes()
+
+def _single_page_pdf_bytes(fixture_path: Path, page_index: int) -> bytes:
+    reader = PdfReader(fixture_path)
+    writer = PdfWriter()
+    writer.add_page(reader.pages[page_index])
+    buffer = BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+def _assert_two_column_pdf_parses(pdf_bytes: bytes) -> None:
     base = _base_input(pdf_bytes=pdf_bytes)
 
     legacy_result = parse_pdf_to_funded_input(base)
@@ -392,6 +406,20 @@ def test_two_column_positioned_pdf_parses_under_pypdf() -> None:
     doc_lineage_result = parse_pdf_to_funded_input(replace(base, parser_backend="doc-lineage"))
     assert doc_lineage_result.stage_name == "doc_lineage"
     assert doc_lineage_result.missing_metrics == ()
+
+
+@pytest.mark.parametrize(("variant_name", "page_index"), _TWO_COLUMN_SPACING_VARIANTS)
+def test_two_column_positioned_pdf_parses_under_pypdf(variant_name: str, page_index: int) -> None:
+    """Positioned drawString tables must keep label/value pairs on one logical row."""
+    del variant_name  # human-readable id for failure output
+    pytest.importorskip("doc_lineage")
+    pdf_bytes = _single_page_pdf_bytes(TWO_COLUMN_POSITIONED_FIXTURE, page_index)
+    _assert_two_column_pdf_parses(pdf_bytes)
+
+
+def test_two_column_positioned_pdf_parses_combined_fixture() -> None:
+    pytest.importorskip("doc_lineage")
+    _assert_two_column_pdf_parses(TWO_COLUMN_POSITIONED_FIXTURE.read_bytes())
 
 
 def test_table_primary_decodes_pdf_crlf_line_continuation_escape() -> None:
