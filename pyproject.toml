@@ -40,7 +40,7 @@ dependencies = [
 
 [project.optional-dependencies]
 doc_lineage = [
-    "doc-lineage @ git+https://github.com/stranske/Doc-Lineage.git@5203f516b79102a2453ebc88df1a9cd61d4ddeff",
+    "doc-lineage @ git+https://github.com/stranske/Doc-Lineage.git@ac9f18d2d721bbd2697644032d18250afeefb99c",
     "pypdfium2>=4.30.0,<6.0.0",
     "pytesseract==0.3.13",
 ]
