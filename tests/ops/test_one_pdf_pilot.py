@@ -176,6 +176,45 @@ def test_one_pdf_pilot_writes_expected_artifact_contract(
     assert component_report["expected_component_count"] == 19
 
 
+def test_one_pdf_pilot_preserves_cad_units_for_canadian_report_layout(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "ontario.pdf"
+    _write_pdf_like_text(
+        pdf_path,
+        "\n".join(
+            (
+                "Ontario Sample Pension Plan",
+                "Amounts in thousands of Canadian dollars",
+                "Funded ratio 90.0%",
+                "Actuarial accrued liability C$900,000",
+                "Actuarial value of assets C$810,000",
+                "Discount rate 6.25%",
+                "Employer contribution rate 11.5%",
+                "Employee contribution rate 10.5%",
+                "Participant count 180,000",
+            )
+        ),
+    )
+    result = run_one_pdf_pilot(
+        pilot_input=OnePdfPilotInput(
+            pdf_path=pdf_path,
+            plan_id="ONT",
+            plan_period="FY2024",
+            effective_date="2024-06-30",
+            ingestion_date="2026-12-24",
+            default_money_unit_scale="thousand_usd",
+        ),
+        output_root=tmp_path / "outputs",
+        run_id="ontario-cad",
+    )
+    core_rows = json.loads(Path(result["staging_core_metrics_json"]).read_text(encoding="utf-8"))
+    aal = next(row for row in core_rows if row["metric_name"] == "aal_usd")
+    assert aal["normalized_unit"] == "cad"
+    assert aal["as_reported_unit"] == "thousand_cad"
+    assert aal["normalized_value"] == 900_000_000.0
+    warning_rows = json.loads(Path(result["extraction_warnings_json"]).read_text(encoding="utf-8"))
+    assert any(row["code"] == "non_usd_currency" for row in warning_rows)
+
+
 def test_one_pdf_pilot_artifacts_follow_deterministic_layout(tmp_path: Path) -> None:
     pdf_path = tmp_path / "layout.pdf"
     _write_pdf_like_text(

@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import re
 
-from pension_data.normalize.financial_units import UnitScale
+from pension_data.normalize.financial_units import (
+    CurrencyCode,
+    UnitScale,
+    currency_from_unit_scale,
+    replace_unit_scale_currency,
+)
 
 # Capture numbers using EITHER separator so European ("1.234,56") and US ("1,234.56")
 # groupings both match; locale disambiguation happens in _token_to_float.
@@ -12,6 +17,10 @@ NUMBER_PATTERN = re.compile(r"[-+]?\d[\d.,]*\d|[-+]?\d")
 _BILLION_ABBREVIATION_PATTERN = re.compile(r"(?<![a-z])bn\b")
 _MILLION_ABBREVIATION_PATTERN = re.compile(r"(?<![a-z])mm\b")
 _THOUSAND_ABBREVIATION_PATTERN = re.compile(r"(?<![a-z])k\b")
+_CAD_TOKEN_PATTERN = re.compile(r"\bcad\b|c\$|canadian\s+dollars?")
+_EUR_TOKEN_PATTERN = re.compile(r"\beur\b|€")
+_GBP_TOKEN_PATTERN = re.compile(r"\bgbp\b|£")
+_USD_TOKEN_PATTERN = re.compile(r"\busd\b|us\$")
 
 
 def is_year_like_token(token: str) -> bool:
@@ -87,13 +96,58 @@ def truncate_at_sentence_boundary(text: str) -> str:
     return text[: match.start()] if match else text
 
 
-def detect_money_scale(text: str, *, fallback: UnitScale) -> UnitScale:
-    """Infer the money unit scale from nearby text."""
+def detect_currency(text: str, *, fallback: CurrencyCode = "usd") -> CurrencyCode:
+    """Infer ISO-4217 currency from explicit tokens in row or heading context."""
     lowered = text.lower()
-    if "billion" in lowered or _BILLION_ABBREVIATION_PATTERN.search(lowered):
-        return "billion_usd"
-    if "million" in lowered or _MILLION_ABBREVIATION_PATTERN.search(lowered):
-        return "million_usd"
-    if "thousand" in lowered or _THOUSAND_ABBREVIATION_PATTERN.search(lowered):
-        return "thousand_usd"
+    if _CAD_TOKEN_PATTERN.search(lowered):
+        return "cad"
+    if _EUR_TOKEN_PATTERN.search(text) or _EUR_TOKEN_PATTERN.search(lowered):
+        return "eur"
+    if _GBP_TOKEN_PATTERN.search(lowered) or "£" in text:
+        return "gbp"
+    if _USD_TOKEN_PATTERN.search(lowered):
+        return "usd"
+    if "c$" not in lowered and "$" in text:
+        return "usd"
     return fallback
+
+
+def _money_scale_tier_source(text: str, magnitude_hint: str | None) -> str:
+    """Prefer per-cell scale keywords; otherwise use page/heading context in ``text``."""
+    if magnitude_hint is None:
+        return text
+    lowered_hint = magnitude_hint.lower()
+    if (
+        "billion" in lowered_hint
+        or "million" in lowered_hint
+        or "thousand" in lowered_hint
+        or _BILLION_ABBREVIATION_PATTERN.search(lowered_hint)
+        or _MILLION_ABBREVIATION_PATTERN.search(lowered_hint)
+        or _THOUSAND_ABBREVIATION_PATTERN.search(lowered_hint)
+    ):
+        return magnitude_hint
+    return text
+
+
+def detect_money_scale(
+    text: str,
+    *,
+    fallback: UnitScale,
+    magnitude_hint: str | None = None,
+) -> UnitScale:
+    """Infer the money unit scale (magnitude tier and currency) from nearby text.
+
+    ``text`` may include page or table headings for currency detection. Pass
+    ``magnitude_hint`` when a wider context would pick up a different row's
+    billion/million/thousand keyword (for example AVA in billions beside AAL in
+    millions on the same page).
+    """
+    currency = detect_currency(text, fallback=currency_from_unit_scale(fallback))
+    lowered = _money_scale_tier_source(text, magnitude_hint).lower()
+    if "billion" in lowered or _BILLION_ABBREVIATION_PATTERN.search(lowered):
+        return replace_unit_scale_currency("billion_usd", currency=currency)
+    if "million" in lowered or _MILLION_ABBREVIATION_PATTERN.search(lowered):
+        return replace_unit_scale_currency("million_usd", currency=currency)
+    if "thousand" in lowered or _THOUSAND_ABBREVIATION_PATTERN.search(lowered):
+        return replace_unit_scale_currency("thousand_usd", currency=currency)
+    return replace_unit_scale_currency(fallback, currency=currency)
