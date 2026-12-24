@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Literal, cast
+from typing import Literal, cast, get_args
 
 from pension_data.db.models.funded_actuarial import (
     FUNDED_ACTUARIAL_REQUIRED_METRICS,
@@ -14,7 +14,15 @@ from pension_data.db.models.funded_actuarial import (
     MetricExtractionMethod,
 )
 from pension_data.extract.common.evidence import table_evidence_ref, text_block_evidence_ref
-from pension_data.normalize.financial_units import UnitScale, normalize_money_to_usd
+from pension_data.normalize.financial_units import (
+    UnitScale,
+    currency_from_unit_scale,
+    normalize_money_to_usd,
+    replace_unit_scale_currency,
+)
+from pension_data.normalize.numeric_parsing import (
+    detect_currency as _detect_currency,
+)
 from pension_data.normalize.numeric_parsing import (
     detect_heading_money_scale as _detect_heading_money_scale,
 )
@@ -37,7 +45,7 @@ MoneyScaleSource = Literal["explicit", "heading", "default"]
 # Table-row key the parser uses to carry the unit declared by the enclosing
 # table/page heading (e.g. "(in thousands)") to each row beneath it.
 TABLE_ROW_MONEY_SCALE_KEY = "money_unit_scale"
-_UNIT_SCALES: frozenset[str] = frozenset({"usd", "thousand_usd", "million_usd", "billion_usd"})
+_UNIT_SCALES: frozenset[str] = frozenset(get_args(UnitScale))
 
 PARSER_VERSION = "funded_actuarial_v1"
 _VALUE_TOLERANCE = 1e-9
@@ -124,14 +132,45 @@ def _resolve_money_scale(
     raw_text: str,
     heading_money_scale: UnitScale | None,
     fallback_money_scale: UnitScale,
+    currency_context: str = "",
 ) -> tuple[UnitScale, MoneyScaleSource]:
-    """Resolve scale as (1) row/cell explicit unit, (2) heading unit, (3) fallback."""
+    """Resolve scale as (1) row/cell explicit unit, (2) heading unit, (3) fallback.
+
+    The magnitude tier follows that precedence; the currency comes from explicit
+    ISO-4217 tokens in ``currency_context`` (page/table headings, row label) or the
+    value itself, else from the heading or fallback scale.
+    """
+    tier: UnitScale
+    source: MoneyScaleSource
     explicit = _explicit_money_scale(raw_text)
     if explicit is not None:
-        return explicit, "explicit"
-    if heading_money_scale is not None:
-        return heading_money_scale, "heading"
-    return fallback_money_scale, "default"
+        tier, source = explicit, "explicit"
+    elif heading_money_scale is not None:
+        tier, source = heading_money_scale, "heading"
+    else:
+        tier, source = fallback_money_scale, "default"
+    currency = _detect_currency(
+        f"{currency_context} {raw_text}".strip(),
+        fallback=currency_from_unit_scale(heading_money_scale or fallback_money_scale),
+    )
+    return replace_unit_scale_currency(tier, currency=currency), source
+
+
+def _document_heading_money_scale(text_blocks: tuple[str, ...]) -> UnitScale | None:
+    """Return the unit the document's headings declare when they all agree, else None.
+
+    Used for values whose row/block carries no heading scale of its own (for example
+    inputs built without the parser's per-line scoping); conflicting declarations
+    leave such values unscoped rather than guess.
+    """
+    declared = {
+        scale
+        for scale in (_detect_heading_money_scale(block) for block in text_blocks)
+        if scale is not None
+    }
+    if len(declared) == 1:
+        return next(iter(declared))
+    return None
 
 
 def _normalize_metric_value(
@@ -141,6 +180,7 @@ def _normalize_metric_value(
     raw_value: float,
     fallback_money_scale: UnitScale,
     heading_money_scale: UnitScale | None = None,
+    unit_context: str = "",
 ) -> tuple[float, float, str, str, MoneyScaleSource | None]:
     lowered = raw_text.lower()
     if metric_kind == "money":
@@ -148,11 +188,12 @@ def _normalize_metric_value(
             raw_text=raw_text,
             heading_money_scale=heading_money_scale,
             fallback_money_scale=fallback_money_scale,
+            currency_context=unit_context,
         )
         normalized = normalize_money_to_usd(raw_value, unit_scale=scale)
         if normalized is None:
             raise ValueError("money normalization unexpectedly returned None")
-        return raw_value, normalized, scale, "usd", scale_source
+        return raw_value, normalized, scale, currency_from_unit_scale(scale), scale_source
 
     if metric_kind == "ratio":
         if "%" in raw_text or "percent" in lowered:
@@ -179,6 +220,7 @@ def _find_candidate_in_text(
     evidence_ref: str,
     fallback_money_scale: UnitScale,
     heading_money_scale: UnitScale | None = None,
+    unit_context: str = "",
 ) -> _CandidateMetric | None:
     lowered = text.lower()
     if not any(alias in lowered for alias in aliases):
@@ -192,6 +234,7 @@ def _find_candidate_in_text(
         raw_value=numeric,
         fallback_money_scale=fallback_money_scale,
         heading_money_scale=heading_money_scale,
+        unit_context=unit_context,
     )
     return _CandidateMetric(
         metric_name=metric_name,
@@ -236,6 +279,8 @@ def _find_candidate_in_table_row(
     aliases: tuple[str, ...],
     row: dict[str, str],
     fallback_money_scale: UnitScale,
+    unit_context: str = "",
+    document_heading_money_scale: UnitScale | None = None,
     target_year: str | None = None,
 ) -> _CandidateMetric | None:
     label = row.get("label", "").strip().lower()
@@ -251,8 +296,10 @@ def _find_candidate_in_table_row(
         return None
     # A unit in the row label ("AAL (in thousands)") is row-level, so it outranks the
     # unit the parser carried down from the enclosing table/page heading.
-    heading_money_scale = _detect_heading_money_scale(row.get("label", "")) or _coerce_unit_scale(
-        row.get(TABLE_ROW_MONEY_SCALE_KEY)
+    heading_money_scale = (
+        _detect_heading_money_scale(row.get("label", ""))
+        or _coerce_unit_scale(row.get(TABLE_ROW_MONEY_SCALE_KEY))
+        or document_heading_money_scale
     )
     as_reported, normalized, as_unit, normalized_unit, scale_source = _normalize_metric_value(
         metric_kind=metric_kind,
@@ -260,6 +307,7 @@ def _find_candidate_in_table_row(
         raw_value=numeric,
         fallback_money_scale=fallback_money_scale,
         heading_money_scale=heading_money_scale,
+        unit_context=f"{unit_context} {label}".strip(),
     )
     evidence_ref = table_evidence_ref(row.get("evidence_ref"))
     return _CandidateMetric(
@@ -338,6 +386,8 @@ def extract_funded_and_actuarial_metrics(
     candidates_by_metric: dict[FundedActuarialMetricName, list[_CandidateMetric]] = {
         metric_name: [] for metric_name in FUNDED_ACTUARIAL_REQUIRED_METRICS
     }
+    page_money_context = " ".join(raw.text_blocks)
+    document_heading_money_scale = _document_heading_money_scale(raw.text_blocks)
     target_year = extract_plan_period_year(plan_period)
 
     for metric_name, (metric_kind, aliases) in _METRIC_DEFINITIONS.items():
@@ -358,7 +408,9 @@ def extract_funded_and_actuarial_metrics(
                     raw.text_block_money_scales[index]
                     if index < len(raw.text_block_money_scales)
                     else None
-                ),
+                )
+                or document_heading_money_scale,
+                unit_context=page_money_context,
             )
             if candidate is not None:
                 candidates_by_metric[metric_name].append(candidate)
@@ -369,6 +421,8 @@ def extract_funded_and_actuarial_metrics(
                 aliases=aliases,
                 row=row,
                 fallback_money_scale=raw.default_money_unit_scale,
+                unit_context=page_money_context,
+                document_heading_money_scale=document_heading_money_scale,
                 target_year=target_year,
             )
             if candidate is not None:
@@ -393,6 +447,23 @@ def extract_funded_and_actuarial_metrics(
                     message=(
                         f"no row-level or table/page-heading unit declared for '{metric_name}'; "
                         f"assumed default_money_unit_scale '{raw.default_money_unit_scale}'"
+                    ),
+                    evidence_refs=(selected.evidence_ref,),
+                )
+            )
+        if (
+            selected.metric_name in {"aal_usd", "ava_usd"}
+            and selected.normalized_unit is not None
+            and selected.normalized_unit != "usd"
+        ):
+            diagnostics.append(
+                ExtractionDiagnostic(
+                    code="non_usd_currency",
+                    severity="warning",
+                    metric_name=metric_name,
+                    message=(
+                        f"metric '{metric_name}' is reported in "
+                        f"{selected.normalized_unit.upper()}, not USD"
                     ),
                     evidence_refs=(selected.evidence_ref,),
                 )

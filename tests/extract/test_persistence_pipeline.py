@@ -461,6 +461,43 @@ def test_funded_diagnostics_require_warning_context() -> None:
         )
 
 
+def test_non_usd_currency_diagnostic_persists_to_extraction_warnings() -> None:
+    raw = RawFundedActuarialInput(
+        source_document_id="doc:ont",
+        source_url="",
+        effective_date="2024-06-30",
+        ingestion_date="2026-12-24",
+        default_money_unit_scale="thousand_usd",
+        text_blocks=(
+            "Amounts in thousands of Canadian dollars. "
+            "Actuarial accrued liability was C$900,000.",
+        ),
+        table_rows=(),
+    )
+    _, funded_diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="ONT",
+        plan_period="FY2024",
+        raw=raw,
+    )
+    warning_context = WarningPersistenceContext(
+        plan_id="ONT",
+        plan_period="FY2024",
+        effective_date="2024-06-30",
+        ingestion_date="2026-12-24",
+        source_document_id="doc:ont",
+        source_url="",
+    )
+    warning_rows = persist_extraction_warnings(
+        funded_diagnostics=funded_diagnostics,
+        funded_context=warning_context,
+    )
+    non_usd = [row for row in warning_rows if row["code"] == "non_usd_currency"]
+    assert len(non_usd) >= 1
+    assert non_usd[0]["metric_name"] == "aal_usd"
+    assert non_usd[0]["warning_domain"] == "funded_actuarial"
+    assert "CAD" in str(non_usd[0]["message"]).upper()
+
+
 def test_investment_warnings_use_null_when_temporal_provenance_is_unknown() -> None:
     investment_fixture = _load_json(INVESTMENT_FIXTURE_PATH)
     fee_payload = investment_fixture["fee_schedule_partial_and_ambiguous"]

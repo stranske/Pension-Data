@@ -2,7 +2,25 @@
 
 from __future__ import annotations
 
-from pension_data.normalize.financial_units import normalize_flow_sign, normalize_money_to_usd
+from pension_data.normalize.financial_units import (
+    currency_from_unit_scale,
+    normalize_flow_sign,
+    normalize_money_to_usd,
+    replace_unit_scale_currency,
+)
+
+
+class TestCurrencyUnitScaleHelpers:
+    def test_currency_from_unit_scale(self) -> None:
+        assert currency_from_unit_scale("million_usd") == "usd"
+        assert currency_from_unit_scale("thousand_cad") == "cad"
+        assert currency_from_unit_scale("eur") == "eur"
+        assert currency_from_unit_scale("billion_gbp") == "gbp"
+
+    def test_replace_unit_scale_currency_preserves_magnitude(self) -> None:
+        assert replace_unit_scale_currency("million_usd", currency="cad") == "million_cad"
+        assert replace_unit_scale_currency("thousand_eur", currency="gbp") == "thousand_gbp"
+        assert replace_unit_scale_currency("cad", currency="eur") == "eur"
 
 
 class TestNormalizeMoneyToUsd:
@@ -17,6 +35,9 @@ class TestNormalizeMoneyToUsd:
 
     def test_billion_usd(self) -> None:
         assert normalize_money_to_usd(1.25, unit_scale="billion_usd") == 1_250_000_000.0
+
+    def test_thousand_cad_uses_cad_multiplier(self) -> None:
+        assert normalize_money_to_usd(900.0, unit_scale="thousand_cad") == 900_000.0
 
     def test_none_amount_returns_none(self) -> None:
         assert normalize_money_to_usd(None, unit_scale="million_usd") is None

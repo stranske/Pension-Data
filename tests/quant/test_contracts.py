@@ -452,6 +452,8 @@ def test_partial_cash_flow_omits_metric_with_warning_not_zero(tmp_path: Path) ->
         ("aal_usd", "normalized_value", -1, "positive AAL required"),
         ("ava_usd", "normalized_value", -1, "nonnegative AVA required"),
         ("ava_usd", "normalized_value", True, "finite numeric normalized value required"),
+        # Actuarial extraction may emit cad/eur; quant workspace must reject non-USD core inputs.
+        ("aal_usd", "normalized_unit", "cad", "normalized USD"),
         ("ava_usd", "normalized_unit", "eur", "normalized USD"),
         ("aal_usd", "confidence", 1.1, "confidence must be in [0, 1] or null"),
         ("aal_usd", "confidence", True, "finite numeric normalized value required"),

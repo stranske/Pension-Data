@@ -417,7 +417,8 @@ def test_table_primary_rows_carry_page_heading_money_unit() -> None:
     parser_result = parse_pdf_to_funded_input(_base_input(pdf_bytes=pdf))
     assert parser_result.stage_name == "table_primary"
     assert parser_result.raw is not None
-    # table_primary drops text blocks, so the heading must survive on the rows themselves.
+    # table_primary keeps only currency/'X of' context lines, not a bare "(in thousands)",
+    # so the heading must survive on the rows themselves.
     assert parser_result.raw.text_blocks == ()
     aal_row = _table_value(parser_result.raw.table_rows, "AAL")
     assert aal_row["money_unit_scale"] == "thousand_usd"
@@ -507,3 +508,41 @@ def test_doc_lineage_stage_carries_heading_money_unit(monkeypatch) -> None:
     assert output.text_block_money_scales == ("thousand_usd", "thousand_usd", None)
     assert _table_value(output.table_rows, "AAL")["money_unit_scale"] == "thousand_usd"
     assert "money_unit_scale" not in _table_value(output.table_rows, "AVA")
+
+
+def test_table_primary_preserves_money_heading_context_for_non_usd_table_rows() -> None:
+    """table_primary clears narrative text but must keep unit headings for currency detection."""
+    ontario_style_pdf = (
+        b"%PDF-1.4\n%%Page: 1 1\n"
+        b"Ontario Sample Pension Plan\n"
+        b"Amounts in thousands of Canadian dollars\n"
+        b"Funded ratio 90.0%\n"
+        b"Actuarial accrued liability C$900,000\n"
+        b"Actuarial value of assets C$810,000\n"
+        b"Discount rate 6.25%\n"
+        b"Employer contribution rate 11.5%\n"
+        b"Employee contribution rate 10.5%\n"
+        b"Participant count 180,000\n"
+    )
+
+    parser_result = parse_pdf_to_funded_input(_base_input(pdf_bytes=ontario_style_pdf))
+    assert parser_result.stage_name == "table_primary"
+    assert parser_result.raw is not None
+    assert any("canadian dollars" in block.lower() for block in parser_result.raw.text_blocks)
+
+    aal_row = next(
+        row
+        for row in parser_result.raw.table_rows
+        if "accrued liability" in row.get("label", "").lower()
+    )
+    assert aal_row["value"].lower().startswith("c$")
+
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="ONT",
+        plan_period="FY2024",
+        raw=parser_result.raw,
+    )
+    aal = next(item for item in facts if item.metric_name == "aal_usd")
+    assert aal.normalized_unit == "cad"
+    assert aal.as_reported_unit == "thousand_cad"
+    assert any(diagnostic.code == "non_usd_currency" for diagnostic in diagnostics)

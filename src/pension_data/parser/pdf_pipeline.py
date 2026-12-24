@@ -38,7 +38,15 @@ _STRING_TOKEN_PATTERN = re.compile(r"\((?P<token>(?:\\(?:\r\n|[\r\n]|.)|[^\\)])+
 _PAGE_MARKER_PATTERN = re.compile(r"(?m)^\s*%%Page:\s*\d+\s+\d+\s*$")
 _TABLE_SPLIT_PATTERN = re.compile(r"\s{2,}|\|")
 _NON_PRINTABLE_PATTERN = re.compile(r"[^\x20-\x7E]")
-_VALUE_TOKEN_PATTERN = re.compile(r"[-+]?\$?\d[\d,]*(?:\.\d+)?%?")
+_VALUE_TOKEN_PATTERN = re.compile(
+    r"[-+]?(?:c\$|us\$|\$)?\d[\d,]*(?:\.\d+)?%?",
+    re.IGNORECASE,
+)
+_MONEY_CONTEXT_LINE_PATTERN = re.compile(
+    r"canadian\s+dollars?|thousands?\s+of|millions?\s+of|billions?\s+of|"
+    r"\bcad\b|c\$|€|\beur\b|£|\bgbp\b|us\$|\busd\b",
+    re.IGNORECASE,
+)
 _YEAR_HEADER_PATTERN = re.compile(r"^(?:fy\s*)?(?P<year>(?:19|20)\d{2})$", re.IGNORECASE)
 _PDF_INTERNAL_TOKEN_PATTERN = re.compile(
     r"(?:\bobj\b|endobj|stream|endstream|xref|trailer|startxref|/type|/length|/filter|flatedecode)",
@@ -607,11 +615,29 @@ def _build_doc_lineage_stage(input_payload: PDFParserInput) -> tuple[ParserStage
     )
 
 
+def _money_context_text_blocks(
+    text_blocks: Sequence[str],
+    text_block_evidence_refs: Sequence[str],
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Keep heading lines that carry currency or magnitude scale for table-only parses."""
+    kept_blocks: list[str] = []
+    kept_refs: list[str] = []
+    for block, evidence_ref in zip(text_blocks, text_block_evidence_refs, strict=True):
+        if _MONEY_CONTEXT_LINE_PATTERN.search(block):
+            kept_blocks.append(block)
+            kept_refs.append(evidence_ref)
+    return tuple(kept_blocks), tuple(kept_refs)
+
+
 def _build_table_only_stage(input_payload: PDFParserInput) -> ParserStageOutput:
     full = _build_text_stage(input_payload)
+    context_blocks, context_refs = _money_context_text_blocks(
+        full.text_blocks,
+        full.text_block_evidence_refs,
+    )
     return ParserStageOutput(
-        text_blocks=(),
-        text_block_evidence_refs=(),
+        text_blocks=context_blocks,
+        text_block_evidence_refs=context_refs,
         table_rows=full.table_rows,
         stage_confidence=0.91,
     )

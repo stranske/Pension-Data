@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from pension_data.normalize.numeric_parsing import (
+    detect_currency,
     detect_heading_money_scale,
     detect_money_scale,
     explicit_money_scale,
@@ -30,6 +31,32 @@ def test_detect_money_scale_preserves_existing_keywords() -> None:
     assert detect_money_scale("assets in mm", fallback="thousand_usd") == "million_usd"
     assert detect_money_scale("assets in k", fallback="million_usd") == "thousand_usd"
     assert detect_money_scale("assets", fallback="million_usd") == "million_usd"
+
+
+def test_detect_currency_recognizes_explicit_tokens() -> None:
+    assert detect_currency("C$900,000") == "cad"
+    assert detect_currency("CAD 500 million") == "cad"
+    assert detect_currency("Amounts in Canadian dollars") == "cad"
+    assert detect_currency("€250 million") == "eur"
+    assert detect_currency("EUR 1.2 billion") == "eur"
+    assert detect_currency("£80 million") == "gbp"
+    assert detect_currency("GBP 12 mm") == "gbp"
+    assert detect_currency("US$ 40 million") == "usd"
+    assert detect_currency("USD 25k") == "usd"
+    assert detect_currency("$40 million") == "usd"
+    assert detect_currency("assets 40 million", fallback="cad") == "cad"
+
+
+def test_detect_money_scale_applies_detected_currency() -> None:
+    assert (
+        detect_money_scale(
+            "Amounts in thousands of Canadian dollars C$900,000",
+            fallback="million_usd",
+        )
+        == "thousand_cad"
+    )
+    assert detect_money_scale("AAL €250 million", fallback="usd") == "million_eur"
+    assert detect_money_scale("assets in bn GBP", fallback="million_usd") == "billion_gbp"
 
 
 def test_detect_money_scale_handles_adjacent_abbreviations() -> None:
@@ -93,3 +120,49 @@ def test_explicit_money_scale_returns_none_without_a_unit() -> None:
     assert explicit_money_scale("$612,345") is None
     assert explicit_money_scale("$1,000") is None
     assert explicit_money_scale("$612.3 million") == "million_usd"
+
+
+def test_detect_money_scale_falls_back_to_page_context_when_cell_has_no_tier() -> None:
+    heading = "Amounts in thousands of Canadian dollars"
+    cell = "C$900,000"
+    assert (
+        detect_money_scale(
+            f"{heading} Actuarial Accrued Liability {cell}",
+            fallback="usd",
+            magnitude_hint=cell,
+        )
+        == "thousand_cad"
+    )
+
+
+def test_detect_money_scale_uses_heading_currency_when_cell_omits_symbol() -> None:
+    heading = "Amounts in thousands of Canadian dollars"
+    cell = "900,000"
+    assert (
+        detect_money_scale(
+            f"{heading} Actuarial Accrued Liability {cell}",
+            fallback="usd",
+            magnitude_hint=cell,
+        )
+        == "thousand_cad"
+    )
+
+
+def test_detect_money_scale_uses_magnitude_hint_over_page_context() -> None:
+    page = "AAL $600 million AVA $0.5 billion"
+    assert (
+        detect_money_scale(
+            page,
+            fallback="million_usd",
+            magnitude_hint="$600 million",
+        )
+        == "million_usd"
+    )
+    assert (
+        detect_money_scale(
+            page,
+            fallback="million_usd",
+            magnitude_hint="$0.5 billion",
+        )
+        == "billion_usd"
+    )
