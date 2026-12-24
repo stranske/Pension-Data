@@ -219,6 +219,20 @@ def test_canadian_dollar_metrics_preserve_cad_unit_and_emit_warning() -> None:
         for diagnostic in eur_diagnostics
     )
 
+    cad_facts, cad_diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_text_raw("Actuarial accrued liability was CAD 500 million."),
+    )
+    cad_aal = next(item for item in cad_facts if item.metric_name == "aal_usd")
+    assert cad_aal.normalized_unit == "cad"
+    assert cad_aal.as_reported_unit == "million_cad"
+    assert cad_aal.normalized_value == 500_000_000.0
+    assert any(
+        diagnostic.code == "non_usd_currency" and diagnostic.metric_name == "aal_usd"
+        for diagnostic in cad_diagnostics
+    )
+
     table_facts, table_diagnostics = extract_funded_and_actuarial_metrics(
         plan_id="p",
         plan_period="FY2024",
