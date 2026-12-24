@@ -18,10 +18,12 @@ from pension_data.db.models.funded_actuarial import (
     FundedActuarialMetricName,
 )
 from pension_data.extract.actuarial.metrics import (
+    TABLE_ROW_MONEY_SCALE_KEY,
     RawFundedActuarialInput,
     extract_funded_and_actuarial_metrics,
 )
 from pension_data.normalize.financial_units import UnitScale
+from pension_data.normalize.numeric_parsing import detect_heading_money_scale
 from pension_data.parser.hybrid_backend import (
     HybridBackendConfig,
     HybridBackendResult,
@@ -129,6 +131,7 @@ class ParserStageOutput:
     text_block_evidence_refs: tuple[str, ...]
     table_rows: tuple[dict[str, str], ...]
     stage_confidence: float
+    text_block_money_scales: tuple[UnitScale | None, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,9 +277,36 @@ def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
     return None
 
 
-def _extract_table_rows(*, page_number: int, lines: Sequence[str]) -> list[dict[str, str]]:
-    rows: list[dict[str, str]] = []
+def _page_line_money_scales(lines: Sequence[str]) -> list[UnitScale | None]:
+    """Money unit declared by the table/section heading in scope for each line of a page.
+
+    A declaration ("(in thousands)", "Dollar amounts in millions", "($000)") applies to the
+    lines after it until the next declaration. Lines above the first declaration inherit it
+    only when it is the page's sole declared unit (a page-level note such as a footer);
+    with conflicting declarations they stay unscoped rather than guess.
+    """
+    scales: list[UnitScale | None] = []
+    current: UnitScale | None = None
+    declared: list[UnitScale] = []
     for line in lines:
+        heading_scale = detect_heading_money_scale(line)
+        if heading_scale is not None:
+            current = heading_scale
+            declared.append(heading_scale)
+        scales.append(current)
+    if declared and len(set(declared)) == 1:
+        return [scale or declared[0] for scale in scales]
+    return scales
+
+
+def _extract_table_rows(
+    *,
+    page_number: int,
+    lines: Sequence[str],
+    line_money_scales: Sequence[UnitScale | None] = (),
+) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+    for line_index, line in enumerate(lines):
         columns = [
             segment.strip() for segment in _TABLE_SPLIT_PATTERN.split(line) if segment.strip()
         ]
@@ -314,6 +344,11 @@ def _extract_table_rows(*, page_number: int, lines: Sequence[str]) -> list[dict[
                 value_index = index + len(year_columns)
                 if value_index < len(columns):
                     row[year] = columns[value_index]
+        heading_scale = (
+            line_money_scales[line_index] if line_index < len(line_money_scales) else None
+        )
+        if heading_scale is not None:
+            row[TABLE_ROW_MONEY_SCALE_KEY] = heading_scale
         rows.append(row)
     return rows
 
@@ -325,20 +360,26 @@ def _extract_text_and_tables(
 ) -> ParserStageOutput:
     text_blocks: list[str] = []
     text_block_refs: list[str] = []
+    text_block_scales: list[UnitScale | None] = []
     table_rows: list[dict[str, str]] = []
 
     for page_number, page_text in enumerate(page_texts, start=1):
         lines = _extract_page_lines(page_text)
+        line_scales = _page_line_money_scales(lines)
         for line in lines:
             text_blocks.append(line)
             text_block_refs.append(f"p.{page_number}#text")
-        table_rows.extend(_extract_table_rows(page_number=page_number, lines=lines))
+        text_block_scales.extend(line_scales)
+        table_rows.extend(
+            _extract_table_rows(page_number=page_number, lines=lines, line_money_scales=line_scales)
+        )
 
     return ParserStageOutput(
         text_blocks=tuple(text_blocks),
         text_block_evidence_refs=tuple(text_block_refs),
         table_rows=tuple(dict(row) for row in table_rows),
         stage_confidence=stage_confidence,
+        text_block_money_scales=tuple(text_block_scales),
     )
 
 
@@ -354,6 +395,7 @@ def _evaluate_stage(
         text_blocks=output.text_blocks,
         table_rows=tuple(dict(row) for row in output.table_rows),
         text_block_evidence_refs=output.text_block_evidence_refs,
+        text_block_money_scales=output.text_block_money_scales,
     )
     facts, _diagnostics = extract_funded_and_actuarial_metrics(
         plan_id="parser_probe",
@@ -427,18 +469,24 @@ def _build_doc_lineage_stage(input_payload: PDFParserInput) -> tuple[ParserStage
     )
     text_blocks: list[str] = []
     refs: list[str] = []
+    scales: list[UnitScale | None] = []
     table_rows: list[dict[str, str]] = []
     for page_number, source_lines in document.page_lines:
         lines = _normalize_candidate_lines(source_lines)
+        line_scales = _page_line_money_scales(lines)
         text_blocks.extend(lines)
         refs.extend(f"p.{page_number}#text" for _ in lines)
-        table_rows.extend(_extract_table_rows(page_number=page_number, lines=lines))
+        scales.extend(line_scales)
+        table_rows.extend(
+            _extract_table_rows(page_number=page_number, lines=lines, line_money_scales=line_scales)
+        )
     return (
         ParserStageOutput(
             text_blocks=tuple(text_blocks),
             text_block_evidence_refs=tuple(refs),
             table_rows=tuple(table_rows),
             stage_confidence=0.94,
+            text_block_money_scales=tuple(scales),
         ),
         document.pages_unreadable,
     )
@@ -461,6 +509,7 @@ def _build_text_only_stage(input_payload: PDFParserInput) -> ParserStageOutput:
         text_block_evidence_refs=full.text_block_evidence_refs,
         table_rows=(),
         stage_confidence=0.86,
+        text_block_money_scales=full.text_block_money_scales,
     )
 
 

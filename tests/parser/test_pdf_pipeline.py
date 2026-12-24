@@ -13,6 +13,7 @@ from pension_data.parser.hybrid_backend import (
 from pension_data.parser.pdf_pipeline import (
     ParserStageOutput,
     PDFParserInput,
+    _build_doc_lineage_stage,
     parse_pdf_to_funded_input,
 )
 
@@ -390,3 +391,119 @@ def test_table_primary_decodes_pdf_crlf_line_continuation_escape() -> None:
     assert all("\\r" not in text for text in all_text)
     lowered = [text.lower() for text in all_text]
     assert any("employer contribution rate" in text for text in lowered)
+
+
+def _units_pdf(*lines: bytes) -> bytes:
+    return b"%PDF-1.4\n%%Page: 1 1\n" + b"".join(line + b"\n" for line in lines)
+
+
+def _table_value(rows: tuple[dict[str, str], ...], label: str) -> dict[str, str]:
+    return next(row for row in rows if row["label"].lower() == label.lower())
+
+
+def test_table_primary_rows_carry_page_heading_money_unit() -> None:
+    pdf = _units_pdf(
+        b"Schedule of Funding Progress",
+        b"(in thousands)",
+        b"Funded ratio 83.4%",
+        b"AAL $612,345",
+        b"AVA $510,000",
+        b"Discount rate 6.8%",
+        b"Employer contribution rate 10.9%",
+        b"Employee contribution rate 7.0%",
+        b"Participant count 132000",
+    )
+
+    parser_result = parse_pdf_to_funded_input(_base_input(pdf_bytes=pdf))
+    assert parser_result.stage_name == "table_primary"
+    assert parser_result.raw is not None
+    # table_primary drops text blocks, so the heading must survive on the rows themselves.
+    assert parser_result.raw.text_blocks == ()
+    aal_row = _table_value(parser_result.raw.table_rows, "AAL")
+    assert aal_row["money_unit_scale"] == "thousand_usd"
+
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p", plan_period="FY2024", raw=parser_result.raw
+    )
+    metrics = {item.metric_name: item for item in facts}
+    assert metrics["aal_usd"].as_reported_unit == "thousand_usd"
+    assert metrics["aal_usd"].normalized_value == 612_345_000.0
+    assert metrics["ava_usd"].normalized_value == 510_000_000.0
+    assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
+
+
+def test_heading_money_unit_is_scoped_to_its_page_and_following_lines() -> None:
+    pdf = (
+        b"%PDF-1.4\n%%Page: 1 1\n"
+        b"AAL $1.5 million\n"
+        b"Table 1 (in thousands)\n"
+        b"AAL $612,345\n"
+        b"Table 2 ($ in millions)\n"
+        b"AVA $510\n"
+        b"%%Page: 2 2\n"
+        b"AVA $9\n"
+    )
+
+    parser_result = parse_pdf_to_funded_input(_base_input(pdf_bytes=pdf))
+    assert parser_result.raw is not None
+    rows = parser_result.raw.table_rows
+    scales = [(row["value"], row.get("money_unit_scale")) for row in rows]
+    assert scales == [
+        # Above the first of two conflicting declarations: left unscoped.
+        ("$1.5 million", None),
+        ("$612,345", "thousand_usd"),
+        ("$510", "million_usd"),
+        # A new page does not inherit the previous page's heading.
+        ("$9", None),
+    ]
+
+
+def test_sole_page_declaration_scopes_lines_above_it() -> None:
+    # A page-level note printed below the figures (e.g. a footer) still scopes the page.
+    pdf = _units_pdf(b"AAL $612,345", b"AVA $510,000", b"Dollar amounts in thousands")
+
+    parser_result = parse_pdf_to_funded_input(_base_input(pdf_bytes=pdf))
+    assert parser_result.raw is not None
+    assert {row.get("money_unit_scale") for row in parser_result.raw.table_rows} == {"thousand_usd"}
+
+
+def test_text_fallback_carries_heading_money_unit_per_text_block() -> None:
+    pdf = _units_pdf(
+        b"(in thousands)",
+        b"The actuarial accrued liability was $612,345 at June 30, 2024.",
+    )
+
+    parser_result = parse_pdf_to_funded_input(_base_input(pdf_bytes=pdf))
+    assert parser_result.stage_name == "text_fallback"
+    assert parser_result.raw is not None
+    assert parser_result.raw.table_rows == ()
+    assert len(parser_result.raw.text_block_money_scales) == len(parser_result.raw.text_blocks)
+    assert set(parser_result.raw.text_block_money_scales) == {"thousand_usd"}
+
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p", plan_period="FY2024", raw=parser_result.raw
+    )
+    aal = next(item for item in facts if item.metric_name == "aal_usd")
+    assert aal.as_reported_unit == "thousand_usd"
+    assert aal.normalized_value == 612_345_000.0
+    assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
+
+
+def test_doc_lineage_stage_carries_heading_money_unit(monkeypatch) -> None:
+    from pension_data.parser import doc_lineage_backend
+
+    pages = doc_lineage_backend.DocLineagePages(
+        page_lines=(
+            (1, ("($000)", "AAL $612,345")),
+            (2, ("AVA $510,000",)),
+        ),
+        pages_recognized=2,
+        pages_unreadable=0,
+    )
+    monkeypatch.setattr(doc_lineage_backend, "extract", lambda *_args, **_kwargs: pages)
+
+    output, unreadable = _build_doc_lineage_stage(_base_input(pdf_bytes=b"%PDF-1.4"))
+    assert unreadable == 0
+    assert output.text_block_money_scales == ("thousand_usd", "thousand_usd", None)
+    assert _table_value(output.table_rows, "AAL")["money_unit_scale"] == "thousand_usd"
+    assert "money_unit_scale" not in _table_value(output.table_rows, "AVA")

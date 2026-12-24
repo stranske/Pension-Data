@@ -12,6 +12,30 @@ NUMBER_PATTERN = re.compile(r"[-+]?\d[\d.,]*\d|[-+]?\d")
 _BILLION_ABBREVIATION_PATTERN = re.compile(r"(?<![a-z])bn\b")
 _MILLION_ABBREVIATION_PATTERN = re.compile(r"(?<![a-z])mm\b")
 _THOUSAND_ABBREVIATION_PATTERN = re.compile(r"(?<![a-z])k\b")
+# Table-header shorthand for thousands: "(000s)", "($000)", "($ in 000s)", "in 000's".
+# Anchored to a parenthesis or "in" so grouped values such as "$1,000" never match.
+_THOUSAND_ZEROS_PATTERN = re.compile(
+    r"\(\s*\$?\s*(?:in\s+)?000(?:'?s)?\s*\)|\bin\s+000(?:'?s)?(?![\w]|[,.]\d)"
+)
+# Unit declarations that scope a whole table or page rather than one value:
+# "(in thousands)", "Dollar amounts in millions", "($ in thousands)", "(000s)",
+# "($000)", "thousands of dollars", "($ millions)".
+_HEADING_SCALE_WORDS: tuple[tuple[str, UnitScale], ...] = (
+    ("billion", "billion_usd"),
+    ("million", "million_usd"),
+    ("thousand", "thousand_usd"),
+)
+_HEADING_WORD_PATTERNS: tuple[tuple[re.Pattern[str], UnitScale], ...] = tuple(
+    (
+        re.compile(
+            rf"\bin\s+{word}s\b"
+            rf"|\(\s*\$?\s*(?:in\s+)?{word}s(?:\s+of\s+(?:us\s+)?dollars)?\s*\)"
+            rf"|\b{word}s\s+of\s+(?:us\s+)?dollars\b"
+        ),
+        scale,
+    )
+    for word, scale in _HEADING_SCALE_WORDS
+)
 
 
 def is_year_like_token(token: str) -> bool:
@@ -87,13 +111,38 @@ def truncate_at_sentence_boundary(text: str) -> str:
     return text[: match.start()] if match else text
 
 
-def detect_money_scale(text: str, *, fallback: UnitScale) -> UnitScale:
-    """Infer the money unit scale from nearby text."""
+def explicit_money_scale(text: str) -> UnitScale | None:
+    """Return the money unit scale the text states itself, or None when it states none."""
     lowered = text.lower()
     if "billion" in lowered or _BILLION_ABBREVIATION_PATTERN.search(lowered):
         return "billion_usd"
     if "million" in lowered or _MILLION_ABBREVIATION_PATTERN.search(lowered):
         return "million_usd"
-    if "thousand" in lowered or _THOUSAND_ABBREVIATION_PATTERN.search(lowered):
+    if (
+        "thousand" in lowered
+        or _THOUSAND_ABBREVIATION_PATTERN.search(lowered)
+        or _THOUSAND_ZEROS_PATTERN.search(lowered)
+    ):
         return "thousand_usd"
-    return fallback
+    return None
+
+
+def detect_money_scale(text: str, *, fallback: UnitScale) -> UnitScale:
+    """Infer the money unit scale from nearby text."""
+    return explicit_money_scale(text) or fallback
+
+
+def detect_heading_money_scale(text: str) -> UnitScale | None:
+    """Return the scale a table/page heading declares, or None when it declares none.
+
+    Stricter than `detect_money_scale`: a value such as "AAL $410.5 million" carries its
+    own unit but is not a declaration, so only scoping phrases ("in thousands",
+    "($ in millions)", "(000s)", "($000)", "thousands of dollars") count.
+    """
+    lowered = text.lower()
+    for pattern, scale in _HEADING_WORD_PATTERNS:
+        if pattern.search(lowered):
+            return scale
+    if _THOUSAND_ZEROS_PATTERN.search(lowered):
+        return "thousand_usd"
+    return None
