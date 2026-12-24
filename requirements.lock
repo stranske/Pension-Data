@@ -31,7 +31,9 @@ certifi==2026.11.20
     #   langchain-openai
     #   requests
 charset-normalizer==3.5.3
-    # via requests
+    # via
+    #   reportlab
+    #   requests
 click==8.5.1
     # via
     #   black
@@ -44,7 +46,7 @@ defusedxml==0.7.1
     # via pension-data (pyproject.toml)
 distro==1.9.0
     # via langsmith
-doc-lineage @ git+https://github.com/stranske/Doc-Lineage.git@5203f516b79102a2453ebc88df1a9cd61d4ddeff
+doc-lineage @ git+https://github.com/stranske/Doc-Lineage.git@ac9f18d2d721bbd2697644032d18250afeefb99c
     # via pension-data (pyproject.toml)
 docstring-parser==0.18.0
     # via anthropic
@@ -177,6 +179,7 @@ pillow==12.3.0
     #   doc-lineage
     #   pytesseract
     #   python-pptx
+    #   reportlab
 platformdirs==4.14.9
     # via
     #   black
@@ -203,7 +206,7 @@ pydantic-core==2.50.5
     # via pydantic
 pygments==2.21.0
     # via pytest
-pypdf==6.0.0
+pypdf==6.21.4
     # via
     #   pension-data (pyproject.toml)
     #   doc-lineage
@@ -250,6 +253,8 @@ referencing==0.37.0
     #   jsonschema-specifications
 regex==2026.12.2
     # via tiktoken
+reportlab==4.5.1
+    # via doc-lineage
 requests==2.34.2
     # via
     #   pension-data (pyproject.toml)
