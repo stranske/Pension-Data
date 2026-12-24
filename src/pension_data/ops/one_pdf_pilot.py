@@ -459,6 +459,7 @@ def run_one_pdf_pilot(
             default_money_unit_scale=pilot_input.default_money_unit_scale,
             pdf_bytes=pdf_bytes,
             parser_backend=pilot_input.parser_backend,
+            plan_period=pilot_input.plan_period,
         )
     )
     if parser_result.raw is None or parser_result.missing_metrics:
