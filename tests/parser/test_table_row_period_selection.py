@@ -17,6 +17,7 @@ from pension_data.parser.doc_lineage_backend import DocLineagePages
 from pension_data.parser.pdf_pipeline import (
     PDFParserInput,
     _extract_table_rows,
+    _metric_like_row_from_line,
     parse_pdf_to_funded_input,
 )
 
@@ -268,6 +269,26 @@ def test_doc_lineage_stage_preserves_multispace_year_headers() -> None:
     assert {f.metric_name: f.normalized_value for f in facts_2023}["funded_ratio"] == pytest.approx(
         0.77
     )
+
+
+def test_deliberate_break_collapsed_heading_row_picks_older_year_first_value() -> None:
+    """Pre-#1151: collapsed multi-space rows fell back to the first matched value (2023 column)."""
+    collapsed = "Funded ratio 77.0% 81.0%"
+    metric_like = _metric_like_row_from_line(collapsed)
+    assert metric_like is not None
+    assert metric_like[1] == "77.0%"
+
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=[
+            "Fiscal year   2023   2024",
+            "Funded ratio   77.0%   81.0%",
+        ],
+        target_year="2024",
+    )
+    assert rows[0]["value"] == "81.0%"
+    assert rows[0]["2023"] == "77.0%"
+    assert rows[0]["2024"] == "81.0%"
 
 
 def test_multiline_header_incomplete_row_does_not_invent_missing_year_and_resets_after_text() -> (
