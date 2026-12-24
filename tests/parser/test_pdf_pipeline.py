@@ -435,6 +435,26 @@ def test_table_primary_rows_carry_page_heading_money_unit() -> None:
     assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
 
 
+def test_table_primary_retained_text_keeps_its_heading_money_unit() -> None:
+    pdf = _units_pdf(
+        b"(in thousands)",
+        b"The actuarial accrued liability was CAD 612,345.",
+        b"AVA 510,000",
+    )
+
+    parser_result = parse_pdf_to_funded_input(_base_input(pdf_bytes=pdf))
+    assert parser_result.stage_name == "table_primary"
+    assert parser_result.raw is not None
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p", plan_period="FY2024", raw=parser_result.raw
+    )
+    aal = next(item for item in facts if item.metric_name == "aal_usd")
+    assert aal.extraction_method == "text_pattern"
+    assert aal.normalized_value == 612_345_000.0
+    assert aal.as_reported_unit == "thousand_cad"
+    assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
+
+
 @pytest.mark.parametrize(
     "heading_lines",
     [

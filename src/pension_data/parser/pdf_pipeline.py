@@ -621,31 +621,24 @@ def _build_doc_lineage_stage(input_payload: PDFParserInput) -> tuple[ParserStage
     )
 
 
-def _money_context_text_blocks(
-    text_blocks: Sequence[str],
-    text_block_evidence_refs: Sequence[str],
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Keep heading lines that carry currency or magnitude scale for table-only parses."""
-    kept_blocks: list[str] = []
-    kept_refs: list[str] = []
-    for block, evidence_ref in zip(text_blocks, text_block_evidence_refs, strict=True):
-        if _MONEY_CONTEXT_LINE_PATTERN.search(block):
-            kept_blocks.append(block)
-            kept_refs.append(evidence_ref)
-    return tuple(kept_blocks), tuple(kept_refs)
-
-
 def _build_table_only_stage(input_payload: PDFParserInput) -> ParserStageOutput:
     full = _build_text_stage(input_payload)
-    context_blocks, context_refs = _money_context_text_blocks(
-        full.text_blocks,
-        full.text_block_evidence_refs,
-    )
+    context_blocks = [
+        (block, ref, scale)
+        for block, ref, scale in zip(
+            full.text_blocks,
+            full.text_block_evidence_refs,
+            full.text_block_money_scales,
+            strict=True,
+        )
+        if _MONEY_CONTEXT_LINE_PATTERN.search(block)
+    ]
     return ParserStageOutput(
-        text_blocks=context_blocks,
-        text_block_evidence_refs=context_refs,
+        text_blocks=tuple(block for block, _, _ in context_blocks),
+        text_block_evidence_refs=tuple(ref for _, ref, _ in context_blocks),
         table_rows=full.table_rows,
         stage_confidence=0.91,
+        text_block_money_scales=tuple(scale for _, _, scale in context_blocks),
     )
 
 
