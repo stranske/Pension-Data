@@ -96,6 +96,7 @@ addopts = "-v"
 pythonpath = ["src", "."]
 markers = [
     "none_discovery_regression: #1147 required-field None discovery regression slice",
+    "llm_routes: proprietary-zone LLM HTTP route serving tests (503/501 precheck)",
 ]
 
 [tool.coverage.run]
