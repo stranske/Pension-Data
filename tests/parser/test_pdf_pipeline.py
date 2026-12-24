@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
+
+import pytest
 
 from pension_data.extract.actuarial.metrics import extract_funded_and_actuarial_metrics
 from pension_data.parser.hybrid_backend import (
@@ -364,6 +367,31 @@ def test_table_primary_decodes_pdf_string_escape_sequences() -> None:
     assert any("funded ratio" in text for text in lowered)
     assert any("ava" in text for text in lowered)
     assert any("participant count" in text for text in lowered)
+
+
+TWO_COLUMN_POSITIONED_FIXTURE = (
+    Path(__file__).parent / "fixtures" / "two_column_positioned_metrics.pdf"
+)
+
+
+def test_two_column_positioned_pdf_parses_under_pypdf() -> None:
+    """Positioned drawString tables must keep label/value pairs on one logical row."""
+    pytest.importorskip("doc_lineage")
+    pdf_bytes = TWO_COLUMN_POSITIONED_FIXTURE.read_bytes()
+    base = _base_input(pdf_bytes=pdf_bytes)
+
+    legacy_result = parse_pdf_to_funded_input(base)
+    assert legacy_result.escalation_required is False
+    assert legacy_result.missing_metrics == ()
+
+    auto_result = parse_pdf_to_funded_input(replace(base, parser_backend="auto"))
+    assert auto_result.escalation_required is False
+    assert auto_result.missing_metrics == ()
+    assert auto_result.stage_name == "doc_lineage"
+
+    doc_lineage_result = parse_pdf_to_funded_input(replace(base, parser_backend="doc-lineage"))
+    assert doc_lineage_result.stage_name == "doc_lineage"
+    assert doc_lineage_result.missing_metrics == ()
 
 
 def test_table_primary_decodes_pdf_crlf_line_continuation_escape() -> None:

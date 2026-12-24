@@ -7,6 +7,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, cast
 
+from pension_data.parser.pdf_text_line_recovery import (
+    join_orphan_label_value_pairs,
+    page_lines_have_orphan_label_value_pairs,
+)
+
 if TYPE_CHECKING:
     from doc_lineage.extract.ocr import OCRBackend
 
@@ -44,7 +49,10 @@ def extract(
     for span in document.spans:
         if span.text_lines is None:
             raise ValueError("Doc-Lineage span lost source lines")
-        pages.append((span.page, span.text_lines))
+        lines = span.text_lines
+        if page_lines_have_orphan_label_value_pairs(lines):
+            lines = join_orphan_label_value_pairs(lines)
+        pages.append((span.page, lines))
     return DocLineagePages(
         page_lines=tuple(pages),
         pages_recognized=document.coverage.pages_recognized,
