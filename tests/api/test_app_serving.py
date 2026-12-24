@@ -170,9 +170,10 @@ def test_metric_history_route_is_authenticated(monkeypatch) -> None:
     assert payload["rows"][0]["metric_name"] == "funded_ratio"
 
 
-# deliberate-break gate (issue #1153): revert `app.py` to
+# deliberate-break gate (issue #1153): revert `src/pension_data/api/app.py` to
 # `@app.get("/api/metric-history/{entity_id}")` without `:path`; unencoded
 # `Police & Fire / Quebec` requests must fail (`404 == 200`).
+# deliberate-break: test=tests/api/test_app_serving.py::test_metric_history_supports_entity_id_with_slash test-file=tests/api/test_app_serving.py break-file=src/pension_data/api/app.py
 def test_metric_history_supports_entity_id_with_slash(tmp_path: Path, monkeypatch) -> None:
     output_root = tmp_path / "slash-plans"
     slash_plan_id = "Police & Fire / Quebec"
@@ -219,7 +220,9 @@ def test_metric_history_supports_entity_id_with_slash(tmp_path: Path, monkeypatc
     assert funded["normalized_value"] == pytest.approx(slash_funded["normalized_value"])
     assert funded["source_document_id"] == slash_funded["source_document_id"]
 
-    encoded_path = "/api/metric-history/" + quote(slash_plan_id, safe="")
+    encoded_segment = quote(slash_plan_id, safe="")
+    assert encoded_segment == "Police%20%26%20Fire%20%2F%20Quebec"
+    encoded_path = f"/api/metric-history/{encoded_segment}"
     encoded = client.get(encoded_path, headers=headers)
     assert encoded.status_code == 200
     assert encoded.json()["total_rows"] == len(slash_persisted)
