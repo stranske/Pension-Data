@@ -268,6 +268,28 @@ def test_validate_job_items_partitions_valid_and_invalid_without_raising() -> No
     assert len(all_invalid_errors) == 2
 
 
+@pytest.mark.parametrize("field", document_orchestration_module._JOB_ITEM_REQUIRED_FIELDS)
+def test_validate_job_items_rejects_none_required_string_fields(field: str) -> None:
+    """Discovery must treat absent values as missing, not str(None) => \"None\" (#1143)."""
+    valid = _job(
+        source_url="https://example.org/ca-2024.pdf",
+        fetched_at="2026-03-03T00:00:00Z",
+        source_document_id="doc:ca:2024:v1",
+        content=b"doc-v1",
+    )
+    overrides: dict[str, object] = {field: cast(str, None)}
+    if field != "source_url":
+        overrides["source_url"] = f"https://example.org/ca-2024-none-{field}.pdf"
+    invalid = replace(valid, **overrides)
+
+    valid_items, errors = document_orchestration_module._validate_job_items([invalid])
+
+    assert valid_items == []
+    assert len(errors) == 1
+    assert errors[0].index == 0
+    assert errors[0].field == field
+
+
 @pytest.mark.parametrize("valid_first", [True, False])
 def test_mixed_batch_passes_only_valid_items_to_raw_artifact_ingestion(
     valid_first: bool,
