@@ -290,6 +290,26 @@ def test_validate_job_items_rejects_none_required_string_fields(field: str) -> N
     assert errors[0].field == field
 
 
+def test_none_required_fields_reject_not_str_coercion_contract() -> None:
+    """Guard for #1147: pre-#1146 used str(None) => \"None\", which is non-empty (#1143)."""
+    item = replace(
+        _job(
+            source_url="https://example.org/ca-2024-none-coercion.pdf",
+            fetched_at="2026-03-09T00:00:00Z",
+            source_document_id="doc:ca:2024:none-coercion",
+            content=b"doc-none-coercion",
+        ),
+        effective_date=cast(str, None),
+    )
+    coerced = str(item.effective_date).strip()
+    assert coerced == "None"
+
+    valid_items, errors = document_orchestration_module._validate_job_items([item])
+    assert valid_items == []
+    assert len(errors) == 1
+    assert errors[0].field == "effective_date"
+
+
 @pytest.mark.parametrize("valid_first", [True, False])
 def test_mixed_batch_passes_only_valid_items_to_raw_artifact_ingestion(
     valid_first: bool,
@@ -528,6 +548,7 @@ def test_null_date_required_fields_fail_discovery_without_state_or_publish_side_
     )
 
     discovery = _discovery_metric(ledger)
+    assert discovery.status != "ok"
     assert discovery.status == "error"
     assert discovery.error_count == 1
     assert ledger.failures[0].stage == "discovery"
@@ -535,6 +556,7 @@ def test_null_date_required_fields_fail_discovery_without_state_or_publish_side_
     assert after.artifact_records == before.artifact_records
     assert after.published_fact_ids == before.published_fact_ids
     assert artifacts == {}
+    assert artifacts.get("published_rows", []) == []
 
 
 def test_null_source_document_id_leaves_artifact_records_unchanged() -> None:
@@ -557,10 +579,12 @@ def test_null_source_document_id_leaves_artifact_records_unchanged() -> None:
     )
 
     discovery = _discovery_metric(ledger)
+    assert discovery.status != "ok"
     assert discovery.status == "error"
     assert after.artifact_records == before.artifact_records
     assert after.published_fact_ids == before.published_fact_ids
     assert artifacts == {}
+    assert artifacts.get("published_rows", []) == []
 
 
 @pytest.mark.parametrize("field", ("plan_id", "plan_period", "source_url"))
@@ -594,10 +618,14 @@ def test_null_identity_required_field_does_not_block_valid_documents_in_batch(
     )
 
     discovery = _discovery_metric(mixed_ledger)
+    assert discovery.status != "ok"
     assert discovery.status == "error"
     assert discovery.error_count == 1
     assert mixed_ledger.failures[0].stage == "discovery"
     assert field in mixed_ledger.failures[0].message
+    assert _artifact_rows(mixed_artifacts, "published_rows") == _artifact_rows(
+        solo_artifacts, "published_rows"
+    )
     assert _published_fact_ids(mixed_artifacts) == solo_fact_ids
     assert mixed_state.published_fact_ids == solo_state.published_fact_ids
     assert mixed_state.artifact_records == solo_state.artifact_records
