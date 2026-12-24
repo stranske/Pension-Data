@@ -390,3 +390,41 @@ def test_table_primary_decodes_pdf_crlf_line_continuation_escape() -> None:
     assert all("\\r" not in text for text in all_text)
     lowered = [text.lower() for text in all_text]
     assert any("employer contribution rate" in text for text in lowered)
+
+
+def test_table_primary_preserves_money_heading_context_for_non_usd_table_rows() -> None:
+    """table_primary clears narrative text but must keep unit headings for currency detection."""
+    ontario_style_pdf = (
+        b"%PDF-1.4\n%%Page: 1 1\n"
+        b"Ontario Sample Pension Plan\n"
+        b"Amounts in thousands of Canadian dollars\n"
+        b"Funded ratio 90.0%\n"
+        b"Actuarial accrued liability C$900,000\n"
+        b"Actuarial value of assets C$810,000\n"
+        b"Discount rate 6.25%\n"
+        b"Employer contribution rate 11.5%\n"
+        b"Employee contribution rate 10.5%\n"
+        b"Participant count 180,000\n"
+    )
+
+    parser_result = parse_pdf_to_funded_input(_base_input(pdf_bytes=ontario_style_pdf))
+    assert parser_result.stage_name == "table_primary"
+    assert parser_result.raw is not None
+    assert any("canadian dollars" in block.lower() for block in parser_result.raw.text_blocks)
+
+    aal_row = next(
+        row
+        for row in parser_result.raw.table_rows
+        if "accrued liability" in row.get("label", "").lower()
+    )
+    assert aal_row["value"].lower().startswith("c$")
+
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="ONT",
+        plan_period="FY2024",
+        raw=parser_result.raw,
+    )
+    aal = next(item for item in facts if item.metric_name == "aal_usd")
+    assert aal.normalized_unit == "cad"
+    assert aal.as_reported_unit == "thousand_cad"
+    assert any(diagnostic.code == "non_usd_currency" for diagnostic in diagnostics)
