@@ -570,15 +570,30 @@ def test_llm_routes_are_disabled_in_proprietary_zone_without_authorized_base_url
 
 
 @pytest.mark.parametrize("route", _LLM_ROUTE_PATHS)
-@pytest.mark.parametrize("base_url_env", ("OPENAI_BASE_URL", "ANTHROPIC_BASE_URL"))
+@pytest.mark.parametrize(
+    ("openai_base_url", "anthropic_base_url"),
+    [
+        pytest.param(_PLACEHOLDER_NO_TRAIN_BASE_URL, None, id="openai_placeholder"),
+        pytest.param(None, _PLACEHOLDER_NO_TRAIN_BASE_URL, id="anthropic_placeholder"),
+        pytest.param(
+            _PLACEHOLDER_NO_TRAIN_BASE_URL,
+            _PLACEHOLDER_NO_TRAIN_BASE_URL,
+            id="both_placeholders",
+        ),
+    ],
+)
 def test_llm_routes_return_not_implemented_with_placeholder_base_url(
     monkeypatch: pytest.MonkeyPatch,
     route: str,
-    base_url_env: str,
+    openai_base_url: str | None,
+    anthropic_base_url: str | None,
 ) -> None:
     monkeypatch.setenv("PENSION_DATA_DATA_ZONE", "proprietary")
-    _apply_llm_provider_urls(monkeypatch, openai_base_url=None, anthropic_base_url=None)
-    monkeypatch.setenv(base_url_env, _PLACEHOLDER_NO_TRAIN_BASE_URL)
+    _apply_llm_provider_urls(
+        monkeypatch,
+        openai_base_url=openai_base_url,
+        anthropic_base_url=anthropic_base_url,
+    )
 
     network_attempts = 0
 
