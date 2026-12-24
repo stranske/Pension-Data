@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Literal, cast
 
@@ -40,6 +41,8 @@ _UNIT_SCALES: frozenset[str] = frozenset({"usd", "thousand_usd", "million_usd", 
 
 PARSER_VERSION = "funded_actuarial_v1"
 _VALUE_TOLERANCE = 1e-9
+_YEAR_KEY_PATTERN = re.compile(r"(?:19|20)\d{2}")
+_YEAR_TOKEN_PATTERN = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 
 _METRIC_DEFINITIONS: dict[FundedActuarialMetricName, tuple[ParserMetricKind, tuple[str, ...]]] = {
     "funded_ratio": ("ratio", ("funded ratio", "funding ratio")),
@@ -203,6 +206,29 @@ def _find_candidate_in_text(
     )
 
 
+def extract_plan_period_year(plan_period: str | None) -> str | None:
+    """Return the 4-digit year encoded in a plan period string (e.g. 'FY2024' -> '2024')."""
+    if not plan_period:
+        return None
+    matches = list(_YEAR_TOKEN_PATTERN.finditer(plan_period))
+    if not matches:
+        return None
+    return matches[-1].group(1)
+
+
+def _select_table_row_value(row: dict[str, str], *, target_year: str | None) -> str:
+    year_values = {
+        key.strip(): raw_value.strip()
+        for key, raw_value in row.items()
+        if _YEAR_KEY_PATTERN.fullmatch(key.strip()) and raw_value.strip()
+    }
+    if year_values:
+        if target_year is not None and target_year in year_values:
+            return year_values[target_year]
+        return year_values[max(year_values, key=int)]
+    return row.get("value", "").strip()
+
+
 def _find_candidate_in_table_row(
     *,
     metric_name: FundedActuarialMetricName,
@@ -210,13 +236,14 @@ def _find_candidate_in_table_row(
     aliases: tuple[str, ...],
     row: dict[str, str],
     fallback_money_scale: UnitScale,
+    target_year: str | None = None,
 ) -> _CandidateMetric | None:
     label = row.get("label", "").strip().lower()
     if not label:
         return None
     if not any(alias in label for alias in aliases):
         return None
-    value_text = row.get("value", "").strip()
+    value_text = _select_table_row_value(row, target_year=target_year)
     if not value_text:
         return None
     numeric = _parse_numeric_token(value_text)
@@ -311,6 +338,7 @@ def extract_funded_and_actuarial_metrics(
     candidates_by_metric: dict[FundedActuarialMetricName, list[_CandidateMetric]] = {
         metric_name: [] for metric_name in FUNDED_ACTUARIAL_REQUIRED_METRICS
     }
+    target_year = extract_plan_period_year(plan_period)
 
     for metric_name, (metric_kind, aliases) in _METRIC_DEFINITIONS.items():
         for index, block in enumerate(raw.text_blocks):
@@ -341,6 +369,7 @@ def extract_funded_and_actuarial_metrics(
                 aliases=aliases,
                 row=row,
                 fallback_money_scale=raw.default_money_unit_scale,
+                target_year=target_year,
             )
             if candidate is not None:
                 candidates_by_metric[metric_name].append(candidate)

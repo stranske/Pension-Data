@@ -21,6 +21,7 @@ from pension_data.extract.actuarial.metrics import (
     TABLE_ROW_MONEY_SCALE_KEY,
     RawFundedActuarialInput,
     extract_funded_and_actuarial_metrics,
+    extract_plan_period_year,
 )
 from pension_data.normalize.financial_units import UnitScale
 from pension_data.normalize.numeric_parsing import detect_heading_money_scale
@@ -38,6 +39,7 @@ _PAGE_MARKER_PATTERN = re.compile(r"(?m)^\s*%%Page:\s*\d+\s+\d+\s*$")
 _TABLE_SPLIT_PATTERN = re.compile(r"\s{2,}|\|")
 _NON_PRINTABLE_PATTERN = re.compile(r"[^\x20-\x7E]")
 _VALUE_TOKEN_PATTERN = re.compile(r"[-+]?\$?\d[\d,]*(?:\.\d+)?%?")
+_YEAR_HEADER_PATTERN = re.compile(r"^(?:fy\s*)?(?P<year>(?:19|20)\d{2})$", re.IGNORECASE)
 _PDF_INTERNAL_TOKEN_PATTERN = re.compile(
     r"(?:\bobj\b|endobj|stream|endstream|xref|trailer|startxref|/type|/length|/filter|flatedecode)",
     re.IGNORECASE,
@@ -121,6 +123,7 @@ class PDFParserInput:
     docling_backend: ParserBackend | None = None
     parser_backend: Literal["auto", "doc-lineage", "legacy"] = "auto"
     doc_lineage_ocr_backend: object | None = None
+    plan_period: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,9 +171,11 @@ def _dedupe_non_empty(values: Sequence[str]) -> tuple[str, ...]:
     return tuple(deduped)
 
 
-def _coerce_printable(text: str) -> str:
-    collapsed = _NON_PRINTABLE_PATTERN.sub(" ", text)
-    return " ".join(collapsed.split())
+def _coerce_printable(text: str, *, preserve_column_spaces: bool = False) -> str:
+    cleaned = _NON_PRINTABLE_PATTERN.sub(" ", text)
+    if preserve_column_spaces:
+        return cleaned.strip()
+    return " ".join(cleaned.split())
 
 
 def _looks_like_noise_line(line: str) -> bool:
@@ -192,11 +197,16 @@ def _looks_like_noise_line(line: str) -> bool:
     return bool(len(line) > 180 and line.count(" ") < 3)
 
 
-def _normalize_candidate_lines(lines: Sequence[str]) -> list[str]:
+def _normalize_candidate_lines(
+    lines: Sequence[str],
+    *,
+    preserve_column_spaces: bool = False,
+) -> list[str]:
     normalized_lines: list[str] = []
     for line in lines:
-        normalized = _coerce_printable(line)
-        if not normalized or _looks_like_noise_line(normalized):
+        normalized = _coerce_printable(line, preserve_column_spaces=preserve_column_spaces)
+        collapsed = " ".join(normalized.split()) if preserve_column_spaces else normalized
+        if not collapsed or _looks_like_noise_line(collapsed):
             continue
         normalized_lines.append(normalized)
     return normalized_lines
@@ -216,13 +226,20 @@ def _split_pages(decoded: str) -> tuple[str, ...]:
     return (normalized,)
 
 
-def _extract_page_lines(page_text: str) -> list[str]:
+def _extract_page_lines(
+    page_text: str,
+    *,
+    preserve_column_spaces: bool = False,
+) -> list[str]:
     token_lines: list[tuple[int, str]] = []
     for match in _TEXT_TOKEN_PATTERN.finditer(page_text):
         token_lines.append(
             (
                 match.start(),
-                _coerce_printable(_decode_pdf_string_token(match.group("token"))),
+                _coerce_printable(
+                    _decode_pdf_string_token(match.group("token")),
+                    preserve_column_spaces=preserve_column_spaces,
+                ),
             )
         )
     for match in _TEXT_ARRAY_PATTERN.finditer(page_text):
@@ -233,13 +250,27 @@ def _extract_page_lines(page_text: str) -> list[str]:
         ]
         if not string_parts:
             continue
-        token_lines.append((match.start(), _coerce_printable("".join(string_parts))))
+        token_lines.append(
+            (
+                match.start(),
+                _coerce_printable(
+                    "".join(string_parts),
+                    preserve_column_spaces=preserve_column_spaces,
+                ),
+            )
+        )
 
     if token_lines:
         ordered = [line for _, line in sorted(token_lines, key=lambda row: row[0])]
-        return _normalize_candidate_lines(ordered)
+        return _normalize_candidate_lines(
+            ordered,
+            preserve_column_spaces=preserve_column_spaces,
+        )
 
-    return _normalize_candidate_lines(page_text.splitlines())
+    return _normalize_candidate_lines(
+        page_text.splitlines(),
+        preserve_column_spaces=preserve_column_spaces,
+    )
 
 
 def _looks_like_metric_label(label: str) -> bool:
@@ -299,37 +330,108 @@ def _page_line_money_scales(lines: Sequence[str]) -> list[UnitScale | None]:
     return scales
 
 
+def _parse_year_header_token(token: str) -> str | None:
+    match = _YEAR_HEADER_PATTERN.fullmatch(token.strip())
+    if match is None:
+        return None
+    return match.group("year")
+
+
+def _extract_year_header_line(columns: Sequence[str]) -> tuple[str, ...] | None:
+    if len(columns) < 2 or _looks_like_metric_label(columns[0]):
+        return None
+
+    all_years = [_parse_year_header_token(column) for column in columns]
+    if all(year is not None for year in all_years):
+        years = tuple(year for year in all_years if year is not None)
+        if len(years) >= 2 and len(set(years)) == len(years):
+            return years
+        return None
+
+    if _VALUE_TOKEN_PATTERN.fullmatch(columns[0]):
+        return None
+    trailing_years = [_parse_year_header_token(column) for column in columns[1:]]
+    if len(trailing_years) >= 2 and all(year is not None for year in trailing_years):
+        years = tuple(year for year in trailing_years if year is not None)
+        if len(set(years)) == len(years):
+            return years
+    return None
+
+
 def _extract_table_rows(
     *,
     page_number: int,
     lines: Sequence[str],
+    target_year: str | None = None,
     line_money_scales: Sequence[UnitScale | None] = (),
 ) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
+    active_year_headers: tuple[str, ...] = ()
     for line_index, line in enumerate(lines):
         columns = [
-            segment.strip() for segment in _TABLE_SPLIT_PATTERN.split(line) if segment.strip()
+            _coerce_printable(segment)
+            for segment in _TABLE_SPLIT_PATTERN.split(line)
+            if segment.strip()
         ]
+        header_years = _extract_year_header_line(columns)
+        if header_years is not None:
+            active_year_headers = header_years
+            continue
+
+        collapsed_line = _coerce_printable(line)
         label = ""
         value = ""
-        year_columns = [column for column in columns[1:] if column.isdigit() and len(column) == 4]
+        year_value_map: dict[str, str] = {}
+        has_year_headers = False
+
         if len(columns) >= 2 and _looks_like_metric_label(columns[0]):
             label = columns[0]
-            # Select the most recent period: the rightmost value column that is not a
-            # bare year header. Avoids returning a stale first-year value or a year
-            # token when a table carries prior/current-year columns.
-            value_columns = [
-                column for column in columns[1:] if not (column.isdigit() and len(column) == 4)
-            ]
-            value = value_columns[-1] if value_columns else ""
-        elif ":" in line:
-            left, right = line.split(":", 1)
+            inline_years: list[str] = []
+            value_columns: list[str] = []
+            allow_inline_years = not active_year_headers or (
+                len(columns[1:]) > len(active_year_headers)
+            )
+            for column in columns[1:]:
+                parsed_year = _parse_year_header_token(column)
+                if allow_inline_years and parsed_year is not None and not value_columns:
+                    inline_years.append(parsed_year)
+                else:
+                    value_columns.append(column)
+
+            row_years: Sequence[str] = inline_years if inline_years else active_year_headers
+            if row_years:
+                has_year_headers = True
+                for year, column_value in zip(row_years, value_columns, strict=False):
+                    year_value_map[year] = column_value
+
+            if year_value_map:
+                if target_year is not None and target_year in year_value_map:
+                    value = year_value_map[target_year]
+                else:
+                    value = year_value_map[max(year_value_map, key=int)]
+            elif value_columns:
+                # Without year headers, select the rightmost value column.
+                value = value_columns[-1]
+        elif ":" in collapsed_line:
+            active_year_headers = ()
+            left, right = collapsed_line.split(":", 1)
             if _looks_like_metric_label(left):
                 label, value = left.strip(), right.strip()
         else:
-            metric_like_row = _metric_like_row_from_line(line)
+            metric_like_row = _metric_like_row_from_line(collapsed_line)
             if metric_like_row is not None:
+                active_year_headers = ()
                 label, value = metric_like_row
+            elif active_year_headers:
+                is_parenthetical_note = collapsed_line.startswith("(") and collapsed_line.endswith(
+                    ")"
+                )
+                is_sibling_table_row = len(columns) >= 2 and any(
+                    _VALUE_TOKEN_PATTERN.search(column) for column in columns[1:]
+                )
+                if not is_parenthetical_note and not is_sibling_table_row:
+                    active_year_headers = ()
+
         if not label or not value:
             continue
         row = {
@@ -337,13 +439,10 @@ def _extract_table_rows(
             "value": value,
             "evidence_ref": f"p.{page_number}#table",
         }
-        if year_columns:
+        if has_year_headers:
             row["complex_table"] = "true"
             row["header_depth"] = "2"
-            for index, year in enumerate(year_columns, start=1):
-                value_index = index + len(year_columns)
-                if value_index < len(columns):
-                    row[year] = columns[value_index]
+            row.update(year_value_map)
         heading_scale = (
             line_money_scales[line_index] if line_index < len(line_money_scales) else None
         )
@@ -357,6 +456,7 @@ def _extract_text_and_tables(
     *,
     page_texts: Sequence[str],
     stage_confidence: float,
+    target_year: str | None = None,
 ) -> ParserStageOutput:
     text_blocks: list[str] = []
     text_block_refs: list[str] = []
@@ -364,14 +464,19 @@ def _extract_text_and_tables(
     table_rows: list[dict[str, str]] = []
 
     for page_number, page_text in enumerate(page_texts, start=1):
-        lines = _extract_page_lines(page_text)
+        lines = _extract_page_lines(page_text, preserve_column_spaces=True)
         line_scales = _page_line_money_scales(lines)
         for line in lines:
-            text_blocks.append(line)
+            text_blocks.append(_coerce_printable(line))
             text_block_refs.append(f"p.{page_number}#text")
         text_block_scales.extend(line_scales)
         table_rows.extend(
-            _extract_table_rows(page_number=page_number, lines=lines, line_money_scales=line_scales)
+            _extract_table_rows(
+                page_number=page_number,
+                lines=lines,
+                target_year=target_year,
+                line_money_scales=line_scales,
+            )
         )
 
     return ParserStageOutput(
@@ -399,7 +504,7 @@ def _evaluate_stage(
     )
     facts, _diagnostics = extract_funded_and_actuarial_metrics(
         plan_id="parser_probe",
-        plan_period="parser_probe",
+        plan_period=input_payload.plan_period or "parser_probe",
         raw=raw,
     )
     available_metrics = {fact.metric_name for fact in facts}
@@ -442,7 +547,11 @@ def _build_text_stage(input_payload: PDFParserInput) -> ParserStageOutput:
         decoded = input_payload.pdf_bytes.decode("latin-1", errors="ignore")
         page_texts = _split_pages(decoded)
 
-    output = _extract_text_and_tables(page_texts=page_texts, stage_confidence=0.84)
+    output = _extract_text_and_tables(
+        page_texts=page_texts,
+        stage_confidence=0.84,
+        target_year=extract_plan_period_year(input_payload.plan_period),
+    )
     if input_payload.ocr_extract is None:
         return output
 
@@ -467,18 +576,24 @@ def _build_doc_lineage_stage(input_payload: PDFParserInput) -> tuple[ParserStage
         enable_ocr=True,
         ocr_backend=input_payload.doc_lineage_ocr_backend,
     )
+    target_year = extract_plan_period_year(input_payload.plan_period)
     text_blocks: list[str] = []
     refs: list[str] = []
     scales: list[UnitScale | None] = []
     table_rows: list[dict[str, str]] = []
     for page_number, source_lines in document.page_lines:
-        lines = _normalize_candidate_lines(source_lines)
+        lines = _normalize_candidate_lines(source_lines, preserve_column_spaces=True)
         line_scales = _page_line_money_scales(lines)
-        text_blocks.extend(lines)
+        text_blocks.extend(_coerce_printable(line) for line in lines)
         refs.extend(f"p.{page_number}#text" for _ in lines)
         scales.extend(line_scales)
         table_rows.extend(
-            _extract_table_rows(page_number=page_number, lines=lines, line_money_scales=line_scales)
+            _extract_table_rows(
+                page_number=page_number,
+                lines=lines,
+                target_year=target_year,
+                line_money_scales=line_scales,
+            )
         )
     return (
         ParserStageOutput(
@@ -523,7 +638,11 @@ def _build_ocr_stage(input_payload: PDFParserInput) -> ParserStageOutput:
     )
     if not page_texts:
         raise ValueError("ocr_returned_no_text")
-    return _extract_text_and_tables(page_texts=page_texts, stage_confidence=0.72)
+    return _extract_text_and_tables(
+        page_texts=page_texts,
+        stage_confidence=0.72,
+        target_year=extract_plan_period_year(input_payload.plan_period),
+    )
 
 
 def _build_actionable_flags(
@@ -569,7 +688,7 @@ def _run_optional_hybrid_backend(
         return None
     return run_hybrid_table_extraction(
         plan_id=input_payload.source_document_id,
-        plan_period=input_payload.effective_date,
+        plan_period=input_payload.plan_period or input_payload.effective_date,
         raw=raw,
         config=input_payload.hybrid_config,
         docling_backend=input_payload.docling_backend,
