@@ -29,7 +29,7 @@ from pension_data.ops.document_orchestration import (
 NONE_DISCOVERY_REGRESSION_PYTEST_K = (
     "none_required or null_date or null_source or null_identity or "
     "null_required_fields or rejects_none or validate_job_items_on_main or "
-    "coercion_contract or deliberate_break_pre_1146"
+    "coercion_contract or deliberate_break_pre_1146 or recorded_merged_fix_outcome"
 )
 
 
@@ -357,20 +357,20 @@ def test_validate_job_items_on_main_uses_isinstance_not_str_coercion() -> None:
 
 
 @pytest.mark.none_discovery_regression
-@pytest.mark.parametrize(
-    "field",
-    ("plan_id", "effective_date", "ingestion_date"),
-)
+@pytest.mark.parametrize("field", document_orchestration_module._JOB_ITEM_REQUIRED_FIELDS)
 def test_deliberate_break_pre_1146_coercion_would_accept_none(field: str) -> None:
     """Recorded fail-before-fix: pre-#1146 validation treated str(None) as present."""
+    overrides: dict[str, object] = {field: cast(str, None)}
+    if field != "source_url":
+        overrides["source_url"] = f"https://example.org/ca-2024-deliberate-break-{field}.pdf"
     item = replace(
         _job(
             source_url="https://example.org/ca-2024-deliberate-break.pdf",
             fetched_at="2026-03-10T00:00:00Z",
-            source_document_id="doc:ca:2024:deliberate-break",
-            content=b"doc-deliberate-break",
+            source_document_id=f"doc:ca:2024:deliberate-break-{field}",
+            content=f"doc-deliberate-break-{field}".encode(),
         ),
-        **{field: cast(str, None)},
+        **overrides,
     )
     legacy_valid, legacy_errors = _validate_job_items_pre_1146_str_coercion([item])
     current_valid, current_errors = document_orchestration_module._validate_job_items([item])
@@ -659,10 +659,36 @@ def test_null_source_document_id_leaves_artifact_records_unchanged() -> None:
     discovery = _discovery_metric(ledger)
     assert discovery.status != "ok"
     assert discovery.status == "error"
+    assert discovery.error_count == 1
+    assert ledger.failures[0].stage == "discovery"
+    assert "source_document_id" in ledger.failures[0].message
     assert after.artifact_records == before.artifact_records
     assert after.published_fact_ids == before.published_fact_ids
     assert artifacts == {}
     assert artifacts.get("published_rows", []) == []
+
+
+@pytest.mark.none_discovery_regression
+def test_recorded_merged_fix_outcome_none_discovery_regression_slice() -> None:
+    """#1147: merged #1146 guard; slice proves fail-before (legacy helper) vs pass-after (main)."""
+    assert document_orchestration_module._validate_job_items is not None
+    source = inspect.getsource(document_orchestration_module._validate_job_items)
+    assert "isinstance(value, str)" in source
+
+    field = "effective_date"
+    item = replace(
+        _job(
+            source_url="https://example.org/ca-2024-recorded-outcome.pdf",
+            fetched_at="2026-03-11T00:00:00Z",
+            source_document_id="doc:ca:2024:recorded-outcome",
+            content=b"doc-recorded-outcome",
+        ),
+        effective_date=cast(str, None),
+    )
+    legacy_valid, legacy_errors = _validate_job_items_pre_1146_str_coercion([item])
+    current_valid, current_errors = document_orchestration_module._validate_job_items([item])
+    assert legacy_valid == [item] and legacy_errors == []
+    assert current_valid == [] and current_errors[0].field == field
 
 
 @pytest.mark.none_discovery_regression
