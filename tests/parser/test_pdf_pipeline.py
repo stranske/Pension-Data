@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from pypdf import PdfReader, PdfWriter
 
+from pension_data.db.models.funded_actuarial import FUNDED_ACTUARIAL_REQUIRED_METRICS
 from pension_data.extract.actuarial.metrics import extract_funded_and_actuarial_metrics
 from pension_data.parser.hybrid_backend import (
     BackendMetricValue,
@@ -420,6 +421,23 @@ def test_two_column_positioned_pdf_parses_under_pypdf(variant_name: str, page_in
 def test_two_column_positioned_pdf_parses_combined_fixture() -> None:
     pytest.importorskip("doc_lineage")
     _assert_two_column_pdf_parses(TWO_COLUMN_POSITIONED_FIXTURE.read_bytes())
+
+
+def test_two_column_positioned_pdf_plain_extract_text_misses_all_metrics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Plain pypdf column splits must not parse until line recovery runs (pypdf 6.x guard)."""
+    pytest.importorskip("doc_lineage")
+    from pension_data.parser import pdf_pipeline as pdf_pipeline_module
+
+    monkeypatch.setattr(
+        pdf_pipeline_module,
+        "extract_pypdf_page_text",
+        lambda page: page.extract_text() or "",
+    )
+    pdf_bytes = _single_page_pdf_bytes(TWO_COLUMN_POSITIONED_FIXTURE, 0)
+    result = parse_pdf_to_funded_input(_base_input(pdf_bytes=pdf_bytes))
+    assert result.missing_metrics == FUNDED_ACTUARIAL_REQUIRED_METRICS
 
 
 def test_table_primary_decodes_pdf_crlf_line_continuation_escape() -> None:
