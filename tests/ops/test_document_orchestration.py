@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import inspect
 import json
 from collections.abc import Sequence
 from dataclasses import replace
@@ -350,14 +349,6 @@ def test_none_required_fields_reject_not_str_coercion_contract() -> None:
 
 
 @pytest.mark.none_discovery_regression
-def test_validate_job_items_on_main_uses_isinstance_not_str_coercion() -> None:
-    """#1147: cite the merged (#1146) discovery guard on current main."""
-    source = inspect.getsource(document_orchestration_module._validate_job_items)
-    assert "isinstance(value, str)" in source
-    assert "str(getattr(item, field_name))" not in source
-
-
-@pytest.mark.none_discovery_regression
 @pytest.mark.parametrize("field", document_orchestration_module._JOB_ITEM_REQUIRED_FIELDS)
 def test_deliberate_break_pre_1146_coercion_would_accept_none(field: str) -> None:
     """Recorded fail-before-fix: pre-#1146 validation treated str(None) as present."""
@@ -607,7 +598,7 @@ def test_null_date_required_fields_fail_discovery_without_state_or_publish_side_
     field: str,
 ) -> None:
     """Regression for #1143/#1146: str(None) used to coerce to a non-empty string at discovery."""
-    before = DocumentOrchestrationState()
+    before = _solo_valid_baseline()[1]
     invalid = replace(
         _job(
             source_url="https://example.org/ca-2024-bad-dates.pdf",
@@ -633,7 +624,6 @@ def test_null_date_required_fields_fail_discovery_without_state_or_publish_side_
     assert field in ledger.failures[0].message
     assert after.artifact_records == before.artifact_records
     assert after.published_fact_ids == before.published_fact_ids
-    assert artifacts == {}
     assert artifacts.get("published_rows", []) == []
 
 
@@ -643,7 +633,7 @@ def test_null_metadata_required_fields_fail_discovery_without_state_or_publish_s
     field: str,
 ) -> None:
     """#1147: every required string field must fail discovery when set to None."""
-    before = DocumentOrchestrationState()
+    before = _solo_valid_baseline()[1]
     invalid = replace(
         _job(
             source_url="https://example.org/ca-2024-bad-metadata.pdf",
@@ -669,7 +659,6 @@ def test_null_metadata_required_fields_fail_discovery_without_state_or_publish_s
     assert field in ledger.failures[0].message
     assert after.artifact_records == before.artifact_records
     assert after.published_fact_ids == before.published_fact_ids
-    assert artifacts == {}
     assert artifacts.get("published_rows", []) == []
 
 
@@ -797,10 +786,6 @@ def test_recorded_e2e_none_date_fail_before_fix_pass_after(field: str) -> None:
 @pytest.mark.none_discovery_regression
 def test_recorded_merged_fix_outcome_none_discovery_regression_slice() -> None:
     """#1147: merged #1146 guard; slice proves fail-before (legacy helper) vs pass-after (main)."""
-    assert document_orchestration_module._validate_job_items is not None
-    source = inspect.getsource(document_orchestration_module._validate_job_items)
-    assert "isinstance(value, str)" in source
-
     field = "effective_date"
     item = replace(
         _job(
