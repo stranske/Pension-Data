@@ -1,13 +1,27 @@
-"""#637: table-row extraction selects the most-recent period, never a year token."""
+"""#637/#1151: table-row extraction selects the requested or most-recent period."""
 
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
+from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
-from pension_data.parser.pdf_pipeline import _extract_table_rows
+from pension_data.extract.actuarial.metrics import extract_funded_and_actuarial_metrics
+from pension_data.ops.one_pdf_pilot import resolve_one_pdf_pilot_input, run_one_pdf_pilot
+from pension_data.parser import pdf_pipeline
+from pension_data.parser.doc_lineage_backend import DocLineagePages
+from pension_data.parser.pdf_pipeline import (
+    PDFParserInput,
+    _extract_table_rows,
+    _metric_like_row_from_line,
+    parse_pdf_to_funded_input,
+)
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "table_period_selection_golden.json"
 
@@ -27,9 +41,340 @@ def _cases() -> tuple[list[tuple[str, str]], list[str]]:
     )
 
 
+def _build_text_pdf(lines: list[str]) -> bytes:
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    page[NameObject("/Resources")] = DictionaryObject(
+        {
+            NameObject("/Font"): DictionaryObject(
+                {
+                    NameObject("/F1"): DictionaryObject(
+                        {
+                            NameObject("/Type"): NameObject("/Font"),
+                            NameObject("/Subtype"): NameObject("/Type1"),
+                            NameObject("/BaseFont"): NameObject("/Helvetica"),
+                        }
+                    )
+                }
+            )
+        }
+    )
+    ops = ["BT /F1 12 Tf"]
+    for index, line in enumerate(lines):
+        escaped = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        ops.append(f"1 0 0 1 60 {730 - 20 * index} Tm ({escaped}) Tj")
+    ops.append("ET")
+    stream = DecodedStreamObject()
+    stream.set_data("\n".join(ops).encode("latin-1"))
+    page[NameObject("/Contents")] = stream
+    buffer = BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
 CASES, CASE_IDS = _cases()
 
 
 @pytest.mark.parametrize(("line", "expected_value"), CASES, ids=CASE_IDS)
 def test_period_selection_golden_cases(line: str, expected_value: str) -> None:
     assert _value(line) == expected_value
+
+
+def test_multiline_two_year_header_selects_requested_period(tmp_path: Path) -> None:
+    space_aligned_pdf = tmp_path / "space_aligned_two_year.pdf"
+    space_aligned_pdf.write_bytes(
+        _build_text_pdf(
+            [
+                "Schedule (in thousands)",
+                "Fiscal year   2023   2024",
+                "Funded ratio   77.0%   81.0%",
+                "AAL   $480,000   $500,000",
+                "AVA   $369,600   $405,000",
+                "Discount rate   7.00%   6.75%",
+                "Employer contribution rate   13.9%   14.2%",
+                "Employee contribution rate   7.5%   7.5%",
+                "Participant count   21,100   21,408",
+            ]
+        )
+    )
+
+    pipe_descending_pdf = tmp_path / "pipe_descending_two_year.pdf"
+    pipe_descending_pdf.write_bytes(
+        _build_text_pdf(
+            [
+                "Schedule (in thousands)",
+                "Fiscal year | 2024 | 2023",
+                "Funded ratio | 81.0% | 77.0%",
+                "AAL | $500,000 | $480,000",
+                "AVA | $405,000 | $369,600",
+                "Discount rate | 6.75% | 7.00%",
+                "Employer contribution rate | 14.2% | 13.9%",
+                "Employee contribution rate | 7.5% | 7.5%",
+                "Participant count | 21,408 | 21,100",
+            ]
+        )
+    )
+
+    expected_by_period = {
+        "FY2024": (0.81, 500_000_000.0),
+        "FY2023": (0.77, 480_000_000.0),
+    }
+
+    for layout_name, pdf_path in (
+        ("space_aligned", space_aligned_pdf),
+        ("pipe_descending", pipe_descending_pdf),
+    ):
+        for plan_period, (expected_funded_ratio, expected_aal) in expected_by_period.items():
+            effective_date = "2024-06-30" if plan_period == "FY2024" else "2023-06-30"
+            artifacts = run_one_pdf_pilot(
+                pilot_input=resolve_one_pdf_pilot_input(
+                    pdf_path=pdf_path,
+                    plan_id="T",
+                    plan_period=plan_period,
+                    effective_date=effective_date,
+                    ingestion_date="2026-12-24",
+                    default_money_unit_scale="thousand_usd",
+                ),
+                output_root=tmp_path / f"out_{layout_name}_{plan_period}",
+                run_id=f"{layout_name}_{plan_period}",
+            )
+
+            stored_rows = json.loads(
+                Path(artifacts["staging_core_metrics_json"]).read_text(encoding="utf-8")
+            )
+            by_metric = {row["metric_name"]: row["normalized_value"] for row in stored_rows}
+            assert by_metric["funded_ratio"] == pytest.approx(
+                expected_funded_ratio
+            ), f"{layout_name} {plan_period} funded_ratio mismatch: {by_metric['funded_ratio']}"
+            assert by_metric["aal_usd"] == pytest.approx(
+                expected_aal
+            ), f"{layout_name} {plan_period} aal_usd mismatch: {by_metric['aal_usd']}"
+
+            parser_payload = json.loads(
+                Path(artifacts["parser_result_json"]).read_text(encoding="utf-8")
+            )
+            funded_table_row = next(
+                row
+                for row in parser_payload["source_evidence"]["table_rows"]
+                if row["label"] == "Funded ratio"
+            )
+            assert funded_table_row["complex_table"] == "true"
+            assert funded_table_row["2023"] == "77.0%"
+            assert funded_table_row["2024"] == "81.0%"
+
+
+def test_bare_year_header_line_and_max_year_fallback_without_matching_period() -> None:
+    rows = _extract_table_rows(
+        page_number=2,
+        lines=[
+            "2024 | 2023",
+            "Funded ratio | 81.0% | 77.0%",
+            "AAL | $500,000 | $480,000",
+        ],
+    )
+    assert len(rows) == 2
+    assert rows[0] == {
+        "label": "Funded ratio",
+        "value": "81.0%",
+        "evidence_ref": "p.2#table",
+        "complex_table": "true",
+        "header_depth": "2",
+        "2024": "81.0%",
+        "2023": "77.0%",
+    }
+
+    parsed = parse_pdf_to_funded_input(
+        PDFParserInput(
+            source_document_id="doc:bare-header",
+            source_url="https://example.org/report.pdf",
+            effective_date="2024-06-30",
+            ingestion_date="2026-12-24",
+            default_money_unit_scale="thousand_usd",
+            pdf_bytes=_build_text_pdf(
+                [
+                    "2024 | 2023",
+                    "Funded ratio | 81.0% | 77.0%",
+                    "AAL | $500,000 | $480,000",
+                    "AVA | $405,000 | $369,600",
+                    "Discount rate | 6.75% | 7.00%",
+                    "Employer contribution rate | 14.2% | 13.9%",
+                    "Employee contribution rate | 7.5% | 7.5%",
+                    "Participant count | 21,408 | 21,100",
+                ]
+            ),
+            parser_backend="legacy",
+        )
+    )
+    assert parsed.raw is not None
+    # Unmatched period falls back to max year header (2024), not rightmost (2023).
+    facts, _ = extract_funded_and_actuarial_metrics(
+        plan_id="T",
+        plan_period="FY2025",
+        raw=parsed.raw,
+    )
+    by_metric = {fact.metric_name: fact.normalized_value for fact in facts}
+    assert by_metric["funded_ratio"] == pytest.approx(0.81)
+    assert by_metric["aal_usd"] == pytest.approx(500_000_000.0)
+
+
+def test_doc_lineage_stage_preserves_multispace_year_headers() -> None:
+    document = DocLineagePages(
+        page_lines=(
+            (
+                1,
+                (
+                    "Schedule (in thousands)",
+                    "Fiscal year   2023   2024",
+                    "Funded ratio   77.0%   81.0%",
+                    "AAL   $480,000   $500,000",
+                    "AVA   $369,600   $405,000",
+                    "Discount rate   7.00%   6.75%",
+                    "Employer contribution rate   13.9%   14.2%",
+                    "Employee contribution rate   7.5%   7.5%",
+                    "Participant count   21,100   21,408",
+                ),
+            ),
+        ),
+        pages_recognized=1,
+        pages_unreadable=0,
+    )
+    with (
+        patch("pension_data.parser.pdf_pipeline.find_spec", return_value=object()),
+        patch("pension_data.parser.doc_lineage_backend.extract", return_value=document),
+    ):
+        parsed = parse_pdf_to_funded_input(
+            PDFParserInput(
+                source_document_id="doc:lineage-two-year",
+                source_url="https://example.org/report.pdf",
+                effective_date="2024-06-30",
+                ingestion_date="2026-12-24",
+                default_money_unit_scale="thousand_usd",
+                pdf_bytes=b"stub",
+                parser_backend="doc-lineage",
+                plan_period="FY2024",
+            )
+        )
+    assert parsed.raw is not None
+    facts_2024, _ = extract_funded_and_actuarial_metrics(
+        plan_id="T",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    facts_2023, _ = extract_funded_and_actuarial_metrics(
+        plan_id="T",
+        plan_period="FY2023",
+        raw=parsed.raw,
+    )
+    assert {f.metric_name: f.normalized_value for f in facts_2024}["funded_ratio"] == pytest.approx(
+        0.81
+    )
+    assert {f.metric_name: f.normalized_value for f in facts_2023}["funded_ratio"] == pytest.approx(
+        0.77
+    )
+
+
+def test_deliberate_break_collapsed_heading_row_picks_older_year_first_value() -> None:
+    """Pre-#1151: collapsed multi-space rows fell back to the first matched value (2023 column)."""
+    collapsed = "Funded ratio 77.0% 81.0%"
+    metric_like = _metric_like_row_from_line(collapsed)
+    assert metric_like is not None
+    assert metric_like[1] == "77.0%"
+
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=[
+            "Fiscal year   2023   2024",
+            "Funded ratio   77.0%   81.0%",
+        ],
+        target_year="2024",
+    )
+    assert rows[0]["value"] == "81.0%"
+    assert rows[0]["2023"] == "77.0%"
+    assert rows[0]["2024"] == "81.0%"
+
+
+def test_deliberate_break_collapsed_separators_ignore_target_year_yields_wrong_fy2024_ratio(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Simulate pre-#1151 whitespace collapse + no period-aware column pick (FY2024 -> 0.77)."""
+
+    original_extract_table_rows = pdf_pipeline._extract_table_rows
+
+    def broken_extract_table_rows(
+        *,
+        page_number: int,
+        lines: Sequence[str],
+        target_year: str | None = None,
+    ) -> list[dict[str, str]]:
+        collapsed_lines = [" ".join(line.split()) for line in lines]
+        return original_extract_table_rows(
+            page_number=page_number,
+            lines=collapsed_lines,
+            target_year=None,
+        )
+
+    monkeypatch.setattr(pdf_pipeline, "_extract_table_rows", broken_extract_table_rows)
+
+    space_aligned_pdf = tmp_path / "deliberate_break_heading.pdf"
+    space_aligned_pdf.write_bytes(
+        _build_text_pdf(
+            [
+                "Schedule (in thousands)",
+                "Fiscal year   2023   2024",
+                "Funded ratio   77.0%   81.0%",
+                "AAL   $480,000   $500,000",
+                "AVA   $369,600   $405,000",
+                "Discount rate   7.00%   6.75%",
+                "Employer contribution rate   13.9%   14.2%",
+                "Employee contribution rate   7.5%   7.5%",
+                "Participant count   21,100   21,408",
+            ]
+        )
+    )
+
+    artifacts = run_one_pdf_pilot(
+        pilot_input=resolve_one_pdf_pilot_input(
+            pdf_path=space_aligned_pdf,
+            plan_id="T",
+            plan_period="FY2024",
+            effective_date="2024-06-30",
+            ingestion_date="2026-12-24",
+            default_money_unit_scale="thousand_usd",
+        ),
+        output_root=tmp_path / "deliberate_break_out",
+        run_id="deliberate_break_heading",
+    )
+    stored_rows = json.loads(
+        Path(artifacts["staging_core_metrics_json"]).read_text(encoding="utf-8")
+    )
+    by_metric = {row["metric_name"]: row["normalized_value"] for row in stored_rows}
+    assert by_metric["funded_ratio"] == pytest.approx(0.77)
+
+
+def test_multiline_header_incomplete_row_does_not_invent_missing_year_and_resets_after_text() -> (
+    None
+):
+    rows = _extract_table_rows(
+        page_number=4,
+        lines=[
+            "Fiscal year   2023   2024",
+            "Funded ratio   77.0%",
+            "Notes to financial statements describe assumptions.",
+            "Discount rate | 6.75%",
+        ],
+    )
+    assert rows == [
+        {
+            "label": "Funded ratio",
+            "value": "77.0%",
+            "evidence_ref": "p.4#table",
+            "complex_table": "true",
+            "header_depth": "2",
+            "2023": "77.0%",
+        },
+        {
+            "label": "Discount rate",
+            "value": "6.75%",
+            "evidence_ref": "p.4#table",
+        },
+    ]
