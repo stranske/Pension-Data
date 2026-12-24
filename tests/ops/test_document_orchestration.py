@@ -637,6 +637,42 @@ def test_null_date_required_fields_fail_discovery_without_state_or_publish_side_
 
 
 @pytest.mark.none_discovery_regression
+@pytest.mark.parametrize("field", ("mime_type", "fetched_at"))
+def test_null_metadata_required_fields_fail_discovery_without_state_or_publish_side_effects(
+    field: str,
+) -> None:
+    """#1147: every required string field must fail discovery when set to None."""
+    before = DocumentOrchestrationState()
+    invalid = replace(
+        _job(
+            source_url="https://example.org/ca-2024-bad-metadata.pdf",
+            fetched_at="2026-03-12T00:00:00Z",
+            source_document_id="doc:ca:2024:bad-metadata",
+            content=b"doc-bad-metadata",
+        ),
+        **{field: cast(str, None)},
+    )
+    ledger, after, artifacts = run_document_orchestration(
+        documents=[invalid],
+        parser=_parser,
+        state=before,
+        run_id=f"run-null-{field}",
+        max_retries_per_stage=1,
+    )
+
+    discovery = _discovery_metric(ledger)
+    assert discovery.status != "ok"
+    assert discovery.status == "error"
+    assert discovery.error_count == 1
+    assert ledger.failures[0].stage == "discovery"
+    assert field in ledger.failures[0].message
+    assert after.artifact_records == before.artifact_records
+    assert after.published_fact_ids == before.published_fact_ids
+    assert artifacts == {}
+    assert artifacts.get("published_rows", []) == []
+
+
+@pytest.mark.none_discovery_regression
 def test_null_source_document_id_leaves_artifact_records_unchanged() -> None:
     before = DocumentOrchestrationState()
     invalid = replace(
