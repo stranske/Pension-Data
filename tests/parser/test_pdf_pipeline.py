@@ -423,10 +423,14 @@ def test_two_column_positioned_pdf_parses_combined_fixture() -> None:
     _assert_two_column_pdf_parses(TWO_COLUMN_POSITIONED_FIXTURE.read_bytes())
 
 
+@pytest.mark.parametrize(("variant_name", "page_index"), _TWO_COLUMN_SPACING_VARIANTS)
 def test_two_column_positioned_pdf_plain_extract_text_misses_all_metrics(
     monkeypatch: pytest.MonkeyPatch,
+    variant_name: str,
+    page_index: int,
 ) -> None:
     """Plain pypdf column splits must not parse until line recovery runs (pypdf 6.x guard)."""
+    del variant_name
     pytest.importorskip("doc_lineage")
     from pension_data.parser import pdf_pipeline as pdf_pipeline_module
 
@@ -435,8 +439,9 @@ def test_two_column_positioned_pdf_plain_extract_text_misses_all_metrics(
         "extract_pypdf_page_text",
         lambda page: page.extract_text() or "",
     )
-    pdf_bytes = _single_page_pdf_bytes(TWO_COLUMN_POSITIONED_FIXTURE, 0)
+    pdf_bytes = _single_page_pdf_bytes(TWO_COLUMN_POSITIONED_FIXTURE, page_index)
     result = parse_pdf_to_funded_input(_base_input(pdf_bytes=pdf_bytes))
+    assert len(FUNDED_ACTUARIAL_REQUIRED_METRICS) == 7
     assert result.missing_metrics == FUNDED_ACTUARIAL_REQUIRED_METRICS
 
 
