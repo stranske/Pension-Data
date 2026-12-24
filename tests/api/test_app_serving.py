@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import socket
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -167,6 +168,87 @@ def test_metric_history_route_is_authenticated(monkeypatch) -> None:
     payload = response.json()
     assert payload["total_rows"] == 1
     assert payload["rows"][0]["metric_name"] == "funded_ratio"
+
+
+def test_metric_history_supports_entity_id_with_slash(tmp_path: Path, monkeypatch) -> None:
+    output_root = tmp_path / "slash-plans"
+    slash_plan_id = "Police & Fire / Quebec"
+    multi_slash_plan_id = "ORG/PLAN/2024"
+    pilot_input_base = {
+        "pdf_path": _PILOT_FIXTURE,
+        "plan_period": "FY2024",
+        "effective_date": "2024-06-30",
+        "ingestion_date": "2026-01-01",
+        "fetched_at": "2026-01-01T00:00:00Z",
+    }
+    slash_result = run_one_pdf_pilot(
+        pilot_input=OnePdfPilotInput(**pilot_input_base, plan_id=slash_plan_id),
+        output_root=output_root,
+        run_id="slash-plan",
+    )
+    multi_slash_result = run_one_pdf_pilot(
+        pilot_input=OnePdfPilotInput(**pilot_input_base, plan_id=multi_slash_plan_id),
+        output_root=output_root,
+        run_id="multi-slash-plan",
+    )
+    slash_persisted = json.loads(
+        Path(slash_result["staging_core_metrics_json"]).read_text(encoding="utf-8")
+    )
+    multi_slash_persisted = json.loads(
+        Path(multi_slash_result["staging_core_metrics_json"]).read_text(encoding="utf-8")
+    )
+    slash_funded = next(row for row in slash_persisted if row["metric_name"] == "funded_ratio")
+    multi_slash_funded = next(
+        row for row in multi_slash_persisted if row["metric_name"] == "funded_ratio"
+    )
+
+    monkeypatch.setenv("PENSION_DATA_DATA_ZONE", "proprietary")
+    monkeypatch.setenv("PENSION_DATA_QUERY_ARTIFACT_ROOT", str(output_root))
+    client, secret = _client_with_query_key()
+    headers = {"Authorization": f"Bearer {secret}"}
+
+    unencoded = client.get(f"/api/metric-history/{slash_plan_id}", headers=headers)
+    assert unencoded.status_code == 200
+    unencoded_rows = unencoded.json()["rows"]
+    assert unencoded.json()["total_rows"] == len(unencoded_rows)
+    assert len(unencoded_rows) == len(slash_persisted)
+    funded = next(row for row in unencoded_rows if row["metric_name"] == "funded_ratio")
+    assert funded["normalized_value"] == pytest.approx(slash_funded["normalized_value"])
+    assert funded["source_document_id"] == slash_funded["source_document_id"]
+
+    encoded_path = "/api/metric-history/" + quote(slash_plan_id, safe="")
+    encoded = client.get(encoded_path, headers=headers)
+    assert encoded.status_code == 200
+    assert encoded.json()["total_rows"] == len(slash_persisted)
+    persisted_keys = {
+        (row["metric_name"], row["source_document_id"], row["plan_period"])
+        for row in slash_persisted
+    }
+    encoded_keys = {
+        (row["metric_name"], row["source_document_id"], row["plan_period"])
+        for row in encoded.json()["rows"]
+    }
+    assert encoded_keys == persisted_keys
+    unencoded_keys = {
+        (row["metric_name"], row["source_document_id"], row["plan_period"])
+        for row in unencoded_rows
+    }
+    assert unencoded_keys == persisted_keys
+
+    multi_slash = client.get(f"/api/metric-history/{multi_slash_plan_id}", headers=headers)
+    assert multi_slash.status_code == 200
+    multi_rows = multi_slash.json()["rows"]
+    assert multi_slash.json()["total_rows"] == len(multi_slash_persisted)
+    multi_funded = next(row for row in multi_rows if row["metric_name"] == "funded_ratio")
+    assert multi_funded["normalized_value"] == pytest.approx(multi_slash_funded["normalized_value"])
+
+    trailing_slash = client.get("/api/metric-history/", headers=headers)
+    assert trailing_slash.status_code != 500
+    assert trailing_slash.status_code in {404, 422}
+
+    whitespace_only = client.get("/api/metric-history/%20", headers=headers)
+    assert whitespace_only.status_code != 500
+    assert whitespace_only.status_code in {404, 422}
 
 
 def test_metric_history_serves_pilot_staging_not_hardcoded_fixture(
