@@ -538,6 +538,7 @@ def _apply_llm_provider_urls(
             monkeypatch.setenv(env_name, value)
 
 
+@pytest.mark.llm_routes
 @pytest.mark.parametrize("route", _LLM_ROUTE_PATHS)
 @pytest.mark.parametrize(
     ("openai_base_url", "anthropic_base_url"),
@@ -569,6 +570,7 @@ def test_llm_routes_are_disabled_in_proprietary_zone_without_authorized_base_url
     assert "LLM disabled in proprietary zone" in response.json()["detail"]
 
 
+@pytest.mark.llm_routes
 @pytest.mark.parametrize("route", _LLM_ROUTE_PATHS)
 @pytest.mark.parametrize(
     ("openai_base_url", "anthropic_base_url"),
