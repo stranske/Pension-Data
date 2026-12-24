@@ -94,6 +94,9 @@ where = ["src"]
 testpaths = ["tests"]
 addopts = "-v"
 pythonpath = ["src", "."]
+markers = [
+    "none_discovery_regression: #1147 required-field None discovery regression slice",
+]
 
 [tool.coverage.run]
 source = ["src"]
