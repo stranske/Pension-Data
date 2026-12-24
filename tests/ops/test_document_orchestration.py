@@ -30,7 +30,7 @@ NONE_DISCOVERY_REGRESSION_PYTEST_K = (
     "none_required or null_date or null_source or null_identity or "
     "null_required_fields or rejects_none or validate_job_items_on_main or "
     "coercion_contract or deliberate_break_pre_1146 or recorded_merged_fix_outcome or "
-    "recorded_e2e_none_effective_date"
+    "recorded_e2e_none_date"
 )
 
 
@@ -750,16 +750,17 @@ def test_null_identity_required_fields_fail_discovery_without_state_or_publish_s
 
 
 @pytest.mark.none_discovery_regression
-def test_recorded_e2e_none_effective_date_fail_before_fix_pass_after() -> None:
+@pytest.mark.parametrize("field", ("effective_date", "ingestion_date"))
+def test_recorded_e2e_none_date_fail_before_fix_pass_after(field: str) -> None:
     """Recorded #1147 outcome: pre-#1146 discovery treated None as present; main rejects it."""
     invalid = replace(
         _job(
-            source_url="https://example.org/ca-2024-recorded-e2e.pdf",
+            source_url=f"https://example.org/ca-2024-recorded-e2e-{field}.pdf",
             fetched_at="2026-03-13T00:00:00Z",
-            source_document_id="doc:ca:2024:recorded-e2e",
-            content=b"doc-recorded-e2e",
+            source_document_id=f"doc:ca:2024:recorded-e2e-{field}",
+            content=f"doc-recorded-e2e-{field}".encode(),
         ),
-        effective_date=cast(str, None),
+        **{field: cast(str, None)},
     )
     with patch.object(
         document_orchestration_module,
@@ -770,7 +771,7 @@ def test_recorded_e2e_none_effective_date_fail_before_fix_pass_after() -> None:
             documents=[invalid],
             parser=_parser,
             state=DocumentOrchestrationState(),
-            run_id="run-recorded-legacy-discovery",
+            run_id=f"run-recorded-legacy-discovery-{field}",
             max_retries_per_stage=1,
         )
     assert _discovery_metric(legacy_ledger).status == "ok"
@@ -780,7 +781,7 @@ def test_recorded_e2e_none_effective_date_fail_before_fix_pass_after() -> None:
         documents=[invalid],
         parser=_parser,
         state=before,
-        run_id="run-recorded-main-discovery",
+        run_id=f"run-recorded-main-discovery-{field}",
         max_retries_per_stage=1,
     )
     discovery = _discovery_metric(ledger)
