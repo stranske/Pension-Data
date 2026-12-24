@@ -76,3 +76,14 @@ def test_all_pyproject_dependencies_are_in_lock() -> None:
             missing.append(dependency)
 
     assert not missing, "requirements.lock is missing pinned versions for: " + ", ".join(missing)
+
+
+def test_requirements_lock_avoids_doc_lineage_pypdf_6_0_downgrade() -> None:
+    """doc_lineage extra must not resolve pypdf back to 6.0.0 in the shared lock."""
+    lock_versions = _load_lock_versions(Path("requirements.lock"))
+    pinned = lock_versions.get("pypdf")
+    assert pinned is not None, "requirements.lock should pin pypdf when doc_lineage is compiled in"
+    assert pinned != "6.0.0", (
+        "doc-lineage previously forced pypdf==6.0.0; bump the doc-lineage pin and regenerate "
+        "requirements.lock"
+    )
