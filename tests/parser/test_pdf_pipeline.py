@@ -19,6 +19,7 @@ from pension_data.parser.hybrid_backend import (
 from pension_data.parser.pdf_pipeline import (
     ParserStageOutput,
     PDFParserInput,
+    _build_text_stage,
     parse_pdf_to_funded_input,
 )
 
@@ -390,6 +391,17 @@ def _single_page_pdf_bytes(fixture_path: Path, page_index: int) -> bytes:
     buffer = BytesIO()
     writer.write(buffer)
     return buffer.getvalue()
+
+
+@pytest.mark.parametrize(("variant_name", "page_index"), _TWO_COLUMN_SPACING_VARIANTS)
+def test_build_text_stage_joins_two_column_fixture_rows(variant_name: str, page_index: int) -> None:
+    """_build_text_stage must merge positioned label/value columns into one line."""
+    del variant_name
+    pdf_bytes = _single_page_pdf_bytes(TWO_COLUMN_POSITIONED_FIXTURE, page_index)
+    stage = _build_text_stage(_base_input(pdf_bytes=pdf_bytes))
+    joined = "\n".join(stage.text_blocks).lower()
+    assert "funded ratio" in joined and "80.0%" in joined
+    assert "participant count" in joined and "132000" in joined
 
 
 def _assert_two_column_pdf_parses(pdf_bytes: bytes) -> None:
