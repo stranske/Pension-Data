@@ -13,7 +13,11 @@ from pension_data.db.models.funded_actuarial import (
     MetricExtractionMethod,
 )
 from pension_data.extract.common.evidence import table_evidence_ref, text_block_evidence_ref
-from pension_data.normalize.financial_units import UnitScale, normalize_money_to_usd
+from pension_data.normalize.financial_units import (
+    UnitScale,
+    currency_from_unit_scale,
+    normalize_money_to_usd,
+)
 from pension_data.normalize.numeric_parsing import (
     detect_money_scale as _detect_money_scale,
 )
@@ -101,14 +105,17 @@ def _normalize_metric_value(
     raw_text: str,
     raw_value: float,
     fallback_money_scale: UnitScale,
+    unit_context: str = "",
 ) -> tuple[float, float, str, str]:
     lowered = raw_text.lower()
     if metric_kind == "money":
-        scale = _detect_money_scale(raw_text, fallback=fallback_money_scale)
+        scale_context = f"{unit_context} {raw_text}".strip()
+        scale = _detect_money_scale(scale_context, fallback=fallback_money_scale)
         normalized = normalize_money_to_usd(raw_value, unit_scale=scale)
         if normalized is None:
             raise ValueError("money normalization unexpectedly returned None")
-        return raw_value, normalized, scale, "usd"
+        currency = currency_from_unit_scale(scale)
+        return raw_value, normalized, scale, currency
 
     if metric_kind == "ratio":
         if "%" in raw_text or "percent" in lowered:
@@ -134,6 +141,7 @@ def _find_candidate_in_text(
     text: str,
     evidence_ref: str,
     fallback_money_scale: UnitScale,
+    unit_context: str = "",
 ) -> _CandidateMetric | None:
     lowered = text.lower()
     if not any(alias in lowered for alias in aliases):
@@ -146,6 +154,7 @@ def _find_candidate_in_text(
         raw_text=text,
         raw_value=numeric,
         fallback_money_scale=fallback_money_scale,
+        unit_context=unit_context,
     )
     return _CandidateMetric(
         metric_name=metric_name,
@@ -166,6 +175,7 @@ def _find_candidate_in_table_row(
     aliases: tuple[str, ...],
     row: dict[str, str],
     fallback_money_scale: UnitScale,
+    unit_context: str = "",
 ) -> _CandidateMetric | None:
     label = row.get("label", "").strip().lower()
     if not label:
@@ -183,6 +193,7 @@ def _find_candidate_in_table_row(
         raw_text=value_text,
         raw_value=numeric,
         fallback_money_scale=fallback_money_scale,
+        unit_context=f"{unit_context} {label}".strip(),
     )
     evidence_ref = table_evidence_ref(row.get("evidence_ref"))
     return _CandidateMetric(
@@ -260,6 +271,7 @@ def extract_funded_and_actuarial_metrics(
     candidates_by_metric: dict[FundedActuarialMetricName, list[_CandidateMetric]] = {
         metric_name: [] for metric_name in FUNDED_ACTUARIAL_REQUIRED_METRICS
     }
+    page_money_context = " ".join(raw.text_blocks)
 
     for metric_name, (metric_kind, aliases) in _METRIC_DEFINITIONS.items():
         for index, block in enumerate(raw.text_blocks):
@@ -275,6 +287,7 @@ def extract_funded_and_actuarial_metrics(
                 text=block,
                 evidence_ref=provided_ref or text_block_evidence_ref(index),
                 fallback_money_scale=raw.default_money_unit_scale,
+                unit_context=page_money_context,
             )
             if candidate is not None:
                 candidates_by_metric[metric_name].append(candidate)
@@ -285,6 +298,7 @@ def extract_funded_and_actuarial_metrics(
                 aliases=aliases,
                 row=row,
                 fallback_money_scale=raw.default_money_unit_scale,
+                unit_context=page_money_context,
             )
             if candidate is not None:
                 candidates_by_metric[metric_name].append(candidate)
@@ -299,6 +313,23 @@ def extract_funded_and_actuarial_metrics(
         diagnostics.extend(metric_diagnostics)
         if selected is None:
             continue
+        if (
+            selected.metric_name in {"aal_usd", "ava_usd"}
+            and selected.normalized_unit is not None
+            and selected.normalized_unit != "usd"
+        ):
+            diagnostics.append(
+                ExtractionDiagnostic(
+                    code="non_usd_currency",
+                    severity="warning",
+                    metric_name=metric_name,
+                    message=(
+                        f"metric '{metric_name}' is reported in "
+                        f"{selected.normalized_unit.upper()}, not USD"
+                    ),
+                    evidence_refs=(selected.evidence_ref,),
+                )
+            )
         staging_facts.append(
             FundedActuarialStagingFact(
                 plan_id=plan_id,
