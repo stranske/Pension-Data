@@ -64,7 +64,7 @@ def currency_from_unit_scale(unit_scale: UnitScale) -> CurrencyCode:
 def replace_unit_scale_currency(unit_scale: UnitScale, *, currency: CurrencyCode) -> UnitScale:
     """Swap the currency suffix on a scale token, preserving magnitude tier."""
     if unit_scale in ("usd", "cad", "eur", "gbp"):
-        return currency  # type: ignore[return-value]
+        return currency
     prefix, _sep, _old = unit_scale.partition("_")
     if prefix in {"thousand", "million", "billion"}:
         return f"{prefix}_{currency}"  # type: ignore[return-value]
