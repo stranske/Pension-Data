@@ -544,6 +544,8 @@ def _apply_llm_provider_urls(
     ("openai_base_url", "anthropic_base_url"),
     [
         pytest.param(None, None, id="absent"),
+        pytest.param("", None, id="empty_openai"),
+        pytest.param(None, "", id="empty_anthropic"),
         pytest.param("   ", None, id="whitespace_openai"),
         pytest.param("\t\n  ", None, id="whitespace_openai_mixed"),
         pytest.param(None, "   ", id="whitespace_anthropic"),
