@@ -484,6 +484,8 @@ def test_mixed_batch_rejects_null_required_fields_without_coercion() -> None:
 
     assert mixed_ledger.status == "failed"
     discovery = next(m for m in mixed_ledger.stage_metrics if m.stage == "discovery")
+    assert discovery.status != "ok"
+    assert discovery.status == "error"
     assert discovery.error_count == 2
     discovery_failures = [f for f in mixed_ledger.failures if f.stage == "discovery"]
     assert len(discovery_failures) == 2
@@ -585,6 +587,49 @@ def test_null_source_document_id_leaves_artifact_records_unchanged() -> None:
     assert after.published_fact_ids == before.published_fact_ids
     assert artifacts == {}
     assert artifacts.get("published_rows", []) == []
+
+
+@pytest.mark.parametrize("field", ("effective_date", "ingestion_date"))
+def test_null_date_required_field_does_not_block_valid_documents_in_batch(
+    field: str,
+) -> None:
+    valid = _job(
+        source_url="https://example.org/ca-2024.pdf",
+        fetched_at="2026-03-03T00:00:00Z",
+        source_document_id="doc:ca:2024:v1",
+        content=b"doc-v1",
+    )
+    invalid = replace(
+        valid,
+        source_url=f"https://example.org/ca-2024-null-{field}.pdf",
+        fetched_at="2026-03-08T00:00:00Z",
+        source_document_id=f"doc:ca:2024:null-{field}",
+        content_bytes=f"doc-null-{field}".encode(),
+        **{field: cast(str, None)},
+    )
+    _, solo_state, solo_artifacts = _solo_valid_baseline()
+    solo_fact_ids = _published_fact_ids(solo_artifacts)
+
+    mixed_ledger, mixed_state, mixed_artifacts = run_document_orchestration(
+        documents=[invalid, valid],
+        parser=_parser,
+        state=DocumentOrchestrationState(),
+        run_id=f"run-null-mixed-date-{field}",
+        max_retries_per_stage=1,
+    )
+
+    discovery = _discovery_metric(mixed_ledger)
+    assert discovery.status != "ok"
+    assert discovery.status == "error"
+    assert discovery.error_count == 1
+    assert mixed_ledger.failures[0].stage == "discovery"
+    assert field in mixed_ledger.failures[0].message
+    assert _artifact_rows(mixed_artifacts, "published_rows") == _artifact_rows(
+        solo_artifacts, "published_rows"
+    )
+    assert _published_fact_ids(mixed_artifacts) == solo_fact_ids
+    assert mixed_state.published_fact_ids == solo_state.published_fact_ids
+    assert mixed_state.artifact_records == solo_state.artifact_records
 
 
 @pytest.mark.parametrize("field", ("plan_id", "plan_period", "source_url"))
