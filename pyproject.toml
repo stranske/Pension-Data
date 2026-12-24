@@ -94,6 +94,9 @@ where = ["src"]
 testpaths = ["tests"]
 addopts = "-v"
 pythonpath = ["src", "."]
+markers = [
+    "llm_routes: proprietary-zone LLM HTTP route serving tests (503/501 precheck)",
+]
 
 [tool.coverage.run]
 source = ["src"]

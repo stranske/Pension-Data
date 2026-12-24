@@ -43,11 +43,17 @@ setting, proprietary saved-view and metric-history requests fail closed with
 HTTP 503 rather than serving fixture data.
 
 The server binds to `127.0.0.1` by default and serves the checked-in browser
-workspace plus deterministic API routes under `/api`. In `proprietary` mode,
-LLM-backed routes stay disabled unless the provider base URL actually consumed
-by the LangChain runtime (`OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL`) points at
-an approved no-train endpoint. Use `PENSION_DATA_DATA_ZONE=fixture` only for
-synthetic/demo data.
+workspace plus deterministic API routes under `/api`. Three LLM-shaped HTTP
+routes exist (`POST /api/nl/query`, `POST /api/findings/explain`, and
+`POST /api/findings/compare`). In `PENSION_DATA_DATA_ZONE=proprietary`, they
+fail closed with HTTP 503 when neither `OPENAI_BASE_URL` nor
+`ANTHROPIC_BASE_URL` is set to a nonblank value consumed by the LangChain
+runtime (missing and whitespace-only values count as unset). Setting a base URL
+alone does not approve a provider endpoint for production use and does not
+enable LangChain chains in the serving layer: after the proprietary-zone
+precheck passes, those routes still respond with HTTP 501 because chain
+injection is not wired in `pension-data-serve`. Use `PENSION_DATA_DATA_ZONE=fixture`
+only for synthetic/demo data.
 
 For a bundle-only, zero-install real-data browser review, build a generated
 workspace bundle and serve it with the stdlib local host:
@@ -114,7 +120,10 @@ scripts/                  Utility scripts and LangChain-assisted tooling
 Two intentionally incomplete components are tracked:
 
 - A higher-quality analyst-facing UI/GUI.
-- A LangChain interaction layer for findings exploration from repo outputs.
+- A LangChain interaction layer for findings exploration from repo outputs
+  (serving-layer routes remain HTTP 501 until chains are injected; configuring
+  `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL` only clears the proprietary-zone
+  503 precheck, not endpoint approval or chain availability).
 - A packaged Mac desktop app path (scaffold now present under `apps/mac-desktop/`).
 
 See [docs/UI_LANGCHAIN_OPTIONS.md](docs/UI_LANGCHAIN_OPTIONS.md) and

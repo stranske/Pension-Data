@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import socket
 from pathlib import Path
 
 import pytest
@@ -502,15 +503,118 @@ def test_authenticated_query_reports_missing_artifact_root(monkeypatch) -> None:
     assert "PENSION_DATA_QUERY_ARTIFACT_ROOT is required" in response.json()["detail"]
 
 
+_LLM_ROUTE_PATHS = (
+    "/api/nl/query",
+    "/api/findings/explain",
+    "/api/findings/compare",
+)
+
+_LLM_NOT_IMPLEMENTED_DETAILS = {
+    "/api/nl/query": "NL chain injection is not configured in the internal serving layer",
+    "/api/findings/explain": (
+        "findings chain injection is not configured in the internal serving layer"
+    ),
+    "/api/findings/compare": (
+        "findings chain injection is not configured in the internal serving layer"
+    ),
+}
+
+_PLACEHOLDER_NO_TRAIN_BASE_URL = "http://127.0.0.1:9/placeholder-no-train"
+
+
+def _apply_llm_provider_urls(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    openai_base_url: str | None,
+    anthropic_base_url: str | None,
+) -> None:
+    for env_name, value in (
+        ("OPENAI_BASE_URL", openai_base_url),
+        ("ANTHROPIC_BASE_URL", anthropic_base_url),
+    ):
+        if value is None:
+            monkeypatch.delenv(env_name, raising=False)
+        else:
+            monkeypatch.setenv(env_name, value)
+
+
+# deliberate-break gate (issue #1144): change the expected status below from 503 to
+# 502 in test_llm_routes_are_disabled_in_proprietary_zone_without_authorized_base_url;
+# `[absent-/api/nl/query]` must fail (`503 == 502`) with no provider network calls.
+@pytest.mark.llm_routes
+@pytest.mark.parametrize("route", _LLM_ROUTE_PATHS)
+@pytest.mark.parametrize(
+    ("openai_base_url", "anthropic_base_url"),
+    [
+        pytest.param(None, None, id="absent"),
+        pytest.param("", None, id="empty_openai"),
+        pytest.param(None, "", id="empty_anthropic"),
+        pytest.param("   ", None, id="whitespace_openai"),
+        pytest.param("\t\n  ", None, id="whitespace_openai_mixed"),
+        pytest.param(None, "   ", id="whitespace_anthropic"),
+        pytest.param("   ", "   ", id="whitespace_both"),
+    ],
+)
 def test_llm_routes_are_disabled_in_proprietary_zone_without_authorized_base_url(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+    openai_base_url: str | None,
+    anthropic_base_url: str | None,
 ) -> None:
     monkeypatch.setenv("PENSION_DATA_DATA_ZONE", "proprietary")
-    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
-    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    _apply_llm_provider_urls(
+        monkeypatch,
+        openai_base_url=openai_base_url,
+        anthropic_base_url=anthropic_base_url,
+    )
     client, _ = _client_with_query_key()
 
-    response = client.post("/api/nl/query")
+    response = client.post(route)
 
     assert response.status_code == 503
     assert "LLM disabled in proprietary zone" in response.json()["detail"]
+
+
+@pytest.mark.llm_routes
+@pytest.mark.parametrize("route", _LLM_ROUTE_PATHS)
+@pytest.mark.parametrize(
+    ("openai_base_url", "anthropic_base_url"),
+    [
+        pytest.param(_PLACEHOLDER_NO_TRAIN_BASE_URL, None, id="openai_placeholder"),
+        pytest.param(None, _PLACEHOLDER_NO_TRAIN_BASE_URL, id="anthropic_placeholder"),
+        pytest.param(
+            _PLACEHOLDER_NO_TRAIN_BASE_URL,
+            _PLACEHOLDER_NO_TRAIN_BASE_URL,
+            id="both_placeholders",
+        ),
+    ],
+)
+def test_llm_routes_return_not_implemented_with_placeholder_base_url(
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+    openai_base_url: str | None,
+    anthropic_base_url: str | None,
+) -> None:
+    monkeypatch.setenv("PENSION_DATA_DATA_ZONE", "proprietary")
+    _apply_llm_provider_urls(
+        monkeypatch,
+        openai_base_url=openai_base_url,
+        anthropic_base_url=anthropic_base_url,
+    )
+
+    network_attempts = 0
+
+    def _deny_network(*args: object, **kwargs: object) -> socket.socket:
+        nonlocal network_attempts
+        del args, kwargs
+        network_attempts += 1
+        raise AssertionError("unexpected provider network call")
+
+    monkeypatch.setattr(socket, "create_connection", _deny_network)
+    client, _ = _client_with_query_key()
+
+    response = client.post(route)
+
+    assert response.status_code == 501
+    assert response.json()["detail"] == _LLM_NOT_IMPLEMENTED_DETAILS[route]
+    assert network_attempts == 0
