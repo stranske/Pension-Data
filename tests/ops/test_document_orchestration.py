@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -308,6 +309,13 @@ def test_none_required_fields_reject_not_str_coercion_contract() -> None:
     assert valid_items == []
     assert len(errors) == 1
     assert errors[0].field == "effective_date"
+
+
+def test_validate_job_items_on_main_uses_isinstance_not_str_coercion() -> None:
+    """#1147: cite the merged (#1146) discovery guard on current main."""
+    source = inspect.getsource(document_orchestration_module._validate_job_items)
+    assert "isinstance(value, str)" in source
+    assert "str(getattr(item, field_name))" not in source
 
 
 @pytest.mark.parametrize("valid_first", [True, False])
