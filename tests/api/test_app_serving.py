@@ -538,6 +538,9 @@ def _apply_llm_provider_urls(
             monkeypatch.setenv(env_name, value)
 
 
+# deliberate-break gate (issue #1144): change the expected status below from 503 to
+# 502 in test_llm_routes_are_disabled_in_proprietary_zone_without_authorized_base_url;
+# `[absent-/api/nl/query]` must fail (`503 == 502`) with no provider network calls.
 @pytest.mark.llm_routes
 @pytest.mark.parametrize("route", _LLM_ROUTE_PATHS)
 @pytest.mark.parametrize(
