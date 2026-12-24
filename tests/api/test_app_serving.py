@@ -245,6 +245,14 @@ def test_metric_history_supports_entity_id_with_slash(tmp_path: Path, monkeypatc
     assert multi_slash.status_code == 200
     multi_rows = multi_slash.json()["rows"]
     assert multi_slash.json()["total_rows"] == len(multi_slash_persisted)
+    multi_slash_persisted_keys = {
+        (row["metric_name"], row["source_document_id"], row["plan_period"])
+        for row in multi_slash_persisted
+    }
+    multi_slash_keys = {
+        (row["metric_name"], row["source_document_id"], row["plan_period"]) for row in multi_rows
+    }
+    assert multi_slash_keys == multi_slash_persisted_keys
     multi_funded = next(row for row in multi_rows if row["metric_name"] == "funded_ratio")
     assert multi_funded["normalized_value"] == pytest.approx(multi_slash_funded["normalized_value"])
 
