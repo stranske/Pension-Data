@@ -29,7 +29,8 @@ from pension_data.ops.document_orchestration import (
 NONE_DISCOVERY_REGRESSION_PYTEST_K = (
     "none_required or null_date or null_source or null_identity or "
     "null_required_fields or rejects_none or validate_job_items_on_main or "
-    "coercion_contract or deliberate_break_pre_1146 or recorded_merged_fix_outcome"
+    "coercion_contract or deliberate_break_pre_1146 or recorded_merged_fix_outcome or "
+    "recorded_e2e_none_effective_date"
 )
 
 
@@ -698,6 +699,94 @@ def test_null_source_document_id_leaves_artifact_records_unchanged() -> None:
     assert discovery.error_count == 1
     assert ledger.failures[0].stage == "discovery"
     assert "source_document_id" in ledger.failures[0].message
+    assert after.artifact_records == before.artifact_records
+    assert after.published_fact_ids == before.published_fact_ids
+    assert artifacts == {}
+    assert artifacts.get("published_rows", []) == []
+
+
+@pytest.mark.none_discovery_regression
+@pytest.mark.parametrize("field", ("plan_id", "plan_period", "source_url"))
+def test_null_identity_required_fields_fail_discovery_without_state_or_publish_side_effects(
+    field: str,
+) -> None:
+    """#1147: identity fields with None must fail discovery without mutating orchestration state."""
+    before = DocumentOrchestrationState()
+    overrides: dict[str, object] = {
+        "fetched_at": "2026-03-13T00:00:00Z",
+        "source_document_id": f"doc:ca:2024:null-identity-{field}",
+        "content_bytes": f"doc-null-identity-{field}".encode(),
+        field: cast(str, None),
+    }
+    if field != "source_url":
+        overrides["source_url"] = f"https://example.org/ca-2024-null-identity-{field}.pdf"
+    invalid = replace(
+        _job(
+            source_url="https://example.org/ca-2024-null-identity.pdf",
+            fetched_at="2026-03-12T00:00:00Z",
+            source_document_id="doc:ca:2024:null-identity",
+            content=b"doc-null-identity",
+        ),
+        **overrides,
+    )
+    ledger, after, artifacts = run_document_orchestration(
+        documents=[invalid],
+        parser=_parser,
+        state=before,
+        run_id=f"run-null-identity-{field}",
+        max_retries_per_stage=1,
+    )
+
+    discovery = _discovery_metric(ledger)
+    assert discovery.status != "ok"
+    assert discovery.status == "error"
+    assert discovery.error_count == 1
+    assert ledger.failures[0].stage == "discovery"
+    assert field in ledger.failures[0].message
+    assert after.artifact_records == before.artifact_records
+    assert after.published_fact_ids == before.published_fact_ids
+    assert artifacts == {}
+    assert artifacts.get("published_rows", []) == []
+
+
+@pytest.mark.none_discovery_regression
+def test_recorded_e2e_none_effective_date_fail_before_fix_pass_after() -> None:
+    """Recorded #1147 outcome: pre-#1146 discovery treated None as present; main rejects it."""
+    invalid = replace(
+        _job(
+            source_url="https://example.org/ca-2024-recorded-e2e.pdf",
+            fetched_at="2026-03-13T00:00:00Z",
+            source_document_id="doc:ca:2024:recorded-e2e",
+            content=b"doc-recorded-e2e",
+        ),
+        effective_date=cast(str, None),
+    )
+    with patch.object(
+        document_orchestration_module,
+        "_validate_job_items",
+        _validate_job_items_pre_1146_str_coercion,
+    ):
+        legacy_ledger, _, _ = run_document_orchestration(
+            documents=[invalid],
+            parser=_parser,
+            state=DocumentOrchestrationState(),
+            run_id="run-recorded-legacy-discovery",
+            max_retries_per_stage=1,
+        )
+    assert _discovery_metric(legacy_ledger).status == "ok"
+
+    before = DocumentOrchestrationState()
+    ledger, after, artifacts = run_document_orchestration(
+        documents=[invalid],
+        parser=_parser,
+        state=before,
+        run_id="run-recorded-main-discovery",
+        max_retries_per_stage=1,
+    )
+    discovery = _discovery_metric(ledger)
+    assert discovery.status != "ok"
+    assert discovery.status == "error"
+    assert discovery.error_count == 1
     assert after.artifact_records == before.artifact_records
     assert after.published_fact_ids == before.published_fact_ids
     assert artifacts == {}
