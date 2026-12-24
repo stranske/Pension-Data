@@ -229,7 +229,14 @@ _JOB_ITEM_REQUIRED_FIELDS: tuple[str, ...] = (
 
 
 def _validation_document_key(item: SourceDocumentJobItem) -> str | None:
-    if not item.plan_id.strip() or not item.plan_period.strip() or not item.source_url.strip():
+    if (
+        not isinstance(item.plan_id, str)
+        or not item.plan_id.strip()
+        or not isinstance(item.plan_period, str)
+        or not item.plan_period.strip()
+        or not isinstance(item.source_url, str)
+        or not item.source_url.strip()
+    ):
         return None
     return _document_key(item)
 
@@ -242,7 +249,8 @@ def _validate_job_items(
     for index, item in enumerate(items):
         missing_field: str | None = None
         for field_name in _JOB_ITEM_REQUIRED_FIELDS:
-            if not str(getattr(item, field_name)).strip():
+            value = getattr(item, field_name)
+            if not isinstance(value, str) or not value.strip():
                 missing_field = field_name
                 break
         if missing_field is not None:

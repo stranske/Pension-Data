@@ -6,6 +6,7 @@ import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
+from typing import cast
 from unittest.mock import patch
 
 import pytest
@@ -394,6 +395,65 @@ def test_mixed_batch_continues_valid_items_when_one_has_blank_source_document_id
         "component_coverage_reports": [],
     }
     assert _published_fact_ids(retry_artifacts) == []
+
+
+def test_mixed_batch_rejects_null_required_fields_without_coercion() -> None:
+    valid = _job(
+        source_url="https://example.org/ca-2024.pdf",
+        fetched_at="2026-03-03T00:00:00Z",
+        source_document_id="doc:ca:2024:v1",
+        content=b"doc-v1",
+    )
+    null_source_id = replace(
+        valid,
+        source_url="https://example.org/ca-2024-other.pdf",
+        fetched_at="2026-03-04T00:00:00Z",
+        source_document_id=cast(str, None),
+        content_bytes=b"doc-other",
+    )
+    null_plan_id = replace(
+        valid,
+        source_url="https://example.org/ca-2024-third.pdf",
+        fetched_at="2026-03-05T00:00:00Z",
+        plan_id=cast(str, None),
+        content_bytes=b"doc-third",
+    )
+
+    solo_ledger, solo_state, solo_artifacts = run_document_orchestration(
+        documents=[valid],
+        parser=_parser,
+        state=DocumentOrchestrationState(),
+        run_id="run-null-solo",
+        max_retries_per_stage=1,
+    )
+    assert solo_ledger.status == "success"
+    solo_fact_ids = _published_fact_ids(solo_artifacts)
+    assert len(solo_fact_ids) == 14
+
+    mixed_ledger, mixed_state, mixed_artifacts = run_document_orchestration(
+        documents=[null_source_id, valid, null_plan_id],
+        parser=_parser,
+        state=DocumentOrchestrationState(),
+        run_id="run-null-mixed",
+        max_retries_per_stage=1,
+    )
+
+    assert mixed_ledger.status == "failed"
+    discovery = next(m for m in mixed_ledger.stage_metrics if m.stage == "discovery")
+    assert discovery.error_count == 2
+    discovery_failures = [f for f in mixed_ledger.failures if f.stage == "discovery"]
+    assert len(discovery_failures) == 2
+    assert discovery_failures[0].message == "index=0 missing required field: source_document_id"
+    assert discovery_failures[0].document_key == (
+        "CA-PERS|FY2024|https://example.org/ca-2024-other.pdf"
+    )
+    assert discovery_failures[1].message == "index=2 missing required field: plan_id"
+    assert discovery_failures[1].document_key is None
+    assert _artifact_rows(mixed_artifacts, "published_rows") == _artifact_rows(
+        solo_artifacts, "published_rows"
+    )
+    assert _published_fact_ids(mixed_artifacts) == solo_fact_ids
+    assert mixed_state.published_fact_ids == solo_state.published_fact_ids
 
 
 def test_all_invalid_batch_fails_at_discovery_without_publishing() -> None:
