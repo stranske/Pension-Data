@@ -15,7 +15,9 @@ import pension_data.ops.document_orchestration as document_orchestration_module
 from pension_data.extract.actuarial.metrics import RawFundedActuarialInput
 from pension_data.ingest.artifacts import RawArtifactRecord
 from pension_data.ops.document_orchestration import (
+    DocumentOrchestrationLedger,
     DocumentOrchestrationState,
+    OrchestrationStageMetric,
     SourceDocumentJobItem,
     run_document_orchestration,
 )
@@ -454,6 +456,129 @@ def test_mixed_batch_rejects_null_required_fields_without_coercion() -> None:
     )
     assert _published_fact_ids(mixed_artifacts) == solo_fact_ids
     assert mixed_state.published_fact_ids == solo_state.published_fact_ids
+
+
+def _discovery_metric(ledger: DocumentOrchestrationLedger) -> OrchestrationStageMetric:
+    return next(metric for metric in ledger.stage_metrics if metric.stage == "discovery")
+
+
+def _solo_valid_baseline() -> (
+    tuple[DocumentOrchestrationLedger, DocumentOrchestrationState, dict[str, object]]
+):
+    valid = _job(
+        source_url="https://example.org/ca-2024.pdf",
+        fetched_at="2026-03-03T00:00:00Z",
+        source_document_id="doc:ca:2024:v1",
+        content=b"doc-v1",
+    )
+    ledger, state, artifacts = run_document_orchestration(
+        documents=[valid],
+        parser=_parser,
+        state=DocumentOrchestrationState(),
+        run_id="run-null-baseline",
+        max_retries_per_stage=1,
+    )
+    assert ledger.status == "success"
+    return ledger, state, artifacts
+
+
+@pytest.mark.parametrize("field", ("effective_date", "ingestion_date"))
+def test_null_date_required_fields_fail_discovery_without_state_or_publish_side_effects(
+    field: str,
+) -> None:
+    """Regression for #1143/#1146: str(None) used to coerce to a non-empty string at discovery."""
+    before = DocumentOrchestrationState()
+    invalid = replace(
+        _job(
+            source_url="https://example.org/ca-2024-bad-dates.pdf",
+            fetched_at="2026-03-06T00:00:00Z",
+            source_document_id="doc:ca:2024:bad-dates",
+            content=b"doc-bad-dates",
+        ),
+        **{field: cast(str, None)},
+    )
+    ledger, after, artifacts = run_document_orchestration(
+        documents=[invalid],
+        parser=_parser,
+        state=before,
+        run_id=f"run-null-{field}",
+        max_retries_per_stage=1,
+    )
+
+    discovery = _discovery_metric(ledger)
+    assert discovery.status == "error"
+    assert discovery.error_count == 1
+    assert ledger.failures[0].stage == "discovery"
+    assert field in ledger.failures[0].message
+    assert after.artifact_records == before.artifact_records
+    assert after.published_fact_ids == before.published_fact_ids
+    assert artifacts == {}
+
+
+def test_null_source_document_id_leaves_artifact_records_unchanged() -> None:
+    before = DocumentOrchestrationState()
+    invalid = replace(
+        _job(
+            source_url="https://example.org/ca-2024-null-id.pdf",
+            fetched_at="2026-03-07T00:00:00Z",
+            source_document_id="doc:ca:2024:null-id",
+            content=b"doc-null-id",
+        ),
+        source_document_id=cast(str, None),
+    )
+    ledger, after, artifacts = run_document_orchestration(
+        documents=[invalid],
+        parser=_parser,
+        state=before,
+        run_id="run-null-source-document-id",
+        max_retries_per_stage=1,
+    )
+
+    discovery = _discovery_metric(ledger)
+    assert discovery.status == "error"
+    assert after.artifact_records == before.artifact_records
+    assert after.published_fact_ids == before.published_fact_ids
+    assert artifacts == {}
+
+
+@pytest.mark.parametrize("field", ("plan_id", "plan_period", "source_url"))
+def test_null_identity_required_field_does_not_block_valid_documents_in_batch(
+    field: str,
+) -> None:
+    valid = _job(
+        source_url="https://example.org/ca-2024.pdf",
+        fetched_at="2026-03-03T00:00:00Z",
+        source_document_id="doc:ca:2024:v1",
+        content=b"doc-v1",
+    )
+    invalid_overrides: dict[str, object] = {
+        "fetched_at": "2026-03-08T00:00:00Z",
+        "source_document_id": f"doc:ca:2024:null-{field}",
+        "content_bytes": f"doc-null-{field}".encode(),
+        field: cast(str, None),
+    }
+    if field != "source_url":
+        invalid_overrides["source_url"] = f"https://example.org/ca-2024-null-{field}.pdf"
+    invalid = replace(valid, **invalid_overrides)
+    _, solo_state, solo_artifacts = _solo_valid_baseline()
+    solo_fact_ids = _published_fact_ids(solo_artifacts)
+
+    mixed_ledger, mixed_state, mixed_artifacts = run_document_orchestration(
+        documents=[invalid, valid],
+        parser=_parser,
+        state=DocumentOrchestrationState(),
+        run_id=f"run-null-mixed-{field}",
+        max_retries_per_stage=1,
+    )
+
+    discovery = _discovery_metric(mixed_ledger)
+    assert discovery.status == "error"
+    assert discovery.error_count == 1
+    assert mixed_ledger.failures[0].stage == "discovery"
+    assert field in mixed_ledger.failures[0].message
+    assert _published_fact_ids(mixed_artifacts) == solo_fact_ids
+    assert mixed_state.published_fact_ids == solo_state.published_fact_ids
+    assert mixed_state.artifact_records == solo_state.artifact_records
 
 
 def test_all_invalid_batch_fails_at_discovery_without_publishing() -> None:
