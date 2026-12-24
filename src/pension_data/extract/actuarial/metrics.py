@@ -78,6 +78,8 @@ class RawFundedActuarialInput:
     # Parallel to `text_blocks`: the money unit declared by the enclosing table/page
     # heading for each block, or None when no heading declared one.
     text_block_money_scales: tuple[UnitScale | None, ...] = ()
+    # The parser has already resolved heading scope for every row and text block.
+    money_scales_are_page_scoped: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -387,7 +389,9 @@ def extract_funded_and_actuarial_metrics(
         metric_name: [] for metric_name in FUNDED_ACTUARIAL_REQUIRED_METRICS
     }
     page_money_context = " ".join(raw.text_blocks)
-    document_heading_money_scale = _document_heading_money_scale(raw.text_blocks)
+    document_heading_money_scale = (
+        None if raw.money_scales_are_page_scoped else _document_heading_money_scale(raw.text_blocks)
+    )
     target_year = extract_plan_period_year(plan_period)
 
     for metric_name, (metric_kind, aliases) in _METRIC_DEFINITIONS.items():

@@ -327,11 +327,16 @@ def _page_line_money_scales(lines: Sequence[str]) -> list[UnitScale | None]:
     scales: list[UnitScale | None] = []
     current: UnitScale | None = None
     declared: list[UnitScale] = []
+    previous_unmatched_line = ""
     for line in lines:
         heading_scale = detect_heading_money_scale(line)
+        if heading_scale is None and previous_unmatched_line:
+            # PDF text extraction can wrap the unit phrase itself onto a second line.
+            heading_scale = detect_heading_money_scale(f"{previous_unmatched_line} {line}")
         if heading_scale is not None:
             current = heading_scale
             declared.append(heading_scale)
+        previous_unmatched_line = line if heading_scale is None else ""
         scales.append(current)
     if declared and len(set(declared)) == 1:
         return [scale or declared[0] for scale in scales]
@@ -509,6 +514,7 @@ def _evaluate_stage(
         table_rows=tuple(dict(row) for row in output.table_rows),
         text_block_evidence_refs=output.text_block_evidence_refs,
         text_block_money_scales=output.text_block_money_scales,
+        money_scales_are_page_scoped=True,
     )
     facts, _diagnostics = extract_funded_and_actuarial_metrics(
         plan_id="parser_probe",

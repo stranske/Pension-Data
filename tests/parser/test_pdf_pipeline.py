@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from pension_data.extract.actuarial.metrics import extract_funded_and_actuarial_metrics
 from pension_data.parser.hybrid_backend import (
     BackendMetricValue,
@@ -431,6 +433,59 @@ def test_table_primary_rows_carry_page_heading_money_unit() -> None:
     assert metrics["aal_usd"].normalized_value == 612_345_000.0
     assert metrics["ava_usd"].normalized_value == 510_000_000.0
     assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
+
+
+@pytest.mark.parametrize(
+    "heading_lines",
+    [
+        (b"Funding progress (in", b"thousands)"),
+        (b"Funding progress", b"($ in", b"000s)"),
+    ],
+)
+def test_table_primary_carries_money_unit_from_wrapped_heading(
+    heading_lines: tuple[bytes, ...],
+) -> None:
+    pdf = _units_pdf(*heading_lines, b"AAL $612,345", b"AVA $510,000")
+
+    parser_result = parse_pdf_to_funded_input(_base_input(pdf_bytes=pdf))
+    assert parser_result.stage_name == "table_primary"
+    assert parser_result.raw is not None
+    assert _table_value(parser_result.raw.table_rows, "AAL")["money_unit_scale"] == "thousand_usd"
+
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p", plan_period="FY2024", raw=parser_result.raw
+    )
+    aal = next(item for item in facts if item.metric_name == "aal_usd")
+    assert aal.as_reported_unit == "thousand_usd"
+    assert aal.normalized_value == 612_345_000.0
+    assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
+
+
+@pytest.mark.parametrize(
+    ("aal_line", "ava_line", "stage"),
+    [
+        (b"AAL $612,345", b"AVA $5", "table_primary"),
+        (b"AAL was $612,345.", b"AVA was $5.", "text_fallback"),
+    ],
+)
+def test_money_unit_from_one_page_does_not_scale_another_page(
+    aal_line: bytes, ava_line: bytes, stage: str
+) -> None:
+    pdf = _units_pdf(b"Thousands of dollars", aal_line, b"%%Page: 2 2", ava_line)
+
+    parser_result = parse_pdf_to_funded_input(_base_input(pdf_bytes=pdf))
+    assert parser_result.stage_name == stage
+    assert parser_result.raw is not None
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p", plan_period="FY2024", raw=parser_result.raw
+    )
+    metrics = {item.metric_name: item for item in facts}
+    assert metrics["aal_usd"].normalized_value == 612_345_000.0
+    assert metrics["ava_usd"].as_reported_unit == "million_usd"
+    assert metrics["ava_usd"].normalized_value == 5_000_000.0
+    warnings = [item for item in diagnostics if item.code == "money_unit_assumed"]
+    assert [item.metric_name for item in warnings] == ["ava_usd"]
+    assert warnings[0].severity == "warning"
 
 
 def test_heading_money_unit_is_scoped_to_its_page_and_following_lines() -> None:
