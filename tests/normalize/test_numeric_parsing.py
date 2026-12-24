@@ -59,3 +59,23 @@ def test_detect_money_scale_handles_adjacent_abbreviations() -> None:
     assert detect_money_scale("$1bn", fallback="million_usd") == "billion_usd"
     assert detect_money_scale("$5mm", fallback="thousand_usd") == "million_usd"
     assert detect_money_scale("$7k", fallback="million_usd") == "thousand_usd"
+
+
+def test_detect_money_scale_uses_magnitude_hint_over_page_context() -> None:
+    page = "AAL $600 million AVA $0.5 billion"
+    assert (
+        detect_money_scale(
+            page,
+            fallback="million_usd",
+            magnitude_hint="$600 million",
+        )
+        == "million_usd"
+    )
+    assert (
+        detect_money_scale(
+            page,
+            fallback="million_usd",
+            magnitude_hint="$0.5 billion",
+        )
+        == "billion_usd"
+    )

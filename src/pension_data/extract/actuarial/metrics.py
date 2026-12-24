@@ -106,11 +106,16 @@ def _normalize_metric_value(
     raw_value: float,
     fallback_money_scale: UnitScale,
     unit_context: str = "",
+    magnitude_hint: str | None = None,
 ) -> tuple[float, float, str, str]:
     lowered = raw_text.lower()
     if metric_kind == "money":
         scale_context = f"{unit_context} {raw_text}".strip()
-        scale = _detect_money_scale(scale_context, fallback=fallback_money_scale)
+        scale = _detect_money_scale(
+            scale_context,
+            fallback=fallback_money_scale,
+            magnitude_hint=magnitude_hint if magnitude_hint is not None else raw_text,
+        )
         normalized = normalize_money_to_usd(raw_value, unit_scale=scale)
         if normalized is None:
             raise ValueError("money normalization unexpectedly returned None")
@@ -194,6 +199,7 @@ def _find_candidate_in_table_row(
         raw_value=numeric,
         fallback_money_scale=fallback_money_scale,
         unit_context=f"{unit_context} {label}".strip(),
+        magnitude_hint=value_text,
     )
     evidence_ref = table_evidence_ref(row.get("evidence_ref"))
     return _CandidateMetric(

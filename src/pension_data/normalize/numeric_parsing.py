@@ -112,10 +112,21 @@ def detect_currency(text: str, *, fallback: CurrencyCode = "usd") -> CurrencyCod
     return fallback
 
 
-def detect_money_scale(text: str, *, fallback: UnitScale) -> UnitScale:
-    """Infer the money unit scale (magnitude tier and currency) from nearby text."""
+def detect_money_scale(
+    text: str,
+    *,
+    fallback: UnitScale,
+    magnitude_hint: str | None = None,
+) -> UnitScale:
+    """Infer the money unit scale (magnitude tier and currency) from nearby text.
+
+    ``text`` may include page or table headings for currency detection. Pass
+    ``magnitude_hint`` when a wider context would pick up a different row's
+    billion/million/thousand keyword (for example AVA in billions beside AAL in
+    millions on the same page).
+    """
     currency = detect_currency(text, fallback=currency_from_unit_scale(fallback))
-    lowered = text.lower()
+    lowered = (magnitude_hint if magnitude_hint is not None else text).lower()
     if "billion" in lowered or _BILLION_ABBREVIATION_PATTERN.search(lowered):
         return replace_unit_scale_currency("billion_usd", currency=currency)
     if "million" in lowered or _MILLION_ABBREVIATION_PATTERN.search(lowered):
