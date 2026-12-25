@@ -103,7 +103,8 @@ def _decode_pdf_string_token(token: str) -> str:
                     break
                 octal_digits.append(digit)
                 index += 1
-            decoded_chars.append(chr(int("".join(octal_digits), 8)))
+            octal_byte = int("".join(octal_digits), 8) & 0xFF
+            decoded_chars.append(bytes((octal_byte,)).decode("cp1252", errors="replace"))
             continue
         decoded_chars.append(escape)
         index += 1
@@ -511,7 +512,7 @@ def _build_text_stage(input_payload: PDFParserInput) -> ParserStageOutput:
         page_texts = ()
 
     if not any(text.strip() for text in page_texts):
-        decoded = input_payload.pdf_bytes.decode("latin-1", errors="ignore")
+        decoded = input_payload.pdf_bytes.decode("cp1252", errors="replace")
         page_texts = _split_pages(decoded)
 
     output = _extract_text_and_tables(

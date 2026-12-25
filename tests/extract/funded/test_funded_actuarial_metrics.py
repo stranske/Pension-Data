@@ -344,6 +344,20 @@ def test_competing_narrative_currency_blocks_do_not_override_usd_metrics() -> No
         assert fact.as_reported_unit == "thousand_usd"
     assert not any(diag.code == "non_usd_currency" for diag in text_diagnostics)
 
+    inline_facts, inline_diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_text_raw(
+            "Actuarial accrued liability was $900,000 thousand, with EUR 50 million exposure.",
+            "Actuarial value of assets $810,000 thousand\nForeign currency exposure: Canadian dollars",
+        ),
+    )
+    for metric_name in ("aal_usd", "ava_usd"):
+        fact = next(item for item in inline_facts if item.metric_name == metric_name)
+        assert fact.normalized_unit == "usd"
+        assert fact.as_reported_unit == "thousand_usd"
+    assert not any(diag.code == "non_usd_currency" for diag in inline_diagnostics)
+
 
 def test_extraction_is_deterministic_for_same_input_payload() -> None:
     fixture = _load_fixture()["table_layout_complete"]

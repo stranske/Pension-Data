@@ -20,10 +20,16 @@ from pension_data.normalize.financial_units import (
     normalize_money_to_usd,
 )
 from pension_data.normalize.numeric_parsing import (
+    NUMBER_PATTERN as _NUMBER_PATTERN,
+)
+from pension_data.normalize.numeric_parsing import (
     detect_money_scale as _detect_money_scale,
 )
 from pension_data.normalize.numeric_parsing import (
     extract_money_unit_context as _extract_money_unit_context,
+)
+from pension_data.normalize.numeric_parsing import (
+    is_year_like_token as _is_year_like_token,
 )
 from pension_data.normalize.numeric_parsing import (
     parse_numeric_token as _parse_numeric_token,
@@ -39,6 +45,13 @@ PARSER_VERSION = "funded_actuarial_v1"
 _VALUE_TOLERANCE = 1e-9
 _YEAR_KEY_PATTERN = re.compile(r"(?:19|20)\d{2}")
 _YEAR_TOKEN_PATTERN = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
+_VALUE_TRAILING_UNIT_PATTERN = re.compile(
+    r"^(?:\s*(?:thousands?|millions?|billions?|bn|mm|k)\b)?"
+    r"(?:\s+(?:of\s+)?(?:canadian\s+dollars?|u\.?s\.?\s+dollars?|dollars?|"
+    r"euros?|pounds?\s+sterling|cad|eur|gbp|usd)\b"
+    r"|\s*\(\s*(?:cad|eur|gbp|usd|c\$|us\$|\$|€|£)\s*\))?",
+    re.IGNORECASE,
+)
 
 _METRIC_DEFINITIONS: dict[FundedActuarialMetricName, tuple[ParserMetricKind, tuple[str, ...]]] = {
     "funded_ratio": ("ratio", ("funded ratio", "funding ratio")),
@@ -77,6 +90,20 @@ class _CandidateMetric:
     evidence_ref: str
 
 
+def _local_money_value_span(window: str) -> str:
+    """Return the portion of ``window`` up through the matched number and its unit suffix."""
+    for match in _NUMBER_PATTERN.finditer(window):
+        token = match.group(0)
+        if _is_year_like_token(token):
+            continue
+        if _parse_numeric_token(token, skip_year_like=False) is None:
+            continue
+        trailing = _VALUE_TRAILING_UNIT_PATTERN.match(window[match.end() :])
+        end_index = match.end() + (trailing.end() if trailing is not None else 0)
+        return window[:end_index]
+    return window
+
+
 def _extract_numeric_and_window_after_alias(
     *, text: str, aliases: tuple[str, ...]
 ) -> tuple[float, str, str] | None:
@@ -96,12 +123,13 @@ def _extract_numeric_and_window_after_alias(
             window = _truncate_at_sentence_boundary(window)
             parsed = _parse_numeric_token(window)
             if parsed is not None:
+                local_span = _local_money_value_span(window)
                 prefix = text[:match_index]
                 sentence_start = 0
                 for boundary in re.finditer(r"(?<!\b[A-Za-z])[.;!?](?:\s|$)", prefix):
                     sentence_start = boundary.end()
-                sentence = text[sentence_start : search_start + len(window)].strip()
-                candidates.append((search_start, parsed, window, sentence))
+                clause = text[sentence_start : search_start + len(local_span)].strip()
+                candidates.append((search_start, parsed, local_span, clause))
             start_index = match_index + len(alias)
 
     if candidates:

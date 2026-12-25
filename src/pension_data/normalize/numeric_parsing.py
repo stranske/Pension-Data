@@ -29,25 +29,27 @@ _UNIT_CURRENCY_FRAGMENT = (
     r"(?:\bcanadian\s+dollars?\b|\bu\.?s\.?\s+dollars?\b|\bdollars?\b|"
     r"\beuros?\b|\bpounds?\s+sterling\b|\bcad\b|\beur\b|\bgbp\b|\busd\b|c\$|us\$|\$|€|£)"
 )
+_UNIT_SCALE_OR_CURRENCY_FRAGMENT = (
+    rf"(?:{_UNIT_CURRENCY_FRAGMENT}\s+{_UNIT_SCALE_NOUN_FRAGMENT}\b"
+    rf"|(?:{_UNIT_SCALE_NOUN_FRAGMENT}(?:\s+of)?\s+)?{_UNIT_CURRENCY_FRAGMENT}"
+    rf"|{_UNIT_SCALE_NOUN_FRAGMENT}\b)"
+)
 _UNIT_LEADIN_FRAGMENT = (
     r"(?:amounts?|values?|figures?|balances?|expressed|reported|stated|presented)"
 )
 _MONEY_UNIT_HEADING_PATTERN = re.compile(
     rf"(?:\b{_UNIT_LEADIN_FRAGMENT}\b(?:\s+(?:are|shown))?"
     rf"\s+(?:(?:expressed|reported|stated|presented)\s+)?in\s+"
-    rf"(?:(?:{_UNIT_SCALE_NOUN_FRAGMENT}(?:\s+of)?\s+)?{_UNIT_CURRENCY_FRAGMENT}"
-    rf"|{_UNIT_SCALE_NOUN_FRAGMENT}\b))"
-    rf"|(?:\b{_UNIT_SCALE_NOUN_FRAGMENT}\s+of\s+{_UNIT_CURRENCY_FRAGMENT})"
+    rf"{_UNIT_SCALE_OR_CURRENCY_FRAGMENT})"
+    rf"|(?:^\s*(?:in\s+)?{_UNIT_SCALE_NOUN_FRAGMENT}\s+of\s+{_UNIT_CURRENCY_FRAGMENT}\s*\.?\s*$)"
     rf"|(?:\(\s*(?:{_UNIT_CURRENCY_FRAGMENT}\s+)?in\s+"
-    rf"(?:(?:{_UNIT_SCALE_NOUN_FRAGMENT}(?:\s+of)?\s+)?{_UNIT_CURRENCY_FRAGMENT}"
-    rf"|{_UNIT_SCALE_NOUN_FRAGMENT}\b)\s*\))"
+    rf"{_UNIT_SCALE_OR_CURRENCY_FRAGMENT}\s*\))"
+    rf"|(?:\(\s*{_UNIT_SCALE_NOUN_FRAGMENT}\s+of\s+{_UNIT_CURRENCY_FRAGMENT}\s*\))"
     rf"|(?:\(\s*{_UNIT_CURRENCY_FRAGMENT}\s+{_UNIT_SCALE_NOUN_FRAGMENT}\s*\))"
     rf"|(?:\(\s*(?:c\$|us\$|\$|€|£)\s*000s?\s*\))"
-    rf"|(?:^\s*in\s+(?:(?:{_UNIT_SCALE_NOUN_FRAGMENT}(?:\s+of)?\s+)?{_UNIT_CURRENCY_FRAGMENT}"
-    rf"|{_UNIT_SCALE_NOUN_FRAGMENT}\b)\s*\.?\s*$)"
+    rf"|(?:^\s*in\s+{_UNIT_SCALE_OR_CURRENCY_FRAGMENT}\s*\.?\s*$)"
     rf"|(?:^\s*(?:reporting\s+currency|functional\s+currency|currency|units?)\s*:\s*"
-    rf"(?:(?:{_UNIT_SCALE_NOUN_FRAGMENT}(?:\s+of)?\s+)?{_UNIT_CURRENCY_FRAGMENT}"
-    rf"|{_UNIT_SCALE_NOUN_FRAGMENT}\b))",
+    rf"{_UNIT_SCALE_OR_CURRENCY_FRAGMENT})",
     re.IGNORECASE,
 )
 _HEADING_SENTENCE_SPLIT_PATTERN = re.compile(r"(?<!\b[A-Za-z])[.;!?](?:\s|$)")
