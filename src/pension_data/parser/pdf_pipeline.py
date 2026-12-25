@@ -48,7 +48,7 @@ _MONEY_CONTEXT_LINE_PATTERN = re.compile(
 _YEAR_HEADER_PATTERN = re.compile(r"^(?:fy\s*)?(?P<year>(?:19|20)\d{2})$", re.IGNORECASE)
 _PROSE_INDICATOR_PATTERN = re.compile(
     r"\b(?:was|were|is|are|remained|remains|increased|decreased|improved|declined|"
-    r"rose|fell|stood|reached)\b",
+    r"rose|fell|stood|reached)\b|\b(?:compared\s+to|(?:up|down)\s+from)\b",
     re.IGNORECASE,
 )
 _SENTENCE_SPLIT_PATTERN = re.compile(r"[.!?]\s+[A-Z]")
@@ -466,7 +466,7 @@ def _extract_table_rows(
         elif ":" in collapsed_line:
             active_year_headers = ()
             left, right = collapsed_line.split(":", 1)
-            if _looks_like_metric_label(left):
+            if _looks_like_metric_label(left) and _looks_like_table_value_cell(right):
                 label, value = left.strip(), right.strip()
         else:
             metric_like_row = _metric_like_row_from_line(collapsed_line)

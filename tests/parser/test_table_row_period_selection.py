@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from pension_data.extract.actuarial.metrics import extract_funded_and_actuarial_metrics
@@ -380,25 +380,59 @@ def test_multiline_header_incomplete_row_does_not_invent_missing_year_and_resets
     ]
 
 
+def _build_reportlab_style_pdf(lines: list[str]) -> bytes:
+    """Build a FlateDecode-compressed PDF matching ReportLab's drawString stream layout."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    page[NameObject("/Resources")] = DictionaryObject(
+        {
+            NameObject("/Font"): DictionaryObject(
+                {
+                    NameObject("/F1"): DictionaryObject(
+                        {
+                            NameObject("/Type"): NameObject("/Font"),
+                            NameObject("/Subtype"): NameObject("/Type1"),
+                            NameObject("/BaseFont"): NameObject("/Helvetica"),
+                        }
+                    )
+                }
+            )
+        }
+    )
+    ops = ["1 0 0 1 0 0 cm  BT /F1 12 Tf 14.4 TL ET"]
+    for index, line in enumerate(lines):
+        escaped = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        ops.append(f"BT 1 0 0 1 60 {760 - 20 * index} Tm ({escaped}) Tj T* ET")
+    stream = DecodedStreamObject()
+    stream.set_data("\n".join(ops).encode("latin-1"))
+    page[NameObject("/Contents")] = stream.flate_encode()
+    buffer = BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+_DOUBLE_SPACED_PROSE_LINES: list[str] = [
+    "Pension Plan Actuarial Summary (in thousands)",
+    "The funded ratio  was 81.0% for 2024,  compared to 77.0% in 2023.",
+    "AAL: $500,000",
+    "AVA: $405,000",
+    "Discount rate: 6.75%",
+    "Employer contribution rate: 14.2%",
+    "Employee contribution rate: 7.5%",
+    "Participant count: 21,408",
+]
+
+
 def test_double_spaced_prose_preserves_fy2024_funded_ratio_in_one_pdf_pilot(
     tmp_path: Path,
 ) -> None:
     """#1159: double-spaced prose must not be split as a table row picking the prior-year ratio."""
+    pdf_bytes = _build_reportlab_style_pdf(_DOUBLE_SPACED_PROSE_LINES)
+    extracted_text = PdfReader(BytesIO(pdf_bytes)).pages[0].extract_text() or ""
+    assert "The funded ratio  was 81.0% for 2024,  compared to 77.0% in 2023." in extracted_text
+
     prose_pdf = tmp_path / "double_spaced_prose.pdf"
-    prose_pdf.write_bytes(
-        _build_text_pdf(
-            [
-                "Pension Plan Actuarial Summary (in thousands)",
-                "The funded ratio  was 81.0% for 2024,  compared to 77.0% in 2023.",
-                "AAL: $500,000",
-                "AVA: $405,000",
-                "Discount rate: 6.75%",
-                "Employer contribution rate: 14.2%",
-                "Employee contribution rate: 7.5%",
-                "Participant count: 21,408",
-            ]
-        )
-    )
+    prose_pdf.write_bytes(pdf_bytes)
 
     artifacts = run_one_pdf_pilot(
         pilot_input=resolve_one_pdf_pilot_input(
@@ -427,12 +461,78 @@ def test_double_spaced_prose_preserves_fy2024_funded_ratio_in_one_pdf_pilot(
     )
 
 
+def test_deliberate_break_double_spaced_prose_without_prose_guard_yields_wrong_fy2024_ratio(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Simulate pre-#1159 unguarded table splitting on double-spaced prose (FY2024 -> 0.77)."""
+
+    def broken_extract_table_rows(
+        *,
+        page_number: int,
+        lines: Sequence[str],
+        target_year: str | None = None,
+    ) -> list[dict[str, str]]:
+        del target_year
+        rows: list[dict[str, str]] = []
+        for line in lines:
+            columns = [
+                pdf_pipeline._coerce_printable(segment)
+                for segment in pdf_pipeline._TABLE_SPLIT_PATTERN.split(line)
+                if segment.strip()
+            ]
+            collapsed_line = pdf_pipeline._coerce_printable(line)
+            if len(columns) >= 2 and pdf_pipeline._looks_like_metric_label(columns[0]):
+                label, value = columns[0], columns[-1]
+            elif ":" in collapsed_line:
+                left, right = collapsed_line.split(":", 1)
+                if not pdf_pipeline._looks_like_metric_label(left):
+                    continue
+                label, value = left.strip(), right.strip()
+            else:
+                continue
+            rows.append(
+                {
+                    "label": label,
+                    "value": value,
+                    "evidence_ref": f"p.{page_number}#table",
+                }
+            )
+        return rows
+
+    monkeypatch.setattr(pdf_pipeline, "_extract_table_rows", broken_extract_table_rows)
+
+    prose_pdf = tmp_path / "deliberate_break_double_spaced_prose.pdf"
+    prose_pdf.write_bytes(_build_reportlab_style_pdf(_DOUBLE_SPACED_PROSE_LINES))
+
+    artifacts = run_one_pdf_pilot(
+        pilot_input=resolve_one_pdf_pilot_input(
+            pdf_path=prose_pdf,
+            plan_id="T",
+            plan_period="FY2024",
+            effective_date="2024-06-30",
+            ingestion_date="2026-12-24",
+            default_money_unit_scale="thousand_usd",
+        ),
+        output_root=tmp_path / "deliberate_break_prose_out",
+        run_id="deliberate_break_double_spaced_prose",
+    )
+    stored_rows = json.loads(
+        Path(artifacts["staging_core_metrics_json"]).read_text(encoding="utf-8")
+    )
+    by_metric = {row["metric_name"]: row["normalized_value"] for row in stored_rows}
+    assert by_metric["funded_ratio"] == pytest.approx(0.77)
+
+
 def test_double_spaced_prose_variations_not_misread_as_table_rows() -> None:
     prose_lines = [
         "The funded ratio  was 81.0% for 2024,  compared to 77.0% in 2023.",
         "The funded ratio was 81.0% in 2024.  It was 77.0% in 2023.",
         "The funded ratio  for 2024,  81.0%,  down from 77.0% in 2023.",
+        "The funded ratio for 2024, 81.0%, compared to 77.0% in 2023.",
         "Funded ratio:  81.0% for 2024,  compared to 77.0% in 2023.",
+        "Funded ratio: 81.0% for 2024, compared to 77.0% in 2023.",
+        "Funded ratio: see Note 4 on page 12.",
+        "Funded ratio: 77.0% (2023) vs 81.0% (2024)",
     ]
     for line in prose_lines:
         assert _extract_table_rows(page_number=1, lines=[line], target_year="2024") == []
