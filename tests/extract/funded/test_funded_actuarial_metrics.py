@@ -420,6 +420,29 @@ def test_multi_block_cad_heading_with_different_scales() -> None:
         for diagnostic in diagnostics
     )
 
+    # Metric-bearing lines using "reported in millions" must not leak into heading context
+    reported_facts, reported_diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_text_raw(
+            "Amounts in thousands of Canadian dollars",
+            "Actuarial accrued liability was C$900,000.",
+            "Actuarial value of assets reported in millions of Canadian dollars: 500.",
+        ),
+    )
+    reported_aal = next(item for item in reported_facts if item.metric_name == "aal_usd")
+    reported_ava = next(item for item in reported_facts if item.metric_name == "ava_usd")
+    assert reported_aal.as_reported_unit == "thousand_cad"
+    assert reported_aal.normalized_unit == "cad"
+    assert reported_aal.normalized_value == 900_000_000.0
+    assert reported_ava.as_reported_unit == "million_cad"
+    assert reported_ava.normalized_unit == "cad"
+    assert reported_ava.normalized_value == 500_000_000.0
+    assert any(
+        diagnostic.code == "non_usd_currency" and diagnostic.metric_name == "aal_usd"
+        for diagnostic in reported_diagnostics
+    )
+
 
 def test_usd_body_with_cad_footnote_no_bleed() -> None:
     """USD body with CAD footnote and US$250 million row.
@@ -452,3 +475,31 @@ def test_usd_body_with_cad_footnote_no_bleed() -> None:
 
     # No non_usd_currency warning
     assert not any(diag.code == "non_usd_currency" for diag in diagnostics)
+
+    row_facts, row_diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=RawFundedActuarialInput(
+            source_document_id="doc:x",
+            source_url="",
+            effective_date="2024-06-30",
+            ingestion_date="2025-01-05",
+            default_money_unit_scale="usd",
+            text_blocks=(
+                "The plan uses USD amounts.",
+                "Note: Some values reported in CAD footnotes.",
+            ),
+            table_rows=(
+                {
+                    "label": "Actuarial Accrued Liability",
+                    "2024": "US$250 million",
+                    "evidence_ref": "table:1",
+                },
+            ),
+        ),
+    )
+    row_aal = next(item for item in row_facts if item.metric_name == "aal_usd")
+    assert row_aal.as_reported_unit == "million_usd"
+    assert row_aal.normalized_unit == "usd"
+    assert row_aal.normalized_value == 250_000_000.0
+    assert not any(diag.code == "non_usd_currency" for diag in row_diagnostics)
