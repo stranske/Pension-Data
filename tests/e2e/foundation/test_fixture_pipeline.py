@@ -466,6 +466,7 @@ def test_fixture_pipeline_discovery_records_source_map_validation_errors_in_ledg
     )
     tx_row["observed_plan_identity"] = "CA-PERS"
     tx_row["mismatch_reason"] = "stale_period"
+    tx_row["source_authority_tier"] = "high-confidence-third-party"
 
     fixture_path = tmp_path / "fixture-tx-ers-conflicting-reason.json"
     fixture_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
@@ -487,12 +488,13 @@ def test_fixture_pipeline_discovery_records_source_map_validation_errors_in_ledg
     )
     assert ledger.status == "success"
     discovery_metric = next(item for item in ledger.stage_metrics if item.stage == "discovery")
-    assert discovery_metric.error_count == 1
+    assert discovery_metric.error_count == 2
 
     discovery_payload = json.loads(
         Path(artifact_paths["discovery_rows_json"]).read_text(encoding="utf-8")
     )
     tx_discovery = next(row for row in discovery_payload if row["plan_id"] == "TX-ERS")
     assert tx_discovery["source_validation_errors"] == [
-        "observed_plan_identity is only valid when mismatch_reason is wrong_plan"
+        "available_official requires source_authority_tier of 'official' or 'official-mirror'",
+        "observed_plan_identity is only valid when mismatch_reason is wrong_plan",
     ]
