@@ -170,6 +170,31 @@ def test_metric_history_route_is_authenticated(monkeypatch) -> None:
     assert payload["rows"][0]["metric_name"] == "funded_ratio"
 
 
+def _persisted_metric_row_key(row: dict[str, object]) -> tuple[str, str, str]:
+    return (
+        str(row["metric_name"]),
+        str(row["source_document_id"]),
+        str(row["plan_period"]),
+    )
+
+
+def _assert_api_rows_cover_all_persisted_metrics(
+    api_rows: list[dict[str, object]],
+    persisted: list[dict[str, object]],
+    *,
+    entity_id: str,
+) -> None:
+    lookup = {_persisted_metric_row_key(row): row for row in persisted}
+    assert len(api_rows) == len(persisted)
+    assert len(lookup) == len(persisted)
+    for row in api_rows:
+        assert row["entity_id"] == entity_id
+        key = _persisted_metric_row_key(row)
+        source = lookup[key]
+        assert row["normalized_value"] == pytest.approx(float(source["normalized_value"]))
+        assert row["metric_family"] == source["metric_family"]
+
+
 # deliberate-break gate (issue #1153): revert `src/pension_data/api/app.py` to
 # `@app.get("/api/metric-history/{entity_id}")` without `:path`; unencoded
 # `Police & Fire / Quebec` requests must fail (`404 == 200`).
@@ -215,7 +240,9 @@ def test_metric_history_supports_entity_id_with_slash(tmp_path: Path, monkeypatc
     assert unencoded.status_code == 200
     unencoded_rows = unencoded.json()["rows"]
     assert unencoded.json()["total_rows"] == len(unencoded_rows)
-    assert len(unencoded_rows) == len(slash_persisted)
+    _assert_api_rows_cover_all_persisted_metrics(
+        unencoded_rows, slash_persisted, entity_id=slash_plan_id
+    )
     funded = next(row for row in unencoded_rows if row["metric_name"] == "funded_ratio")
     assert funded["normalized_value"] == pytest.approx(slash_funded["normalized_value"])
     assert funded["source_document_id"] == slash_funded["source_document_id"]
@@ -226,33 +253,18 @@ def test_metric_history_supports_entity_id_with_slash(tmp_path: Path, monkeypatc
     encoded = client.get(encoded_path, headers=headers)
     assert encoded.status_code == 200
     assert encoded.json()["total_rows"] == len(slash_persisted)
-    persisted_keys = {
-        (row["metric_name"], row["source_document_id"], row["plan_period"])
-        for row in slash_persisted
-    }
-    encoded_keys = {
-        (row["metric_name"], row["source_document_id"], row["plan_period"])
-        for row in encoded.json()["rows"]
-    }
-    assert encoded_keys == persisted_keys
-    unencoded_keys = {
-        (row["metric_name"], row["source_document_id"], row["plan_period"])
-        for row in unencoded_rows
-    }
-    assert unencoded_keys == persisted_keys
+    _assert_api_rows_cover_all_persisted_metrics(
+        encoded.json()["rows"], slash_persisted, entity_id=slash_plan_id
+    )
+    assert encoded.json()["rows"] == unencoded_rows
 
     multi_slash = client.get(f"/api/metric-history/{multi_slash_plan_id}", headers=headers)
     assert multi_slash.status_code == 200
     multi_rows = multi_slash.json()["rows"]
     assert multi_slash.json()["total_rows"] == len(multi_slash_persisted)
-    multi_slash_persisted_keys = {
-        (row["metric_name"], row["source_document_id"], row["plan_period"])
-        for row in multi_slash_persisted
-    }
-    multi_slash_keys = {
-        (row["metric_name"], row["source_document_id"], row["plan_period"]) for row in multi_rows
-    }
-    assert multi_slash_keys == multi_slash_persisted_keys
+    _assert_api_rows_cover_all_persisted_metrics(
+        multi_rows, multi_slash_persisted, entity_id=multi_slash_plan_id
+    )
     multi_funded = next(row for row in multi_rows if row["metric_name"] == "funded_ratio")
     assert multi_funded["normalized_value"] == pytest.approx(multi_slash_funded["normalized_value"])
 
