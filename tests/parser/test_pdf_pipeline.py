@@ -454,9 +454,14 @@ def test_pdf_pipeline_preserves_euro_and_pound_signs_and_word_headings() -> None
             "Amounts in euros",
             "Amounts in pound sterling",
             "Amounts in pounds sterling",
+            "Foreign currency exposure: Euro",
+            "Investments in British pounds sterling",
+            "Foreign currency exposure: EUR 50 million",
+            "Foreign currency exposure: €50 million",
+            "Holdings in £20 million UK gilts",
             "Weighs 200 pounds",
         ),
-        ("p.1#text", "p.1#text", "p.1#text", "p.1#text", "p.1#text", "p.1#text"),
+        ("p.1#text",) * 11,
     )
     assert kept_blocks == (
         "Amounts in euro",
@@ -465,3 +470,36 @@ def test_pdf_pipeline_preserves_euro_and_pound_signs_and_word_headings() -> None
         "Amounts in pounds sterling",
     )
     assert kept_refs == ("p.1#text",) * 4
+
+
+def test_pdf_pipeline_fallback_decodes_winansi_euro_raw_and_octal() -> None:
+    """Fallback non-pypdf path must preserve WinAnsi 0x80 and octal \\200 as €."""
+    winansi_fallback_pdf = (
+        b"%PDF-1.4\n%%Page: 1 1\n"
+        b"(Amounts in thousands) Tj\n"
+        b"(Funded ratio 90.0%) Tj\n"
+        b"(Actuarial accrued liability \x80900,000) Tj\n"
+        b"(Actuarial value of assets \\200810,000) Tj\n"
+        b"(Discount rate 6.25%) Tj\n"
+        b"(Employer contribution rate 11.5%) Tj\n"
+        b"(Employee contribution rate 10.5%) Tj\n"
+        b"(Participant count 180,000) Tj\n"
+    )
+
+    parser_result = parse_pdf_to_funded_input(_base_input(pdf_bytes=winansi_fallback_pdf))
+    assert parser_result.stage_name == "table_primary"
+    assert parser_result.raw is not None
+
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="EU-PLAN",
+        plan_period="FY2024",
+        raw=parser_result.raw,
+    )
+    for metric_name in ("aal_usd", "ava_usd"):
+        fact = next(item for item in facts if item.metric_name == metric_name)
+        assert fact.normalized_unit == "eur"
+        assert fact.as_reported_unit == "thousand_eur"
+        assert any(
+            diag.code == "non_usd_currency" and diag.metric_name == metric_name
+            for diag in diagnostics
+        )

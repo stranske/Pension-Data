@@ -23,6 +23,7 @@ from pension_data.extract.actuarial.metrics import (
     extract_plan_period_year,
 )
 from pension_data.normalize.financial_units import UnitScale
+from pension_data.normalize.numeric_parsing import is_money_unit_heading
 from pension_data.parser.hybrid_backend import (
     HybridBackendConfig,
     HybridBackendResult,
@@ -38,11 +39,6 @@ _TABLE_SPLIT_PATTERN = re.compile(r"\s{2,}|\|")
 _NON_PRINTABLE_PATTERN = re.compile(r"[^\x20-\x7E€£]")
 _VALUE_TOKEN_PATTERN = re.compile(
     r"[-+]?(?:c\$|us\$|\$|€|£)?\d[\d,]*(?:\.\d+)?%?",
-    re.IGNORECASE,
-)
-_MONEY_CONTEXT_LINE_PATTERN = re.compile(
-    r"canadian\s+dollars?|thousands?\s+of|millions?\s+of|billions?\s+of|"
-    r"\bcad\b|c\$|€|\beur\b|\beuros?\b|£|\bgbp\b|\bpounds?\s+sterling\b|us\$|\busd\b",
     re.IGNORECASE,
 )
 _YEAR_HEADER_PATTERN = re.compile(r"^(?:fy\s*)?(?P<year>(?:19|20)\d{2})$", re.IGNORECASE)
@@ -107,7 +103,8 @@ def _decode_pdf_string_token(token: str) -> str:
                     break
                 octal_digits.append(digit)
                 index += 1
-            decoded_chars.append(chr(int("".join(octal_digits), 8)))
+            octal_byte = int("".join(octal_digits), 8) & 0xFF
+            decoded_chars.append(bytes((octal_byte,)).decode("cp1252", errors="replace"))
             continue
         decoded_chars.append(escape)
         index += 1
@@ -515,7 +512,7 @@ def _build_text_stage(input_payload: PDFParserInput) -> ParserStageOutput:
         page_texts = ()
 
     if not any(text.strip() for text in page_texts):
-        decoded = input_payload.pdf_bytes.decode("latin-1", errors="ignore")
+        decoded = input_payload.pdf_bytes.decode("cp1252", errors="replace")
         page_texts = _split_pages(decoded)
 
     output = _extract_text_and_tables(
@@ -581,7 +578,7 @@ def _money_context_text_blocks(
     kept_blocks: list[str] = []
     kept_refs: list[str] = []
     for block, evidence_ref in zip(text_blocks, text_block_evidence_refs, strict=True):
-        if _MONEY_CONTEXT_LINE_PATTERN.search(block):
+        if is_money_unit_heading(block):
             kept_blocks.append(block)
             kept_refs.append(evidence_ref)
     return tuple(kept_blocks), tuple(kept_refs)

@@ -5,6 +5,8 @@ from __future__ import annotations
 from pension_data.normalize.numeric_parsing import (
     detect_currency,
     detect_money_scale,
+    extract_money_unit_context,
+    is_money_unit_heading,
     parse_numeric_token,
 )
 
@@ -110,4 +112,112 @@ def test_detect_money_scale_uses_magnitude_hint_over_page_context() -> None:
             magnitude_hint="$0.5 billion",
         )
         == "billion_usd"
+    )
+
+
+def test_detect_money_scale_prefers_cell_currency_over_competing_page_context() -> None:
+    assert (
+        detect_money_scale(
+            "Foreign currency exposure: Euro Actuarial Accrued Liability $900,000",
+            fallback="million_usd",
+            magnitude_hint="$900,000",
+        )
+        == "million_usd"
+    )
+    assert (
+        detect_money_scale(
+            "Investments in British pounds sterling Actuarial Accrued Liability $900,000",
+            fallback="million_usd",
+            magnitude_hint="$900,000",
+        )
+        == "million_usd"
+    )
+    assert (
+        detect_money_scale(
+            "Foreign currency exposure: EUR €50M £20M Actuarial Accrued Liability $900,000",
+            fallback="million_usd",
+            magnitude_hint="$900,000",
+        )
+        == "million_usd"
+    )
+    assert (
+        detect_money_scale(
+            "Amounts in thousands of Canadian dollars Actuarial Accrued Liability $900,000",
+            fallback="million_usd",
+            magnitude_hint="$900,000",
+        )
+        == "thousand_cad"
+    )
+    assert (
+        detect_money_scale(
+            "Amounts in thousands of Canadian dollars Actuarial Accrued Liability US$900,000",
+            fallback="million_usd",
+            magnitude_hint="US$900,000",
+        )
+        == "thousand_usd"
+    )
+    assert (
+        detect_money_scale(
+            "Foreign currency exposure: Canadian dollars Actuarial Accrued Liability €900,000",
+            fallback="million_usd",
+            magnitude_hint="€900,000",
+        )
+        == "million_eur"
+    )
+    assert (
+        detect_money_scale(
+            "Foreign currency exposure: Euro Actuarial Accrued Liability £900,000",
+            fallback="million_usd",
+            magnitude_hint="£900,000",
+        )
+        == "million_gbp"
+    )
+
+
+def test_is_money_unit_heading_accepts_headings_and_rejects_narrative_currency_lines() -> None:
+    for heading in (
+        "Amounts in thousands",
+        "Amounts in thousands of Canadian dollars",
+        "Amounts in thousands of euros",
+        "Amounts in thousands of pounds sterling",
+        "Amounts in € thousands",
+        "Amounts in EUR millions",
+        "Amounts in euro",
+        "Amounts in pound sterling",
+        "Amounts in U.S. dollars",
+        "Thousands of Canadian dollars",
+        "(thousands of euros)",
+        "(in thousands of EUR)",
+        "(in € thousands)",
+        "($ in thousands)",
+        "(€ millions)",
+        "In thousands",
+        "Reporting currency: GBP",
+    ):
+        assert is_money_unit_heading(heading), f"expected heading match for {heading!r}"
+
+    for narrative in (
+        "Foreign currency exposure: Euro",
+        "Investments in British pounds sterling",
+        "Foreign currency exposure: EUR 50 million",
+        "Foreign currency exposure: €50 million",
+        "Holdings in £20 million UK gilts",
+        "Foreign currency exposure: Canadian dollars",
+        "The fund holds millions of euros in European sovereign debt",
+        "The plan invested thousands of pounds sterling in UK gilts",
+        "Weighs 200 pounds",
+        "European pension fund",
+        "Amounts in European equities",
+    ):
+        assert not is_money_unit_heading(narrative), f"unexpected heading match for {narrative!r}"
+
+    assert (
+        extract_money_unit_context(
+            (
+                "Foreign currency exposure: Euro. Amounts in U.S. dollars.",
+                "Investments in British pounds sterling",
+                "Amounts in thousands",
+            )
+        )
+        == "Amounts in U.S. dollars Amounts in thousands"
     )
