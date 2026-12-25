@@ -544,6 +544,9 @@ def test_double_spaced_prose_variations_not_misread_as_table_rows() -> None:
         "Funded ratio for 2024, 81.0%, prior year  77.0%",
         "Funded ratio for 2024: 81.0%.  77.0%",
         "The funded ratio for 2024 (81.0%).  77.0%",
+        "The funded ratio for 2024 (81.0%)  77.0%",
+        "The funded ratio for 2024.  77.0%",
+        "In 2023,  the funded ratio  totaled 77.0%.",
         "The funded ratio of 81.0% for 2024, versus 2023:  77.0%",
         "The funded ratio of 81.0% for 2024, versus 2023: 77.0%",
         "Funded ratio:  81.0%  (audited)",
@@ -551,11 +554,14 @@ def test_double_spaced_prose_variations_not_misread_as_table_rows() -> None:
     for line in prose_lines:
         assert _extract_table_rows(page_number=1, lines=[line], target_year="2024") == []
 
-    # Double-spaced colon key-value labels and parenthetical assumption labels remain table rows.
+    # Double-spaced colon key-value labels, abbreviations, dot leaders, and parenthetical
+    # assumption labels remain valid table rows.
     colon_and_assumption_rows = _extract_table_rows(
         page_number=2,
         lines=[
             "Funded ratio  (FY2024): 81.0%",
+            "Funded ratio....   81.0%",
+            "AAL, est.   $500,000",
             "Fiscal year   2023   2024",
             "AAL (6.75% discount rate)   $480,000   $500,000",
         ],
@@ -565,6 +571,16 @@ def test_double_spaced_prose_variations_not_misread_as_table_rows() -> None:
         {
             "label": "Funded ratio (FY2024)",
             "value": "81.0%",
+            "evidence_ref": "p.2#table",
+        },
+        {
+            "label": "Funded ratio....",
+            "value": "81.0%",
+            "evidence_ref": "p.2#table",
+        },
+        {
+            "label": "AAL, est.",
+            "value": "$500,000",
             "evidence_ref": "p.2#table",
         },
         {

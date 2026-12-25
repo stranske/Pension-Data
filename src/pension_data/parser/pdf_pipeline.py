@@ -48,11 +48,24 @@ _MONEY_CONTEXT_LINE_PATTERN = re.compile(
 _YEAR_HEADER_PATTERN = re.compile(r"^(?:fy\s*)?(?P<year>(?:19|20)\d{2})$", re.IGNORECASE)
 _PROSE_INDICATOR_PATTERN = re.compile(
     r"\b(?:was|were|is|are|remained|remains|increased|decreased|improved|declined|"
-    r"rose|fell|stood|reached)\b|\b(?:compared\s+to|(?:up|down)\s+from)\b",
+    r"rose|fell|stood|reached|totaled|equaled|equals|exceeded|exceeds|dropped|grew)\b"
+    r"|\b(?:compared\s+to|(?:up|down)\s+from)\b",
     re.IGNORECASE,
 )
 _SENTENCE_SPLIT_PATTERN = re.compile(r"[.!?]\s+[A-Z]")
+_ABBREVIATION_ENDING_PATTERN = re.compile(
+    r"(?:(?:^|[\s(])(?:[a-z]\.){1,3}[a-z]\."
+    r"|\b(?:est|approx|avg|incl|excl|max|min|no|nos|ltd|inc|corp|co|dept|govt|vs|etc|"
+    r"fig|p|pp|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.)\s*$",
+    re.IGNORECASE,
+)
 _PARENTHETICAL_SEGMENT_PATTERN = re.compile(r"\([^)]*\)")
+_STANDALONE_PAREN_VALUE_PATTERN = re.compile(
+    r"\(\s*(?:(?:c\$|us\$|\$|€|£)\s*[-+]?\d[\d.,]*"
+    r"(?:\s*(?:million|billion|thousand|mn|bn|mm|m|b|k))?"
+    r"|[-+]?\d[\d.,]*\s*%)\s*\)",
+    re.IGNORECASE,
+)
 _LABEL_EMBEDDED_VALUE_PATTERN = re.compile(
     r"(?:(?:c\$|us\$|\$|€|£)\s*\d|\d\s*%|\b(?:19|20)\d{2}\s*[:,]\s*\d)",
     re.IGNORECASE,
@@ -314,10 +327,23 @@ def _looks_like_metric_label(label: str) -> bool:
     return any(hint in lowered for hint in _METRIC_HINTS)
 
 
+def _ends_with_sentence_punctuation(text: str) -> bool:
+    stripped = text.rstrip()
+    if not stripped:
+        return False
+    if stripped.endswith(("!", "?")):
+        return True
+    if not stripped.endswith(".") or stripped.endswith(".."):
+        return False
+    return _ABBREVIATION_ENDING_PATTERN.search(stripped) is None
+
+
 def _looks_like_prose_line(line: str) -> bool:
     if _PROSE_INDICATOR_PATTERN.search(line):
         return True
     if _SENTENCE_SPLIT_PATTERN.search(line):
+        return True
+    if _ends_with_sentence_punctuation(line):
         return True
     return len(line.split()) > 16
 
@@ -325,7 +351,7 @@ def _looks_like_prose_line(line: str) -> bool:
 def _looks_like_prose_table_label(label: str) -> bool:
     if _looks_like_prose_line(label):
         return True
-    if label.rstrip().endswith(")."):
+    if _STANDALONE_PAREN_VALUE_PATTERN.search(label) is not None:
         return True
     without_parens = _PARENTHETICAL_SEGMENT_PATTERN.sub(" ", label)
     return _LABEL_EMBEDDED_VALUE_PATTERN.search(without_parens) is not None
