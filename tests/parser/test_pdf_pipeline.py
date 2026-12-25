@@ -536,7 +536,13 @@ def test_heading_money_unit_is_scoped_to_its_page_and_following_lines() -> None:
 
 @pytest.mark.parametrize(
     "aal_line",
-    [b"AAL (in millions) | $612.3", b"AAL | $612.3 (in millions)", b"AAL (in millions): $612.3"],
+    [
+        b"AAL (in millions) | $612.3",
+        b"AAL | $612.3 (in millions)",
+        b"AAL (in millions): $612.3",
+        b"AAL (in millions) $612.3",
+        b"AAL $612.3 (in millions)",
+    ],
 )
 def test_table_row_money_unit_does_not_replace_page_heading(aal_line: bytes) -> None:
     pdf = _units_pdf(b"(in thousands)", aal_line, b"AVA | $510,000")
@@ -553,6 +559,25 @@ def test_table_row_money_unit_does_not_replace_page_heading(aal_line: bytes) -> 
     assert metrics["aal_usd"].as_reported_unit == "million_usd"
     assert metrics["aal_usd"].normalized_value == 612_300_000.0
     assert metrics["ava_usd"].as_reported_unit == "thousand_usd"
+    assert metrics["ava_usd"].normalized_value == 510_000_000.0
+    assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
+
+
+def test_single_space_row_uses_value_after_thousands_shorthand() -> None:
+    pdf = _units_pdf(b"(in millions)", b"AAL ($000) $612,345", b"AVA $510")
+
+    parser_result = parse_pdf_to_funded_input(_base_input(pdf_bytes=pdf))
+    assert parser_result.stage_name == "table_primary"
+    assert parser_result.raw is not None
+
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p", plan_period="FY2024", raw=parser_result.raw
+    )
+    metrics = {item.metric_name: item for item in facts}
+    assert metrics["aal_usd"].as_reported_value == 612_345.0
+    assert metrics["aal_usd"].as_reported_unit == "thousand_usd"
+    assert metrics["aal_usd"].normalized_value == 612_345_000.0
+    assert metrics["ava_usd"].as_reported_unit == "million_usd"
     assert metrics["ava_usd"].normalized_value == 510_000_000.0
     assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
 

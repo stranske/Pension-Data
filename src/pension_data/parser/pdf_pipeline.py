@@ -42,6 +42,7 @@ _VALUE_TOKEN_PATTERN = re.compile(
     r"[-+]?(?:c\$|us\$|\$)?\d[\d,]*(?:\.\d+)?%?",
     re.IGNORECASE,
 )
+_LEADING_PARENTHETICAL_PATTERN = re.compile(r"\s*(\([^()]*\))")
 _MONEY_CONTEXT_LINE_PATTERN = re.compile(
     r"canadian\s+dollars?|thousands?\s+of|millions?\s+of|billions?\s+of|"
     r"\bcad\b|c\$|€|\beur\b|£|\bgbp\b|us\$|\busd\b",
@@ -286,6 +287,13 @@ def _looks_like_metric_label(label: str) -> bool:
     return any(hint in lowered for hint in _METRIC_HINTS)
 
 
+def _leading_money_unit_annotation(text: str) -> str:
+    match = _LEADING_PARENTHETICAL_PATTERN.match(text)
+    if match is not None and detect_heading_money_scale(match[1]) is not None:
+        return match[0]
+    return ""
+
+
 def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
     lowered = line.lower()
     if any(token in lowered for token in (" was ", " were ", " is ", " are ", " remained ")):
@@ -297,29 +305,37 @@ def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
         hint_index = lowered.find(hint)
         if hint_index == -1:
             continue
-        tail = line[hint_index + len(hint) :]
+        label_end = hint_index + len(hint)
+        # A label can carry its own unit. Skip the annotation when locating the value
+        # so digits in a declaration such as "($000)" cannot become the metric value.
+        label_end += len(_leading_money_unit_annotation(line[label_end:]))
+        tail = line[label_end:]
         value_match = _VALUE_TOKEN_PATTERN.search(tail)
         if value_match is None:
             continue
-        label = line[hint_index : hint_index + len(hint)]
+        label = line[hint_index:label_end]
         value = value_match.group(0)
+        suffix = tail[value_match.end() :]
         unit_match = re.match(
             r"\s*(million|billion|thousand|mn|bn)\b",
-            tail[value_match.end() :],
+            suffix,
             re.IGNORECASE,
         )
-        if unit_match is not None:
-            value += " " + unit_match.group(1)
+        unit = unit_match[1] if unit_match is not None else _leading_money_unit_annotation(suffix)
+        if unit:
+            value += f" {unit.strip()}"
         if "%" in tail[value_match.start() : value_match.end() + 4] and not value.endswith("%"):
             value += "%"
         return (label, value)
     return None
 
 
-def _has_metric_value_column(line: str) -> bool:
+def _has_metric_value(line: str) -> bool:
     columns = _TABLE_SPLIT_PATTERN.split(line)
     if len(columns) == 1:
         columns = line.split(":", maxsplit=1)
+    if len(columns) == 1:
+        return _metric_like_row_from_line(line) is not None
     label, *values = columns
     return _looks_like_metric_label(label) and any(
         _VALUE_TOKEN_PATTERN.match(value.lstrip()) for value in values
@@ -343,7 +359,7 @@ def _page_line_money_scales(lines: Sequence[str]) -> list[UnitScale | None]:
         if heading_scale is None and previous_unmatched_line:
             # PDF text extraction can wrap the unit phrase itself onto a second line.
             heading_scale = detect_heading_money_scale(f"{previous_unmatched_line} {line}")
-        if heading_scale is not None and _has_metric_value_column(line):
+        if heading_scale is not None and _has_metric_value(line):
             previous_unmatched_line = ""
             scales.append(current)
             continue
