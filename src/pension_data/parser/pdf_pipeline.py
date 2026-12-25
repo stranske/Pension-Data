@@ -341,7 +341,10 @@ def _has_metric_value(line: str) -> bool:
         return _metric_like_row_from_line(line) is not None
     label, *values = columns
     return _looks_like_metric_label(label) and any(
-        _VALUE_TOKEN_PATTERN.match(value.lstrip()) for value in values
+        _VALUE_TOKEN_PATTERN.match(
+            value.removeprefix(_leading_money_unit_annotation(value)).lstrip()
+        )
+        for value in values
     )
 
 

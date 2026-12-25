@@ -30,6 +30,9 @@ from pension_data.normalize.numeric_parsing import (
     explicit_money_scale as _explicit_money_scale,
 )
 from pension_data.normalize.numeric_parsing import (
+    parse_money_numeric_token as _parse_money_numeric_token,
+)
+from pension_data.normalize.numeric_parsing import (
     parse_numeric_token as _parse_numeric_token,
 )
 from pension_data.normalize.numeric_parsing import (
@@ -95,9 +98,12 @@ class _CandidateMetric:
     money_scale_source: MoneyScaleSource | None = None
 
 
-def _parse_numeric_token_after_alias(*, text: str, aliases: tuple[str, ...]) -> float | None:
+def _parse_numeric_token_after_alias(
+    *, text: str, aliases: tuple[str, ...], metric_kind: ParserMetricKind
+) -> float | None:
     lowered = text.lower()
     candidates: list[tuple[int, float]] = []
+    parse_value = _parse_money_numeric_token if metric_kind == "money" else _parse_numeric_token
     for alias in aliases:
         start_index = 0
         while True:
@@ -110,7 +116,7 @@ def _parse_numeric_token_after_alias(*, text: str, aliases: tuple[str, ...]) -> 
             # value ("Funded ratio not disclosed.") must not capture the next
             # sentence's number (a nearby AAL figure).
             window = _truncate_at_sentence_boundary(window)
-            parsed = _parse_numeric_token(window)
+            parsed = parse_value(window)
             if parsed is not None:
                 candidates.append((search_start, parsed))
             start_index = match_index + len(alias)
@@ -227,7 +233,7 @@ def _find_candidate_in_text(
     lowered = text.lower()
     if not any(alias in lowered for alias in aliases):
         return None
-    numeric = _parse_numeric_token_after_alias(text=text, aliases=aliases)
+    numeric = _parse_numeric_token_after_alias(text=text, aliases=aliases, metric_kind=metric_kind)
     if numeric is None:
         return None
     as_reported, normalized, as_unit, normalized_unit, scale_source = _normalize_metric_value(
@@ -293,7 +299,8 @@ def _find_candidate_in_table_row(
     value_text = _select_table_row_value(row, target_year=target_year)
     if not value_text:
         return None
-    numeric = _parse_numeric_token(value_text)
+    parse_value = _parse_money_numeric_token if metric_kind == "money" else _parse_numeric_token
+    numeric = parse_value(value_text)
     if numeric is None:
         return None
     # A unit in the row label ("AAL (in thousands)") is row-level, so it outranks the

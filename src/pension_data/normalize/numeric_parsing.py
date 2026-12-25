@@ -24,7 +24,8 @@ _USD_TOKEN_PATTERN = re.compile(r"\busd\b|us\$")
 # Table-header shorthand for thousands: "(000s)", "($000)", "($ in 000s)", "in 000's".
 # Anchored to a parenthesis or "in" so grouped values such as "$1,000" never match.
 _THOUSAND_ZEROS_PATTERN = re.compile(
-    r"\(\s*\$?\s*(?:in\s+)?000(?:'?s)?\s*\)|\bin\s+000(?:'?s)?(?![\w]|[,.]\d)"
+    r"\(\s*\$?\s*(?:in\s+)?000(?:'?s)?\s*\)|\bin\s+000(?:'?s)?(?![\w]|[,.]\d)",
+    re.IGNORECASE,
 )
 # Unit declarations that scope a whole table or page rather than one value:
 # "(in thousands)", "Dollar amounts in millions", "($ in thousands)", "(000s)",
@@ -103,6 +104,11 @@ def parse_numeric_token(text: str, *, skip_year_like: bool = True) -> float | No
         if value is not None:
             return value
     return None
+
+
+def parse_money_numeric_token(text: str) -> float | None:
+    """Parse an amount while skipping zeros used to declare the unit scale."""
+    return parse_numeric_token(_THOUSAND_ZEROS_PATTERN.sub(" ", text))
 
 
 _SENTENCE_BOUNDARY_PATTERN = re.compile(r"[.;!?](?:\s|$)")

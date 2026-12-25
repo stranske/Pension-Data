@@ -565,6 +565,33 @@ def test_table_row_money_unit_does_not_replace_page_heading(aal_line: bytes) -> 
     assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
 
 
+@pytest.mark.parametrize(
+    "aal_line",
+    [
+        b"AAL | ($000) $612,345",
+        b"AAL: ($ in 000s) $612,345",
+        b"AAL  (in thousands) $612,345",
+    ],
+)
+def test_money_unit_before_cell_value_stays_with_its_row(aal_line: bytes) -> None:
+    pdf = _units_pdf(b"(in billions)", aal_line, b"AVA | $510")
+
+    parser_result = parse_pdf_to_funded_input(_base_input(pdf_bytes=pdf))
+    assert parser_result.stage_name == "table_primary"
+    assert parser_result.raw is not None
+    assert _table_value(parser_result.raw.table_rows, "AVA")["money_unit_scale"] == "billion_usd"
+
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p", plan_period="FY2024", raw=parser_result.raw
+    )
+    metrics = {item.metric_name: item for item in facts}
+    assert metrics["aal_usd"].as_reported_unit == "thousand_usd"
+    assert metrics["aal_usd"].normalized_value == 612_345_000.0
+    assert metrics["ava_usd"].as_reported_unit == "billion_usd"
+    assert metrics["ava_usd"].normalized_value == 510_000_000_000.0
+    assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
+
+
 @pytest.mark.parametrize("unit", [b"($000)", b"in 000s"])
 def test_single_space_row_uses_value_after_thousands_shorthand(unit: bytes) -> None:
     pdf = _units_pdf(b"(in millions)", b"AAL " + unit + b" $612,345", b"AVA $510")

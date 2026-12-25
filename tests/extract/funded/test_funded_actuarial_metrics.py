@@ -158,6 +158,22 @@ def test_text_block_heading_scale_applies_before_default_and_after_explicit_unit
     assert _unit_assumed(diagnostics) == set()
 
 
+def test_thousands_shorthand_before_text_amount_overrides_heading_scale() -> None:
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_scaled_raw(
+            text_blocks=("AAL was ($ IN 000S) $612,345.",),
+            text_block_money_scales=("billion_usd",),
+        ),
+    )
+    aal = next(item for item in facts if item.metric_name == "aal_usd")
+    assert aal.as_reported_value == 612_345.0
+    assert aal.as_reported_unit == "thousand_usd"
+    assert aal.normalized_value == 612_345_000.0
+    assert _unit_assumed(diagnostics) == set()
+
+
 def test_text_blocks_without_heading_scales_fall_back_with_warning() -> None:
     # Scales shorter than text_blocks (or absent) mean "no heading in scope".
     facts, diagnostics = extract_funded_and_actuarial_metrics(
