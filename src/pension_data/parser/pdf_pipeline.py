@@ -52,6 +52,11 @@ _PROSE_INDICATOR_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _SENTENCE_SPLIT_PATTERN = re.compile(r"[.!?]\s+[A-Z]")
+_PARENTHETICAL_SEGMENT_PATTERN = re.compile(r"\([^)]*\)")
+_LABEL_EMBEDDED_VALUE_PATTERN = re.compile(
+    r"(?:(?:c\$|us\$|\$|€|£)\s*\d|\d\s*%|\b(?:19|20)\d{2}\s*[:,]\s*\d)",
+    re.IGNORECASE,
+)
 _TABLE_VALUE_CELL_PATTERN = re.compile(
     r"^\s*"
     r"(?:\(\s*)?"
@@ -317,6 +322,15 @@ def _looks_like_prose_line(line: str) -> bool:
     return len(line.split()) > 16
 
 
+def _looks_like_prose_table_label(label: str) -> bool:
+    if _looks_like_prose_line(label):
+        return True
+    if label.rstrip().endswith(")."):
+        return True
+    without_parens = _PARENTHETICAL_SEGMENT_PATTERN.sub(" ", label)
+    return _LABEL_EMBEDDED_VALUE_PATTERN.search(without_parens) is not None
+
+
 def _looks_like_table_value_cell(cell: str) -> bool:
     return _TABLE_VALUE_CELL_PATTERN.fullmatch(cell) is not None
 
@@ -434,7 +448,7 @@ def _extract_table_rows(
                 else:
                     value_columns.append(column)
 
-            if not _looks_like_prose_line(columns[0]) and _has_valid_table_value_cells(
+            if not _looks_like_prose_table_label(columns[0]) and _has_valid_table_value_cells(
                 value_columns
             ):
                 label = columns[0]
@@ -458,14 +472,18 @@ def _extract_table_rows(
             elif not _looks_like_prose_line(collapsed_line) and ":" in collapsed_line:
                 active_year_headers = ()
                 left, right = collapsed_line.split(":", 1)
-                if _looks_like_metric_label(left) and _looks_like_table_value_cell(right):
+                if (
+                    _looks_like_metric_label(left)
+                    and not _looks_like_prose_table_label(left)
+                    and _looks_like_table_value_cell(right)
+                ):
                     label, value = left.strip(), right.strip()
             else:
                 active_year_headers = ()
         elif (
             len(columns) >= 2
             and active_year_headers
-            and not _looks_like_prose_line(columns[0])
+            and not _looks_like_prose_table_label(columns[0])
             and _has_valid_table_value_cells(columns[1:])
         ):
             continue
@@ -475,7 +493,11 @@ def _extract_table_rows(
         elif ":" in collapsed_line:
             active_year_headers = ()
             left, right = collapsed_line.split(":", 1)
-            if _looks_like_metric_label(left) and _looks_like_table_value_cell(right):
+            if (
+                _looks_like_metric_label(left)
+                and not _looks_like_prose_table_label(left)
+                and _looks_like_table_value_cell(right)
+            ):
                 label, value = left.strip(), right.strip()
         else:
             metric_like_row = _metric_like_row_from_line(collapsed_line)

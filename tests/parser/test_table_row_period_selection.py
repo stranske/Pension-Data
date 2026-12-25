@@ -540,9 +540,43 @@ def test_double_spaced_prose_variations_not_misread_as_table_rows() -> None:
         "Funded ratio: see Note 4 on page 12.",
         "Funded ratio: 77.0% (2023) vs 81.0% (2024)",
         "The funded ratio was  81.0%  77.0%",
+        "Funded ratio for 2024, 81.0%.  Prior year 2023, 77.0%.",
+        "Funded ratio for 2024, 81.0%, prior year  77.0%",
+        "Funded ratio for 2024: 81.0%.  77.0%",
+        "The funded ratio for 2024 (81.0%).  77.0%",
+        "The funded ratio of 81.0% for 2024, versus 2023:  77.0%",
+        "The funded ratio of 81.0% for 2024, versus 2023: 77.0%",
+        "Funded ratio:  81.0%  (audited)",
     ]
     for line in prose_lines:
         assert _extract_table_rows(page_number=1, lines=[line], target_year="2024") == []
+
+    # Double-spaced colon key-value labels and parenthetical assumption labels remain table rows.
+    colon_and_assumption_rows = _extract_table_rows(
+        page_number=2,
+        lines=[
+            "Funded ratio  (FY2024): 81.0%",
+            "Fiscal year   2023   2024",
+            "AAL (6.75% discount rate)   $480,000   $500,000",
+        ],
+        target_year="2024",
+    )
+    assert colon_and_assumption_rows == [
+        {
+            "label": "Funded ratio (FY2024)",
+            "value": "81.0%",
+            "evidence_ref": "p.2#table",
+        },
+        {
+            "label": "AAL (6.75% discount rate)",
+            "value": "$500,000",
+            "evidence_ref": "p.2#table",
+            "complex_table": "true",
+            "header_depth": "2",
+            "2023": "$480,000",
+            "2024": "$500,000",
+        },
+    ]
 
     # Parenthetical notes inside a table preserve year headers; prose resets them.
     rows = _extract_table_rows(
