@@ -296,3 +296,64 @@ def test_detect_money_scale_hint_with_currency_overrides_heading() -> None:
         )
         == "million_cad"
     )
+
+
+def test_detect_currency_prefers_hint_over_page_context() -> None:
+    """Explicit currency tokens in hint override competing page context."""
+    assert (
+        detect_currency(
+            "Note: Canadian affiliate values reported in CAD",
+            hint="US$250 million",
+        )
+        == "usd"
+    )
+    assert (
+        detect_currency(
+            "Amounts in U.S. dollars",
+            hint="C$900,000",
+        )
+        == "cad"
+    )
+    assert (
+        detect_currency(
+            "Amounts in thousands of Canadian dollars",
+            hint="€250 million",
+        )
+        == "eur"
+    )
+    assert (
+        detect_currency(
+            "Amounts in thousands of Canadian dollars",
+            hint="$900,000",
+        )
+        == "cad"
+    )
+
+
+def test_is_money_unit_heading_rejects_metric_lines_and_keeps_prefixed_headings() -> None:
+    """Heading detection ignores metric-bearing clauses while preserving unit headings."""
+    for heading in (
+        "All amounts in thousands of Canadian dollars",
+        "Note 4: Amounts in thousands of Canadian dollars",
+        "Amounts in thousands as of June 30, 2024",
+        "($000s)",
+    ):
+        assert is_money_unit_heading(heading), f"expected heading match for {heading!r}"
+
+    for metric_line in (
+        "Actuarial value of assets reported in millions of Canadian dollars: 500",
+        "Actuarial value of assets (in millions of CAD): 500",
+        "Actuarial accrued liability (C$ in thousands) 900,000",
+    ):
+        assert not is_money_unit_heading(metric_line), f"unexpected match: {metric_line!r}"
+
+    assert (
+        extract_money_unit_context(
+            (
+                "Amounts in thousands of Canadian dollars",
+                "Actuarial accrued liability was C$900,000.",
+                "Actuarial value of assets reported in millions of Canadian dollars: 500.",
+            )
+        )
+        == "Amounts in thousands of Canadian dollars"
+    )
