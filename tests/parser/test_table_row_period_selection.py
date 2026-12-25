@@ -378,3 +378,139 @@ def test_multiline_header_incomplete_row_does_not_invent_missing_year_and_resets
             "evidence_ref": "p.4#table",
         },
     ]
+
+
+def test_double_spaced_prose_preserves_fy2024_funded_ratio_in_one_pdf_pilot(
+    tmp_path: Path,
+) -> None:
+    """#1159: double-spaced prose must not be split as a table row picking the prior-year ratio."""
+    prose_pdf = tmp_path / "double_spaced_prose.pdf"
+    prose_pdf.write_bytes(
+        _build_text_pdf(
+            [
+                "Pension Plan Actuarial Summary (in thousands)",
+                "The funded ratio  was 81.0% for 2024,  compared to 77.0% in 2023.",
+                "AAL: $500,000",
+                "AVA: $405,000",
+                "Discount rate: 6.75%",
+                "Employer contribution rate: 14.2%",
+                "Employee contribution rate: 7.5%",
+                "Participant count: 21,408",
+            ]
+        )
+    )
+
+    artifacts = run_one_pdf_pilot(
+        pilot_input=resolve_one_pdf_pilot_input(
+            pdf_path=prose_pdf,
+            plan_id="T",
+            plan_period="FY2024",
+            effective_date="2024-06-30",
+            ingestion_date="2026-12-24",
+            default_money_unit_scale="thousand_usd",
+        ),
+        output_root=tmp_path / "out_prose",
+        run_id="double_spaced_prose_fy2024",
+    )
+
+    stored_rows = json.loads(
+        Path(artifacts["staging_core_metrics_json"]).read_text(encoding="utf-8")
+    )
+    by_metric = {row["metric_name"]: row["normalized_value"] for row in stored_rows}
+    assert by_metric["funded_ratio"] == pytest.approx(0.81)
+    assert by_metric["aal_usd"] == pytest.approx(500_000_000.0)
+
+    parser_payload = json.loads(Path(artifacts["parser_result_json"]).read_text(encoding="utf-8"))
+    assert all(
+        "compared to 77.0%" not in row.get("value", "")
+        for row in parser_payload["source_evidence"]["table_rows"]
+    )
+
+
+def test_double_spaced_prose_variations_not_misread_as_table_rows() -> None:
+    prose_lines = [
+        "The funded ratio  was 81.0% for 2024,  compared to 77.0% in 2023.",
+        "The funded ratio was 81.0% in 2024.  It was 77.0% in 2023.",
+        "The funded ratio  for 2024,  81.0%,  down from 77.0% in 2023.",
+        "Funded ratio:  81.0% for 2024,  compared to 77.0% in 2023.",
+    ]
+    for line in prose_lines:
+        assert _extract_table_rows(page_number=1, lines=[line], target_year="2024") == []
+
+    # Parenthetical notes inside a table preserve year headers; prose resets them.
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=[
+            "Fiscal year   2023   2024",
+            "(Amounts are in thousands)",
+            "Funded ratio   77.0%   81.0%",
+            "The funded ratio  was 81.0% for 2024,  compared to 77.0% in 2023.",
+            "Discount rate   7.00%   6.75%",
+        ],
+        target_year="2024",
+    )
+    assert rows == [
+        {
+            "label": "Funded ratio",
+            "value": "81.0%",
+            "evidence_ref": "p.1#table",
+            "complex_table": "true",
+            "header_depth": "2",
+            "2023": "77.0%",
+            "2024": "81.0%",
+        },
+        {
+            "label": "Discount rate",
+            "value": "6.75%",
+            "evidence_ref": "p.1#table",
+        },
+    ]
+
+
+def test_doc_lineage_stage_ignores_double_spaced_prose_table_split() -> None:
+    document = DocLineagePages(
+        page_lines=(
+            (
+                1,
+                (
+                    "Pension Plan Actuarial Summary (in thousands)",
+                    "The funded ratio  was 81.0% for 2024,  compared to 77.0% in 2023.",
+                    "AAL: $500,000",
+                    "AVA: $405,000",
+                    "Discount rate: 6.75%",
+                    "Employer contribution rate: 14.2%",
+                    "Employee contribution rate: 7.5%",
+                    "Participant count: 21,408",
+                ),
+            ),
+        ),
+        pages_recognized=1,
+        pages_unreadable=0,
+    )
+    with (
+        patch("pension_data.parser.pdf_pipeline.find_spec", return_value=object()),
+        patch("pension_data.parser.doc_lineage_backend.extract", return_value=document),
+    ):
+        parsed = parse_pdf_to_funded_input(
+            PDFParserInput(
+                source_document_id="doc:lineage-prose",
+                source_url="https://example.org/report.pdf",
+                effective_date="2024-06-30",
+                ingestion_date="2026-12-24",
+                default_money_unit_scale="thousand_usd",
+                pdf_bytes=b"stub",
+                parser_backend="doc-lineage",
+                plan_period="FY2024",
+            )
+        )
+    assert parsed.raw is not None
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="T",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    by_metric = {fact.metric_name: fact.normalized_value for fact in facts}
+    assert by_metric["funded_ratio"] == pytest.approx(0.81)
+    assert not any(
+        d.code == "ambiguous_metric" and d.metric_name == "funded_ratio" for d in diagnostics
+    )
