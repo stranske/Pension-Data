@@ -190,6 +190,39 @@ def test_metric_history_exposes_core_fact_restatement_metadata() -> None:
     assert row.is_restated
 
 
+def test_metric_history_matches_entity_id_with_slashes() -> None:
+    plan_id = "Police & Fire / Quebec"
+    rows = build_metric_history_rows(
+        funded_facts=(
+            FundedStatusFact(
+                context=_context(
+                    plan_id=plan_id,
+                    plan_period="FY2024",
+                    effective_date="2024-06-30",
+                    ingestion_date="2026-01-01",
+                    source_document_id="doc:slash:funded",
+                ),
+                metric_name="funded_ratio",
+                metric_value=_value(
+                    as_reported_value=72.0,
+                    normalized_value=0.72,
+                    as_reported_unit="percent",
+                    normalized_unit="ratio",
+                ),
+                confidence=0.9,
+                evidence_refs=("p.1",),
+            ),
+        )
+    )
+    response = query_metric_history(
+        rows,
+        request=MetricHistoryRequest(entity_id=plan_id, metric_name="funded_ratio"),
+    )
+    assert response.total_rows == 1
+    assert response.rows[0].entity_id == plan_id
+    assert response.rows[0].normalized_value == 0.72
+
+
 def test_metric_history_returns_ordered_series_with_provenance_and_dual_values() -> None:
     rows = _seed_history_rows()
     response = query_metric_history(

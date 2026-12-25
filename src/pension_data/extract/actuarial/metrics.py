@@ -30,6 +30,12 @@ from pension_data.normalize.numeric_parsing import (
     explicit_money_scale as _explicit_money_scale,
 )
 from pension_data.normalize.numeric_parsing import (
+    extract_money_unit_context as _extract_money_unit_context,
+)
+from pension_data.normalize.numeric_parsing import (
+    find_numeric_token as _find_numeric_token,
+)
+from pension_data.normalize.numeric_parsing import (
     parse_money_numeric_token as _parse_money_numeric_token,
 )
 from pension_data.normalize.numeric_parsing import (
@@ -54,6 +60,15 @@ PARSER_VERSION = "funded_actuarial_v1"
 _VALUE_TOLERANCE = 1e-9
 _YEAR_KEY_PATTERN = re.compile(r"(?:19|20)\d{2}")
 _YEAR_TOKEN_PATTERN = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
+_VALUE_TRAILING_UNIT_PATTERN = re.compile(
+    r"(?:\s*(?:in\s+)?(?:thousands?|millions?|billions?|bn|mm|k)\b"
+    r"|\s+in\s+000(?:'?s)?(?![\w]|[,.]\d)"
+    r"|\s*\(\s*\$?\s*(?:in\s+)?(?:thousands?|millions?|billions?|000(?:'?s)?)\s*\))?"
+    r"(?:\s+(?:of\s+)?(?:canadian\s+dollars?|u\.?s\.?\s+dollars?|dollars?|"
+    r"euros?|pounds?\s+sterling|cad|eur|gbp|usd)\b"
+    r"|\s*\(\s*(?:cad|eur|gbp|usd|c\$|us\$|\$|€|£)\s*\))?",
+    re.IGNORECASE,
+)
 
 _METRIC_DEFINITIONS: dict[FundedActuarialMetricName, tuple[ParserMetricKind, tuple[str, ...]]] = {
     "funded_ratio": ("ratio", ("funded ratio", "funding ratio")),
@@ -98,12 +113,11 @@ class _CandidateMetric:
     money_scale_source: MoneyScaleSource | None = None
 
 
-def _parse_numeric_token_after_alias(
+def _extract_numeric_and_window_after_alias(
     *, text: str, aliases: tuple[str, ...], metric_kind: ParserMetricKind
-) -> float | None:
+) -> tuple[float, str, str] | None:
     lowered = text.lower()
-    candidates: list[tuple[int, float]] = []
-    parse_value = _parse_money_numeric_token if metric_kind == "money" else _parse_numeric_token
+    candidates: list[tuple[int, float, str, str]] = []
     for alias in aliases:
         start_index = 0
         while True:
@@ -116,13 +130,22 @@ def _parse_numeric_token_after_alias(
             # value ("Funded ratio not disclosed.") must not capture the next
             # sentence's number (a nearby AAL figure).
             window = _truncate_at_sentence_boundary(window)
-            parsed = parse_value(window)
+            parsed = _find_numeric_token(window, skip_money_unit_annotations=metric_kind == "money")
             if parsed is not None:
-                candidates.append((search_start, parsed))
+                value, value_end = parsed
+                trailing = _VALUE_TRAILING_UNIT_PATTERN.match(window, value_end)
+                local_span = window[: trailing.end() if trailing is not None else value_end]
+                prefix = text[:match_index]
+                sentence_start = 0
+                for boundary in re.finditer(r"(?<!\b[A-Za-z])[.;!?](?:\s|$)", prefix):
+                    sentence_start = boundary.end()
+                clause = text[sentence_start : search_start + len(local_span)].strip()
+                candidates.append((search_start, value, local_span, clause))
             start_index = match_index + len(alias)
 
     if candidates:
-        return sorted(candidates, key=lambda row: row[0])[0][1]
+        _, value, window, sentence = sorted(candidates, key=lambda row: row[0])[0]
+        return value, window, sentence
     # Alias present but no value within its sentence-bounded window: treat as
     # "not disclosed" rather than grabbing an unrelated number elsewhere in the text
     # (which let a nearby AAL figure become the funded ratio). #637
@@ -141,6 +164,7 @@ def _resolve_money_scale(
     heading_money_scale: UnitScale | None,
     fallback_money_scale: UnitScale,
     currency_context: str = "",
+    row_context: str = "",
 ) -> tuple[UnitScale, MoneyScaleSource]:
     """Resolve scale as (1) row/cell explicit unit, (2) heading unit, (3) fallback.
 
@@ -150,7 +174,7 @@ def _resolve_money_scale(
     """
     tier: UnitScale
     source: MoneyScaleSource
-    explicit = _explicit_money_scale(raw_text)
+    explicit = _explicit_money_scale(raw_text) or _detect_heading_money_scale(row_context)
     if explicit is not None:
         tier, source = explicit, "explicit"
     elif heading_money_scale is not None:
@@ -158,8 +182,9 @@ def _resolve_money_scale(
     else:
         tier, source = fallback_money_scale, "default"
     currency = _detect_currency(
-        f"{currency_context} {raw_text}".strip(),
+        f"{currency_context} {row_context}",
         fallback=currency_from_unit_scale(heading_money_scale or fallback_money_scale),
+        hint=raw_text,
     )
     return replace_unit_scale_currency(tier, currency=currency), source
 
@@ -189,6 +214,7 @@ def _normalize_metric_value(
     fallback_money_scale: UnitScale,
     heading_money_scale: UnitScale | None = None,
     unit_context: str = "",
+    row_context: str = "",
 ) -> tuple[float, float, str, str, MoneyScaleSource | None]:
     lowered = raw_text.lower()
     if metric_kind == "money":
@@ -197,6 +223,7 @@ def _normalize_metric_value(
             heading_money_scale=heading_money_scale,
             fallback_money_scale=fallback_money_scale,
             currency_context=unit_context,
+            row_context=row_context,
         )
         normalized = normalize_money_to_usd(raw_value, unit_scale=scale)
         if normalized is None:
@@ -233,16 +260,20 @@ def _find_candidate_in_text(
     lowered = text.lower()
     if not any(alias in lowered for alias in aliases):
         return None
-    numeric = _parse_numeric_token_after_alias(text=text, aliases=aliases, metric_kind=metric_kind)
-    if numeric is None:
+    matched = _extract_numeric_and_window_after_alias(
+        text=text, aliases=aliases, metric_kind=metric_kind
+    )
+    if matched is None:
         return None
+    numeric, value_window, sentence = matched
     as_reported, normalized, as_unit, normalized_unit, scale_source = _normalize_metric_value(
         metric_kind=metric_kind,
-        raw_text=text,
+        raw_text=value_window if metric_kind == "money" else text,
         raw_value=numeric,
         fallback_money_scale=fallback_money_scale,
         heading_money_scale=heading_money_scale,
         unit_context=unit_context,
+        row_context=sentence if metric_kind == "money" else "",
     )
     return _CandidateMetric(
         metric_name=metric_name,
@@ -303,12 +334,8 @@ def _find_candidate_in_table_row(
     numeric = parse_value(value_text)
     if numeric is None:
         return None
-    # A unit in the row label ("AAL (in thousands)") is row-level, so it outranks the
-    # unit the parser carried down from the enclosing table/page heading.
     heading_money_scale = (
-        _detect_heading_money_scale(row.get("label", ""))
-        or _coerce_unit_scale(row.get(TABLE_ROW_MONEY_SCALE_KEY))
-        or document_heading_money_scale
+        _coerce_unit_scale(row.get(TABLE_ROW_MONEY_SCALE_KEY)) or document_heading_money_scale
     )
     as_reported, normalized, as_unit, normalized_unit, scale_source = _normalize_metric_value(
         metric_kind=metric_kind,
@@ -316,7 +343,8 @@ def _find_candidate_in_table_row(
         raw_value=numeric,
         fallback_money_scale=fallback_money_scale,
         heading_money_scale=heading_money_scale,
-        unit_context=f"{unit_context} {label}".strip(),
+        unit_context=unit_context,
+        row_context=label,
     )
     evidence_ref = table_evidence_ref(row.get("evidence_ref"))
     return _CandidateMetric(
@@ -395,7 +423,7 @@ def extract_funded_and_actuarial_metrics(
     candidates_by_metric: dict[FundedActuarialMetricName, list[_CandidateMetric]] = {
         metric_name: [] for metric_name in FUNDED_ACTUARIAL_REQUIRED_METRICS
     }
-    page_money_context = " ".join(raw.text_blocks)
+    page_money_context = _extract_money_unit_context(raw.text_blocks)
     document_heading_money_scale = (
         None if raw.money_scales_are_page_scoped else _document_heading_money_scale(raw.text_blocks)
     )

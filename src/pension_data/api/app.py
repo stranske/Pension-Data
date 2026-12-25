@@ -122,13 +122,15 @@ def create_app(*, key_store: APIKeyStore | None = None, web_root: Path | None = 
             "audit_event": result.audit_event,
         }
 
-    @app.get("/api/metric-history/{entity_id}")
+    @app.get("/api/metric-history/{entity_id:path}")
     def metric_history(
         entity_id: str,
         metric_name: str | None = None,
         metric_family: str | None = None,
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
+        if not entity_id.strip():
+            raise HTTPException(status_code=404, detail="Not Found")
         snapshot = _query_data(authorization)
         result = run_metric_history_endpoint(
             api_key_header=authorization,
@@ -139,7 +141,7 @@ def create_app(*, key_store: APIKeyStore | None = None, web_root: Path | None = 
                 metric_family=metric_family,
             ),
             rows=snapshot.metric_history_rows,
-            event={"route": "GET /api/metric-history/{entity_id}"},
+            event={"route": "GET /api/metric-history/{entity_id:path}"},
         )
         return {
             "rows": [_jsonable(row) for row in result.response.rows],

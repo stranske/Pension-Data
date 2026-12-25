@@ -460,6 +460,75 @@ def test_canadian_dollar_metrics_preserve_cad_unit_and_emit_warning() -> None:
     )
 
 
+def test_competing_narrative_currency_blocks_do_not_override_usd_metrics() -> None:
+    """Full-page text blocks (e.g. doc-lineage/text fallback) must not flip USD metrics."""
+    for narrative in (
+        "Foreign currency exposure: Euro",
+        "Investments in British pounds sterling",
+        "Foreign currency exposure: EUR 50 million",
+        "Foreign currency exposure: €50 million",
+        "Holdings in £20 million UK gilts",
+        "Foreign currency exposure: Canadian dollars",
+    ):
+        table_facts, table_diagnostics = extract_funded_and_actuarial_metrics(
+            plan_id="p",
+            plan_period="FY2024",
+            raw=RawFundedActuarialInput(
+                source_document_id="doc:x",
+                source_url="",
+                effective_date="2024-06-30",
+                ingestion_date="2025-01-05",
+                default_money_unit_scale="million_usd",
+                text_blocks=("Amounts in thousands", narrative),
+                table_rows=(
+                    {
+                        "label": "Actuarial accrued liability",
+                        "value": "$900,000",
+                        "evidence_ref": "p.1#table",
+                    },
+                    {
+                        "label": "Actuarial value of assets",
+                        "value": "$810,000",
+                        "evidence_ref": "p.1#table",
+                    },
+                ),
+            ),
+        )
+        for metric_name in ("aal_usd", "ava_usd"):
+            fact = next(item for item in table_facts if item.metric_name == metric_name)
+            assert fact.normalized_unit == "usd", f"{narrative!r} flipped {metric_name}"
+            assert fact.as_reported_unit == "thousand_usd"
+        assert not any(diag.code == "non_usd_currency" for diag in table_diagnostics)
+
+    text_facts, text_diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_text_raw(
+            "Foreign currency exposure: Euro. Actuarial accrued liability was $900,000 thousand.",
+            "Investments in British pounds sterling. Actuarial value of assets was $810,000 thousand.",
+        ),
+    )
+    for metric_name in ("aal_usd", "ava_usd"):
+        fact = next(item for item in text_facts if item.metric_name == metric_name)
+        assert fact.normalized_unit == "usd"
+        assert fact.as_reported_unit == "thousand_usd"
+    assert not any(diag.code == "non_usd_currency" for diag in text_diagnostics)
+
+    inline_facts, inline_diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_text_raw(
+            "Actuarial accrued liability was $900,000 thousand, with EUR 50 million exposure.",
+            "Actuarial value of assets $810,000 thousand\nForeign currency exposure: Canadian dollars",
+        ),
+    )
+    for metric_name in ("aal_usd", "ava_usd"):
+        fact = next(item for item in inline_facts if item.metric_name == metric_name)
+        assert fact.normalized_unit == "usd"
+        assert fact.as_reported_unit == "thousand_usd"
+    assert not any(diag.code == "non_usd_currency" for diag in inline_diagnostics)
+
+
 def test_extraction_is_deterministic_for_same_input_payload() -> None:
     fixture = _load_fixture()["table_layout_complete"]
     raw = _raw(fixture["raw"])

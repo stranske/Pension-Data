@@ -24,7 +24,10 @@ from pension_data.extract.actuarial.metrics import (
     extract_plan_period_year,
 )
 from pension_data.normalize.financial_units import UnitScale
-from pension_data.normalize.numeric_parsing import detect_heading_money_scale
+from pension_data.normalize.numeric_parsing import (
+    detect_heading_money_scale,
+    is_money_unit_heading,
+)
 from pension_data.parser.hybrid_backend import (
     HybridBackendConfig,
     HybridBackendResult,
@@ -37,9 +40,9 @@ _TEXT_ARRAY_PATTERN = re.compile(r"\[(?P<array>(?:\\.|[^\]])*)\]\s*TJ", re.DOTAL
 _STRING_TOKEN_PATTERN = re.compile(r"\((?P<token>(?:\\(?:\r\n|[\r\n]|.)|[^\\)])+)\)")
 _PAGE_MARKER_PATTERN = re.compile(r"(?m)^\s*%%Page:\s*\d+\s+\d+\s*$")
 _TABLE_SPLIT_PATTERN = re.compile(r"\s{2,}|\|")
-_NON_PRINTABLE_PATTERN = re.compile(r"[^\x20-\x7E]")
+_NON_PRINTABLE_PATTERN = re.compile(r"[^\x20-\x7E€£]")
 _VALUE_TOKEN_PATTERN = re.compile(
-    r"[-+]?(?:c\$|us\$|\$)?\d[\d,]*(?:\.\d+)?%?",
+    r"[-+]?(?:c\$|us\$|\$|€|£)?\d[\d,]*(?:\.\d+)?%?",
     re.IGNORECASE,
 )
 _LEADING_MONEY_UNIT_ANNOTATION_PATTERN = re.compile(
@@ -47,8 +50,7 @@ _LEADING_MONEY_UNIT_ANNOTATION_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _MONEY_CONTEXT_LINE_PATTERN = re.compile(
-    r"canadian\s+dollars?|thousands?\s+of|millions?\s+of|billions?\s+of|"
-    r"\bcad\b|c\$|€|\beur\b|£|\bgbp\b|us\$|\busd\b",
+    r"\b(?:dollars?|cad|eur|euros?|gbp|pounds?\s+sterling|usd)\b|c\$|us\$|€|£",
     re.IGNORECASE,
 )
 _YEAR_HEADER_PATTERN = re.compile(r"^(?:fy\s*)?(?P<year>(?:19|20)\d{2})$", re.IGNORECASE)
@@ -113,7 +115,8 @@ def _decode_pdf_string_token(token: str) -> str:
                     break
                 octal_digits.append(digit)
                 index += 1
-            decoded_chars.append(chr(int("".join(octal_digits), 8)))
+            octal_byte = int("".join(octal_digits), 8) & 0xFF
+            decoded_chars.append(bytes((octal_byte,)).decode("cp1252", errors="replace"))
             continue
         decoded_chars.append(escape)
         index += 1
@@ -594,7 +597,7 @@ def _build_text_stage(input_payload: PDFParserInput) -> ParserStageOutput:
         page_texts = ()
 
     if not any(text.strip() for text in page_texts):
-        decoded = input_payload.pdf_bytes.decode("latin-1", errors="ignore")
+        decoded = input_payload.pdf_bytes.decode("cp1252", errors="replace")
         page_texts = _split_pages(decoded)
 
     output = _extract_text_and_tables(
@@ -657,24 +660,36 @@ def _build_doc_lineage_stage(input_payload: PDFParserInput) -> tuple[ParserStage
     )
 
 
+def _money_context_text_blocks[BlockMetadata](
+    text_blocks: Sequence[str],
+    block_metadata: Sequence[BlockMetadata],
+) -> tuple[tuple[str, ...], tuple[BlockMetadata, ...]]:
+    """Keep currency headings and currency-bearing metric lines for table-only parses."""
+    kept_blocks: list[str] = []
+    kept_metadata: list[BlockMetadata] = []
+    for block, metadata in zip(text_blocks, block_metadata, strict=True):
+        has_currency = _MONEY_CONTEXT_LINE_PATTERN.search(block) is not None
+        # Magnitude-only headings are already represented by the row and block scales.
+        if (is_money_unit_heading(block) and (has_currency or "$" in block)) or (
+            has_currency and _looks_like_metric_label(block)
+        ):
+            kept_blocks.append(block)
+            kept_metadata.append(metadata)
+    return tuple(kept_blocks), tuple(kept_metadata)
+
+
 def _build_table_only_stage(input_payload: PDFParserInput) -> ParserStageOutput:
     full = _build_text_stage(input_payload)
-    context_blocks = [
-        (block, ref, scale)
-        for block, ref, scale in zip(
-            full.text_blocks,
-            full.text_block_evidence_refs,
-            full.text_block_money_scales,
-            strict=True,
-        )
-        if _MONEY_CONTEXT_LINE_PATTERN.search(block)
-    ]
+    context_blocks, context_metadata = _money_context_text_blocks(
+        full.text_blocks,
+        tuple(zip(full.text_block_evidence_refs, full.text_block_money_scales, strict=True)),
+    )
     return ParserStageOutput(
-        text_blocks=tuple(block for block, _, _ in context_blocks),
-        text_block_evidence_refs=tuple(ref for _, ref, _ in context_blocks),
+        text_blocks=context_blocks,
+        text_block_evidence_refs=tuple(ref for ref, _ in context_metadata),
         table_rows=full.table_rows,
         stage_confidence=0.91,
-        text_block_money_scales=tuple(scale for _, _, scale in context_blocks),
+        text_block_money_scales=tuple(scale for _, scale in context_metadata),
     )
 
 

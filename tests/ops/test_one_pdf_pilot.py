@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 import pension_data.ops.one_pdf_pilot as pilot_module
 from pension_data.api.artifact_data import load_query_data_snapshot
@@ -24,6 +27,38 @@ from pension_data.sources.schema import SOURCE_AUTHORITY_TIERS, SourceAuthorityT
 
 def _write_pdf_like_text(path: Path, text: str) -> None:
     path.write_bytes(text.encode("latin-1"))
+
+
+def _build_winansi_pdf(lines: list[str]) -> bytes:
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    page[NameObject("/Resources")] = DictionaryObject(
+        {
+            NameObject("/Font"): DictionaryObject(
+                {
+                    NameObject("/F1"): DictionaryObject(
+                        {
+                            NameObject("/Type"): NameObject("/Font"),
+                            NameObject("/Subtype"): NameObject("/Type1"),
+                            NameObject("/BaseFont"): NameObject("/Helvetica"),
+                            NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
+                        }
+                    )
+                }
+            )
+        }
+    )
+    ops = ["BT /F1 12 Tf"]
+    for index, line in enumerate(lines):
+        escaped = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        ops.append(f"1 0 0 1 60 {730 - 20 * index} Tm ({escaped}) Tj")
+    ops.append("ET")
+    stream = DecodedStreamObject()
+    stream.set_data("\n".join(ops).encode("cp1252"))
+    page[NameObject("/Contents")] = stream
+    buffer = BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
 
 
 def _resolve_declared_artifact_path(run_root: Path, declared: str) -> Path:
@@ -213,6 +248,128 @@ def test_one_pdf_pilot_preserves_cad_units_for_canadian_report_layout(tmp_path: 
     assert aal["normalized_value"] == 900_000_000.0
     warning_rows = json.loads(Path(result["extraction_warnings_json"]).read_text(encoding="utf-8"))
     assert any(row["code"] == "non_usd_currency" for row in warning_rows)
+
+
+def test_euro_and_pound_amounts_in_a_pdf_are_not_stored_as_usd(tmp_path: Path) -> None:
+    cases = (
+        ("Amounts in thousands", "EUR 900,000", "EUR 810,000", "eur", True),
+        ("Amounts in thousands", "€900,000", "€810,000", "eur", True),
+        ("Amounts in thousands", "£900,000", "£810,000", "gbp", True),
+        ("Amounts in thousands of euros", "900,000", "810,000", "eur", True),
+        ("Amounts in thousands of pounds sterling", "900,000", "810,000", "gbp", True),
+        ("Amounts in thousands", "$900,000", "$810,000", "usd", False),
+    )
+
+    for index, (heading, aal, ava, expected_unit, expect_warning) in enumerate(cases):
+        case_dir = tmp_path / f"case-{index}"
+        case_dir.mkdir()
+        pdf_path = case_dir / "plan.pdf"
+        pdf_path.write_bytes(
+            _build_winansi_pdf(
+                [
+                    heading,
+                    "Funded ratio   90.0%",
+                    f"Actuarial accrued liability   {aal}",
+                    f"Actuarial value of assets   {ava}",
+                    "Discount rate   6.25%",
+                    "Employer contribution rate   11.5%",
+                    "Employee contribution rate   10.5%",
+                    "Participant count   180,000",
+                ]
+            )
+        )
+        result = run_one_pdf_pilot(
+            pilot_input=resolve_one_pdf_pilot_input(
+                pdf_path=pdf_path,
+                plan_id="P",
+                plan_period="FY2024",
+                effective_date="2024-06-30",
+                ingestion_date="2024-12-01",
+                env={},
+            ),
+            output_root=case_dir / "out",
+            run_id=f"currency-case-{index}",
+        )
+
+        core_rows = json.loads(
+            Path(result["staging_core_metrics_json"]).read_text(encoding="utf-8")
+        )
+        for metric_name in ("aal_usd", "ava_usd"):
+            metric_row = next(row for row in core_rows if row["metric_name"] == metric_name)
+            assert metric_row["normalized_unit"] == expected_unit, (
+                f"case {index} ({heading!r}, {aal!r}) {metric_name}: "
+                f"expected {expected_unit!r}, got {metric_row['normalized_unit']!r}"
+            )
+
+        warning_rows = json.loads(
+            Path(result["extraction_warnings_json"]).read_text(encoding="utf-8")
+        )
+        has_warning = any(row["code"] == "non_usd_currency" for row in warning_rows)
+        assert has_warning is expect_warning, (
+            f"case {index} ({heading!r}, {aal!r}): expected non_usd_currency={expect_warning}, "
+            f"got {warning_rows!r}"
+        )
+
+
+@pytest.mark.parametrize(
+    ("variant_id", "narrative_lines"),
+    [
+        ("baseline", ()),
+        ("euro-narrative", ("Foreign currency exposure: Euro",)),
+        ("gbp-narrative", ("Investments in British pounds sterling",)),
+        ("bare-eur-narrative", ("Foreign currency exposure: EUR 50 million",)),
+        ("euro-sign-narrative", ("Foreign currency exposure: €50 million",)),
+        ("pound-sign-narrative", ("Holdings in £20 million UK gilts",)),
+    ],
+)
+def test_narrative_currency_lines_do_not_override_usd_dollar_metrics(
+    tmp_path: Path,
+    variant_id: str,
+    narrative_lines: tuple[str, ...],
+) -> None:
+    case_dir = tmp_path / variant_id
+    case_dir.mkdir()
+    pdf_path = case_dir / "plan.pdf"
+    pdf_path.write_bytes(
+        _build_winansi_pdf(
+            [
+                "Amounts in thousands",
+                *narrative_lines,
+                "Funded ratio   90.0%",
+                "Actuarial accrued liability   $900,000",
+                "Actuarial value of assets   $810,000",
+                "Discount rate   6.25%",
+                "Employer contribution rate   11.5%",
+                "Employee contribution rate   10.5%",
+                "Participant count   180,000",
+            ]
+        )
+    )
+    result = run_one_pdf_pilot(
+        pilot_input=resolve_one_pdf_pilot_input(
+            pdf_path=pdf_path,
+            plan_id="P",
+            plan_period="FY2024",
+            effective_date="2024-06-30",
+            ingestion_date="2024-12-01",
+            env={},
+        ),
+        output_root=case_dir / "out",
+        run_id=f"usd-competing-{variant_id}",
+    )
+
+    core_rows = json.loads(Path(result["staging_core_metrics_json"]).read_text(encoding="utf-8"))
+    for metric_name in ("aal_usd", "ava_usd"):
+        metric_row = next(row for row in core_rows if row["metric_name"] == metric_name)
+        assert metric_row["normalized_unit"] == "usd", (
+            f"variant {variant_id!r} {metric_name}: expected 'usd', "
+            f"got {metric_row['normalized_unit']!r}"
+        )
+
+    warning_rows = json.loads(Path(result["extraction_warnings_json"]).read_text(encoding="utf-8"))
+    assert not any(
+        row["code"] == "non_usd_currency" for row in warning_rows
+    ), f"variant {variant_id!r}: unexpected non_usd_currency warning in {warning_rows!r}"
 
 
 def test_one_pdf_pilot_artifacts_follow_deterministic_layout(tmp_path: Path) -> None:
