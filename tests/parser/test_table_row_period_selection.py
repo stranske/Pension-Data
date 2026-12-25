@@ -348,7 +348,9 @@ def test_deliberate_break_collapsed_separators_ignore_target_year_yields_wrong_f
         Path(artifacts["staging_core_metrics_json"]).read_text(encoding="utf-8")
     )
     by_metric = {row["metric_name"]: row["normalized_value"] for row in stored_rows}
+    by_method = {row["metric_name"]: row["extraction_method"] for row in stored_rows}
     assert by_metric["funded_ratio"] == pytest.approx(0.77)
+    assert by_method["funded_ratio"] == "table_lookup"
 
 
 def test_multiline_header_incomplete_row_does_not_invent_missing_year_and_resets_after_text() -> (
@@ -451,7 +453,9 @@ def test_double_spaced_prose_preserves_fy2024_funded_ratio_in_one_pdf_pilot(
         Path(artifacts["staging_core_metrics_json"]).read_text(encoding="utf-8")
     )
     by_metric = {row["metric_name"]: row["normalized_value"] for row in stored_rows}
+    by_method = {row["metric_name"]: row["extraction_method"] for row in stored_rows}
     assert by_metric["funded_ratio"] == pytest.approx(0.81)
+    assert by_method["funded_ratio"] == "text_pattern"
     assert by_metric["aal_usd"] == pytest.approx(500_000_000.0)
 
     parser_payload = json.loads(Path(artifacts["parser_result_json"]).read_text(encoding="utf-8"))
@@ -520,7 +524,9 @@ def test_deliberate_break_double_spaced_prose_without_prose_guard_yields_wrong_f
         Path(artifacts["staging_core_metrics_json"]).read_text(encoding="utf-8")
     )
     by_metric = {row["metric_name"]: row["normalized_value"] for row in stored_rows}
+    by_method = {row["metric_name"]: row["extraction_method"] for row in stored_rows}
     assert by_metric["funded_ratio"] == pytest.approx(0.77)
+    assert by_method["funded_ratio"] == "table_lookup"
 
 
 def test_double_spaced_prose_variations_not_misread_as_table_rows() -> None:
@@ -533,6 +539,7 @@ def test_double_spaced_prose_variations_not_misread_as_table_rows() -> None:
         "Funded ratio: 81.0% for 2024, compared to 77.0% in 2023.",
         "Funded ratio: see Note 4 on page 12.",
         "Funded ratio: 77.0% (2023) vs 81.0% (2024)",
+        "The funded ratio was  81.0%  77.0%",
     ]
     for line in prose_lines:
         assert _extract_table_rows(page_number=1, lines=[line], target_year="2024") == []
@@ -614,3 +621,36 @@ def test_doc_lineage_stage_ignores_double_spaced_prose_table_split() -> None:
     assert not any(
         d.code == "ambiguous_metric" and d.metric_name == "funded_ratio" for d in diagnostics
     )
+
+
+def test_wide_ten_year_schedule_rows_are_not_rejected_as_prose() -> None:
+    """Wide multi-year schedules exceeding 16 words remain structured table rows."""
+    rows = _extract_table_rows(
+        page_number=3,
+        lines=[
+            "Fiscal year   2015   2016   2017   2018   2019   2020   2021   2022   2023   2024",
+            (
+                "Total pension liability (net of fiduciary position)"
+                "   $100   $110   $120   $130   $140   $150   $160   $170   $180   $190"
+            ),
+            (
+                "Actuarial accrued liability (AAL) as of June 30"
+                "   $310,000   $325,000   $340,000   $355,000   $370,000"
+                "   $390,000   $410,000   $440,000   $480,000   $500,000"
+            ),
+            (
+                "Funded ratio   68.0%   69.5%   71.0%   72.5%   74.0%"
+                "   75.0%   76.0%   76.5%   77.0%   81.0%"
+            ),
+        ],
+        target_year="2024",
+    )
+    assert len(rows) == 2
+    assert rows[0]["label"] == "Actuarial accrued liability (AAL) as of June 30"
+    assert rows[0]["value"] == "$500,000"
+    assert rows[0]["2015"] == "$310,000"
+    assert rows[0]["2024"] == "$500,000"
+    assert rows[1]["label"] == "Funded ratio"
+    assert rows[1]["value"] == "81.0%"
+    assert rows[1]["2023"] == "77.0%"
+    assert rows[1]["2024"] == "81.0%"

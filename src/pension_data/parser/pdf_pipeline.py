@@ -415,9 +415,6 @@ def _extract_table_rows(
         is_parenthetical_note = collapsed_line.startswith("(") and collapsed_line.endswith(")")
         if is_parenthetical_note and not _looks_like_metric_label(collapsed_line):
             continue
-        if _looks_like_prose_line(collapsed_line):
-            active_year_headers = ()
-            continue
 
         label = ""
         value = ""
@@ -437,7 +434,9 @@ def _extract_table_rows(
                 else:
                     value_columns.append(column)
 
-            if _has_valid_table_value_cells(value_columns):
+            if not _looks_like_prose_line(columns[0]) and _has_valid_table_value_cells(
+                value_columns
+            ):
                 label = columns[0]
                 row_years: Sequence[str] = inline_years if inline_years else active_year_headers
                 if row_years:
@@ -456,13 +455,23 @@ def _extract_table_rows(
                         column for column in value_columns if _looks_like_table_value_cell(column)
                     ]
                     value = numeric_columns[-1]
-            elif ":" in collapsed_line:
+            elif not _looks_like_prose_line(collapsed_line) and ":" in collapsed_line:
                 active_year_headers = ()
                 left, right = collapsed_line.split(":", 1)
                 if _looks_like_metric_label(left) and _looks_like_table_value_cell(right):
                     label, value = left.strip(), right.strip()
             else:
                 active_year_headers = ()
+        elif (
+            len(columns) >= 2
+            and active_year_headers
+            and not _looks_like_prose_line(columns[0])
+            and _has_valid_table_value_cells(columns[1:])
+        ):
+            continue
+        elif _looks_like_prose_line(collapsed_line):
+            active_year_headers = ()
+            continue
         elif ":" in collapsed_line:
             active_year_headers = ()
             left, right = collapsed_line.split(":", 1)
@@ -474,11 +483,7 @@ def _extract_table_rows(
                 active_year_headers = ()
                 label, value = metric_like_row
             elif active_year_headers:
-                is_sibling_table_row = len(columns) >= 2 and _has_valid_table_value_cells(
-                    columns[1:]
-                )
-                if not is_sibling_table_row:
-                    active_year_headers = ()
+                active_year_headers = ()
 
         if not label or not value:
             continue
