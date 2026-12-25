@@ -38,7 +38,7 @@ _UNIT_LEADIN_FRAGMENT = (
     r"(?:amounts?|values?|figures?|balances?|expressed|reported|stated|presented)"
 )
 _MONEY_UNIT_HEADING_PATTERN = re.compile(
-    rf"(?:\b{_UNIT_LEADIN_FRAGMENT}\b(?:\s+(?:are|shown))?"
+    rf"(?:^\s*\b{_UNIT_LEADIN_FRAGMENT}\b(?:\s+(?:are|shown))?"
     rf"\s+(?:(?:expressed|reported|stated|presented)\s+)?in\s+"
     rf"{_UNIT_SCALE_OR_CURRENCY_FRAGMENT})"
     rf"|(?:^\s*(?:in\s+)?{_UNIT_SCALE_NOUN_FRAGMENT}\s+of\s+{_UNIT_CURRENCY_FRAGMENT}\s*\.?\s*$)"

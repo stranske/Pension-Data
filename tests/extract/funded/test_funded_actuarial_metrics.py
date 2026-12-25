@@ -373,3 +373,82 @@ def test_extraction_is_deterministic_for_same_input_payload() -> None:
         raw=raw,
     )
     assert first == second
+
+
+def test_multi_block_cad_heading_with_different_scales() -> None:
+    """Multi-block text: CAD thousands heading, C$900,000 AAL, CAD 500 million AVA.
+
+    Ensures no page-wide currency/magnitude bleed across blocks.
+    """
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=RawFundedActuarialInput(
+            source_document_id="doc:x",
+            source_url="",
+            effective_date="2024-06-30",
+            ingestion_date="2025-01-05",
+            default_money_unit_scale="usd",
+            text_blocks=(
+                "Amounts in thousands of Canadian dollars",
+                "Actuarial accrued liability was C$900,000.",
+                "Actuarial value of assets was CAD 500 million.",
+            ),
+            table_rows=(),
+        ),
+    )
+    aal = next(item for item in facts if item.metric_name == "aal_usd")
+    ava = next(item for item in facts if item.metric_name == "ava_usd")
+
+    # AAL: C$900,000 with thousands heading -> thousand_cad, 900,000 * 1000 = 900M
+    assert aal.as_reported_unit == "thousand_cad"
+    assert aal.normalized_unit == "cad"
+    assert aal.normalized_value == 900_000_000.0
+
+    # AVA: CAD 500 million -> million_cad, 500M
+    assert ava.as_reported_unit == "million_cad"
+    assert ava.normalized_unit == "cad"
+    assert ava.normalized_value == 500_000_000.0
+
+    # Both should emit non_usd_currency warnings
+    assert any(
+        diagnostic.code == "non_usd_currency" and diagnostic.metric_name == "aal_usd"
+        for diagnostic in diagnostics
+    )
+    assert any(
+        diagnostic.code == "non_usd_currency" and diagnostic.metric_name == "ava_usd"
+        for diagnostic in diagnostics
+    )
+
+
+def test_usd_body_with_cad_footnote_no_bleed() -> None:
+    """USD body with CAD footnote and US$250 million row.
+
+    Ensures CAD footnote text doesn't bleed into USD metric extraction.
+    """
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=RawFundedActuarialInput(
+            source_document_id="doc:x",
+            source_url="",
+            effective_date="2024-06-30",
+            ingestion_date="2025-01-05",
+            default_money_unit_scale="usd",
+            text_blocks=(
+                "The plan uses USD amounts.",
+                "Note: Some values reported in CAD footnotes.",
+                "Actuarial value of assets was US$250 million.",
+            ),
+            table_rows=(),
+        ),
+    )
+    ava = next(item for item in facts if item.metric_name == "ava_usd")
+
+    # AVA should be USD/million from the value's own US$250 million
+    assert ava.as_reported_unit == "million_usd"
+    assert ava.normalized_unit == "usd"
+    assert ava.normalized_value == 250_000_000.0
+
+    # No non_usd_currency warning
+    assert not any(diag.code == "non_usd_currency" for diag in diagnostics)
