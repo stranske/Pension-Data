@@ -347,12 +347,17 @@ def _extract_table_rows(
     rows: list[dict[str, str]] = []
     active_year_headers: tuple[str, ...] = ()
     for line in lines:
-        columns = [
-            _coerce_printable(segment)
-            for segment in _TABLE_SPLIT_PATTERN.split(line)
-            if segment.strip()
+        split_segments = [
+            _coerce_printable(segment) for segment in _TABLE_SPLIT_PATTERN.split(line)
         ]
-        header_years = _extract_year_header_line(columns)
+        use_pipe_position = bool(active_year_headers and "|" in line)
+        if use_pipe_position:
+            columns = split_segments
+        else:
+            columns = [segment for segment in split_segments if segment.strip()]
+        header_years = _extract_year_header_line(
+            [column.strip() for column in columns if column.strip()]
+        )
         if header_years is not None:
             active_year_headers = header_years
             continue
@@ -363,29 +368,40 @@ def _extract_table_rows(
         year_value_map: dict[str, str] = {}
         has_year_headers = False
 
-        if len(columns) >= 2 and _looks_like_metric_label(columns[0]):
-            label = columns[0]
+        if len(columns) >= 2 and _looks_like_metric_label(columns[0].strip()):
+            label = columns[0].strip()
             inline_years: list[str] = []
             value_columns: list[str] = []
-            allow_inline_years = not active_year_headers or (
-                len(columns[1:]) > len(active_year_headers)
-            )
-            for column in columns[1:]:
-                parsed_year = _parse_year_header_token(column)
-                if allow_inline_years and parsed_year is not None and not value_columns:
-                    inline_years.append(parsed_year)
-                else:
-                    value_columns.append(column)
-
-            row_years: Sequence[str] = inline_years if inline_years else active_year_headers
-            if row_years:
+            if use_pipe_position:
                 has_year_headers = True
-                for year, column_value in zip(row_years, value_columns, strict=False):
-                    year_value_map[year] = column_value
+                for index, year in enumerate(active_year_headers):
+                    column_index = index + 1
+                    if column_index >= len(columns):
+                        break
+                    column_value = columns[column_index].strip()
+                    if column_value:
+                        year_value_map[year] = column_value
+            else:
+                allow_inline_years = not active_year_headers or (
+                    len(columns[1:]) > len(active_year_headers)
+                )
+                for column in columns[1:]:
+                    parsed_year = _parse_year_header_token(column)
+                    if allow_inline_years and parsed_year is not None and not value_columns:
+                        inline_years.append(parsed_year)
+                    else:
+                        value_columns.append(column)
+
+                row_years: Sequence[str] = inline_years if inline_years else active_year_headers
+                if row_years:
+                    has_year_headers = True
+                    for year, column_value in zip(row_years, value_columns, strict=False):
+                        if column_value.strip():
+                            year_value_map[year] = column_value.strip()
 
             if year_value_map:
-                if target_year is not None and target_year in year_value_map:
-                    value = year_value_map[target_year]
+                if target_year is not None:
+                    value = year_value_map.get(target_year, "")
                 else:
                     value = year_value_map[max(year_value_map, key=int)]
             elif value_columns:
@@ -422,6 +438,10 @@ def _extract_table_rows(
             row["complex_table"] = "true"
             row["header_depth"] = "2"
             row.update(year_value_map)
+            if use_pipe_position:
+                for year in active_year_headers:
+                    if year not in year_value_map:
+                        row[year] = ""
         rows.append(row)
     return rows
 
