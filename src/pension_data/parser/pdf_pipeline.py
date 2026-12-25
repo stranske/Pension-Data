@@ -35,14 +35,14 @@ _TEXT_ARRAY_PATTERN = re.compile(r"\[(?P<array>(?:\\.|[^\]])*)\]\s*TJ", re.DOTAL
 _STRING_TOKEN_PATTERN = re.compile(r"\((?P<token>(?:\\(?:\r\n|[\r\n]|.)|[^\\)])+)\)")
 _PAGE_MARKER_PATTERN = re.compile(r"(?m)^\s*%%Page:\s*\d+\s+\d+\s*$")
 _TABLE_SPLIT_PATTERN = re.compile(r"\s{2,}|\|")
-_NON_PRINTABLE_PATTERN = re.compile(r"[^\x20-\x7E]")
+_NON_PRINTABLE_PATTERN = re.compile(r"[^\x20-\x7E€£]")
 _VALUE_TOKEN_PATTERN = re.compile(
-    r"[-+]?(?:c\$|us\$|\$)?\d[\d,]*(?:\.\d+)?%?",
+    r"[-+]?(?:c\$|us\$|\$|€|£)?\d[\d,]*(?:\.\d+)?%?",
     re.IGNORECASE,
 )
 _MONEY_CONTEXT_LINE_PATTERN = re.compile(
     r"canadian\s+dollars?|thousands?\s+of|millions?\s+of|billions?\s+of|"
-    r"\bcad\b|c\$|€|\beur\b|£|\bgbp\b|us\$|\busd\b",
+    r"\bcad\b|c\$|€|\beur\b|\beuros?\b|£|\bgbp\b|\bpounds?\s+sterling\b|us\$|\busd\b",
     re.IGNORECASE,
 )
 _YEAR_HEADER_PATTERN = re.compile(r"^(?:fy\s*)?(?P<year>(?:19|20)\d{2})$", re.IGNORECASE)

@@ -18,8 +18,8 @@ _BILLION_ABBREVIATION_PATTERN = re.compile(r"(?<![a-z])bn\b")
 _MILLION_ABBREVIATION_PATTERN = re.compile(r"(?<![a-z])mm\b")
 _THOUSAND_ABBREVIATION_PATTERN = re.compile(r"(?<![a-z])k\b")
 _CAD_TOKEN_PATTERN = re.compile(r"\bcad\b|c\$|canadian\s+dollars?")
-_EUR_TOKEN_PATTERN = re.compile(r"\beur\b|€")
-_GBP_TOKEN_PATTERN = re.compile(r"\bgbp\b|£")
+_EUR_TOKEN_PATTERN = re.compile(r"\beur\b|\beuros?\b|€")
+_GBP_TOKEN_PATTERN = re.compile(r"\bgbp\b|\bpounds?\s+sterling\b|£")
 _USD_TOKEN_PATTERN = re.compile(r"\busd\b|us\$")
 
 
