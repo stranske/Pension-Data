@@ -428,3 +428,40 @@ def test_table_primary_preserves_money_heading_context_for_non_usd_table_rows() 
     assert aal.normalized_unit == "cad"
     assert aal.as_reported_unit == "thousand_cad"
     assert any(diagnostic.code == "non_usd_currency" for diagnostic in diagnostics)
+
+
+def test_pdf_pipeline_preserves_euro_and_pound_signs_and_word_headings() -> None:
+    from pension_data.parser.pdf_pipeline import (
+        _coerce_printable,
+        _metric_like_row_from_line,
+        _money_context_text_blocks,
+    )
+
+    assert _coerce_printable("AAL €900,000 and AVA £810,000") == "AAL €900,000 and AVA £810,000"
+    assert _metric_like_row_from_line("Actuarial accrued liability €900,000") == (
+        "Actuarial accrued liability",
+        "€900,000",
+    )
+    assert _metric_like_row_from_line("Actuarial value of assets £810,000") == (
+        "Actuarial value of assets",
+        "£810,000",
+    )
+
+    kept_blocks, kept_refs = _money_context_text_blocks(
+        (
+            "Sample Plan",
+            "Amounts in euro",
+            "Amounts in euros",
+            "Amounts in pound sterling",
+            "Amounts in pounds sterling",
+            "Weighs 200 pounds",
+        ),
+        ("p.1#text", "p.1#text", "p.1#text", "p.1#text", "p.1#text", "p.1#text"),
+    )
+    assert kept_blocks == (
+        "Amounts in euro",
+        "Amounts in euros",
+        "Amounts in pound sterling",
+        "Amounts in pounds sterling",
+    )
+    assert kept_refs == ("p.1#text",) * 4
