@@ -221,3 +221,78 @@ def test_is_money_unit_heading_accepts_headings_and_rejects_narrative_currency_l
         )
         == "Amounts in U.S. dollars Amounts in thousands"
     )
+
+
+def test_detect_money_scale_currency_from_hint_precedence() -> None:
+    """Currency in magnitude_hint takes precedence over page context."""
+    # CAD value with its own tier keyword in a USD page context
+    assert (
+        detect_money_scale(
+            "Page context: Amounts in USD millions",
+            fallback="usd",
+            magnitude_hint="C$900,000 thousand",
+        )
+        == "thousand_cad"
+    )
+    # EUR value with its own tier keyword in a CAD page context
+    assert (
+        detect_money_scale(
+            "Page context: Amounts in thousands of Canadian dollars",
+            fallback="usd",
+            magnitude_hint="€250 million",
+        )
+        == "million_eur"
+    )
+    # GBP value with its own tier keyword in a USD page context
+    assert (
+        detect_money_scale(
+            "Page context: Amounts in USD",
+            fallback="usd",
+            magnitude_hint="£80 million",
+        )
+        == "million_gbp"
+    )
+
+
+def test_detect_money_scale_hint_without_tier_uses_heading() -> None:
+    """When magnitude_hint lacks tier keyword, tier is derived from heading context."""
+    # CAD heading + value without tier keyword
+    assert (
+        detect_money_scale(
+            "Amounts in thousands of Canadian dollars",
+            fallback="usd",
+            magnitude_hint="C$900,000",
+        )
+        == "thousand_cad"
+    )
+    # EUR heading + value without tier keyword
+    assert (
+        detect_money_scale(
+            "Amounts in millions of euros",
+            fallback="usd",
+            magnitude_hint="€500",
+        )
+        == "million_eur"
+    )
+
+
+def test_detect_money_scale_hint_with_currency_overrides_heading() -> None:
+    """Currency in hint overrides heading currency when hint has no tier."""
+    # CAD heading but USD value
+    assert (
+        detect_money_scale(
+            "Amounts in thousands of Canadian dollars",
+            fallback="usd",
+            magnitude_hint="US$900,000",
+        )
+        == "thousand_usd"
+    )
+    # EUR heading but CAD value
+    assert (
+        detect_money_scale(
+            "Amounts in millions of euros",
+            fallback="usd",
+            magnitude_hint="CAD 500",
+        )
+        == "million_cad"
+    )
