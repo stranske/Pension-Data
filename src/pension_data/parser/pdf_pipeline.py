@@ -42,7 +42,10 @@ _VALUE_TOKEN_PATTERN = re.compile(
     r"[-+]?(?:c\$|us\$|\$)?\d[\d,]*(?:\.\d+)?%?",
     re.IGNORECASE,
 )
-_LEADING_PARENTHETICAL_PATTERN = re.compile(r"\s*(\([^()]*\))")
+_LEADING_MONEY_UNIT_ANNOTATION_PATTERN = re.compile(
+    r"\s*(\([^()]*\)|in\s+(?:(?:thousand|million|billion)s\b|000(?:'?s)?(?![\w]|[,.]\d)))",
+    re.IGNORECASE,
+)
 _MONEY_CONTEXT_LINE_PATTERN = re.compile(
     r"canadian\s+dollars?|thousands?\s+of|millions?\s+of|billions?\s+of|"
     r"\bcad\b|c\$|€|\beur\b|£|\bgbp\b|us\$|\busd\b",
@@ -288,7 +291,7 @@ def _looks_like_metric_label(label: str) -> bool:
 
 
 def _leading_money_unit_annotation(text: str) -> str:
-    match = _LEADING_PARENTHETICAL_PATTERN.match(text)
+    match = _LEADING_MONEY_UNIT_ANNOTATION_PATTERN.match(text)
     if match is not None and detect_heading_money_scale(match[1]) is not None:
         return match[0]
     return ""
@@ -307,7 +310,7 @@ def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
             continue
         label_end = hint_index + len(hint)
         # A label can carry its own unit. Skip the annotation when locating the value
-        # so digits in a declaration such as "($000)" cannot become the metric value.
+        # so digits in declarations such as "($000)" and "in 000s" stay out of the value.
         label_end += len(_leading_money_unit_annotation(line[label_end:]))
         tail = line[label_end:]
         value_match = _VALUE_TOKEN_PATTERN.search(tail)

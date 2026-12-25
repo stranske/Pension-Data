@@ -542,6 +542,8 @@ def test_heading_money_unit_is_scoped_to_its_page_and_following_lines() -> None:
         b"AAL (in millions): $612.3",
         b"AAL (in millions) $612.3",
         b"AAL $612.3 (in millions)",
+        b"AAL in millions $612.3",
+        b"AAL $612.3 in millions",
     ],
 )
 def test_table_row_money_unit_does_not_replace_page_heading(aal_line: bytes) -> None:
@@ -563,8 +565,9 @@ def test_table_row_money_unit_does_not_replace_page_heading(aal_line: bytes) -> 
     assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
 
 
-def test_single_space_row_uses_value_after_thousands_shorthand() -> None:
-    pdf = _units_pdf(b"(in millions)", b"AAL ($000) $612,345", b"AVA $510")
+@pytest.mark.parametrize("unit", [b"($000)", b"in 000s"])
+def test_single_space_row_uses_value_after_thousands_shorthand(unit: bytes) -> None:
+    pdf = _units_pdf(b"(in millions)", b"AAL " + unit + b" $612,345", b"AVA $510")
 
     parser_result = parse_pdf_to_funded_input(_base_input(pdf_bytes=pdf))
     assert parser_result.stage_name == "table_primary"
