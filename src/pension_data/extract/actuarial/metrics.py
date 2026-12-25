@@ -23,6 +23,9 @@ from pension_data.normalize.numeric_parsing import (
     detect_money_scale as _detect_money_scale,
 )
 from pension_data.normalize.numeric_parsing import (
+    extract_money_unit_context as _extract_money_unit_context,
+)
+from pension_data.normalize.numeric_parsing import (
     parse_numeric_token as _parse_numeric_token,
 )
 from pension_data.normalize.numeric_parsing import (
@@ -74,9 +77,11 @@ class _CandidateMetric:
     evidence_ref: str
 
 
-def _parse_numeric_token_after_alias(*, text: str, aliases: tuple[str, ...]) -> float | None:
+def _extract_numeric_and_window_after_alias(
+    *, text: str, aliases: tuple[str, ...]
+) -> tuple[float, str, str] | None:
     lowered = text.lower()
-    candidates: list[tuple[int, float]] = []
+    candidates: list[tuple[int, float, str, str]] = []
     for alias in aliases:
         start_index = 0
         while True:
@@ -91,15 +96,26 @@ def _parse_numeric_token_after_alias(*, text: str, aliases: tuple[str, ...]) -> 
             window = _truncate_at_sentence_boundary(window)
             parsed = _parse_numeric_token(window)
             if parsed is not None:
-                candidates.append((search_start, parsed))
+                prefix = text[:match_index]
+                sentence_start = 0
+                for boundary in re.finditer(r"(?<!\b[A-Za-z])[.;!?](?:\s|$)", prefix):
+                    sentence_start = boundary.end()
+                sentence = text[sentence_start : search_start + len(window)].strip()
+                candidates.append((search_start, parsed, window, sentence))
             start_index = match_index + len(alias)
 
     if candidates:
-        return sorted(candidates, key=lambda row: row[0])[0][1]
+        _, value, window, sentence = sorted(candidates, key=lambda row: row[0])[0]
+        return value, window, sentence
     # Alias present but no value within its sentence-bounded window: treat as
     # "not disclosed" rather than grabbing an unrelated number elsewhere in the text
     # (which let a nearby AAL figure become the funded ratio). #637
     return None
+
+
+def _parse_numeric_token_after_alias(*, text: str, aliases: tuple[str, ...]) -> float | None:
+    matched = _extract_numeric_and_window_after_alias(text=text, aliases=aliases)
+    return matched[0] if matched is not None else None
 
 
 def _normalize_metric_value(
@@ -154,15 +170,17 @@ def _find_candidate_in_text(
     lowered = text.lower()
     if not any(alias in lowered for alias in aliases):
         return None
-    numeric = _parse_numeric_token_after_alias(text=text, aliases=aliases)
-    if numeric is None:
+    matched = _extract_numeric_and_window_after_alias(text=text, aliases=aliases)
+    if matched is None:
         return None
+    numeric, value_window, sentence = matched
     as_reported, normalized, as_unit, normalized_unit = _normalize_metric_value(
         metric_kind=metric_kind,
-        raw_text=text,
+        raw_text=sentence if metric_kind == "money" else text,
         raw_value=numeric,
         fallback_money_scale=fallback_money_scale,
         unit_context=unit_context,
+        magnitude_hint=value_window if metric_kind == "money" else None,
     )
     return _CandidateMetric(
         metric_name=metric_name,
@@ -304,7 +322,7 @@ def extract_funded_and_actuarial_metrics(
     candidates_by_metric: dict[FundedActuarialMetricName, list[_CandidateMetric]] = {
         metric_name: [] for metric_name in FUNDED_ACTUARIAL_REQUIRED_METRICS
     }
-    page_money_context = " ".join(raw.text_blocks)
+    page_money_context = _extract_money_unit_context(raw.text_blocks)
     target_year = extract_plan_period_year(plan_period)
 
     for metric_name, (metric_kind, aliases) in _METRIC_DEFINITIONS.items():

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 from pension_data.normalize.financial_units import (
     CurrencyCode,
@@ -20,7 +21,36 @@ _THOUSAND_ABBREVIATION_PATTERN = re.compile(r"(?<![a-z])k\b")
 _CAD_TOKEN_PATTERN = re.compile(r"\bcad\b|c\$|canadian\s+dollars?")
 _EUR_TOKEN_PATTERN = re.compile(r"\beur\b|\beuros?\b|€")
 _GBP_TOKEN_PATTERN = re.compile(r"\bgbp\b|\bpounds?\s+sterling\b|£")
-_USD_TOKEN_PATTERN = re.compile(r"\busd\b|us\$")
+_USD_TOKEN_PATTERN = re.compile(r"\busd\b|us\$|u\.?s\.?\s+dollars?")
+_BARE_DOLLAR_PATTERN = re.compile(r"(?<![a-z])\$")
+
+_UNIT_SCALE_NOUN_FRAGMENT = r"(?:thousands?|millions?|billions?)"
+_UNIT_CURRENCY_FRAGMENT = (
+    r"(?:\bcanadian\s+dollars?\b|\bu\.?s\.?\s+dollars?\b|\bdollars?\b|"
+    r"\beuros?\b|\bpounds?\s+sterling\b|\bcad\b|\beur\b|\bgbp\b|\busd\b|c\$|us\$|\$|€|£)"
+)
+_UNIT_LEADIN_FRAGMENT = (
+    r"(?:amounts?|values?|figures?|balances?|expressed|reported|stated|presented)"
+)
+_MONEY_UNIT_HEADING_PATTERN = re.compile(
+    rf"(?:\b{_UNIT_LEADIN_FRAGMENT}\b(?:\s+(?:are|shown))?"
+    rf"\s+(?:(?:expressed|reported|stated|presented)\s+)?in\s+"
+    rf"(?:(?:{_UNIT_SCALE_NOUN_FRAGMENT}(?:\s+of)?\s+)?{_UNIT_CURRENCY_FRAGMENT}"
+    rf"|{_UNIT_SCALE_NOUN_FRAGMENT}\b))"
+    rf"|(?:\b{_UNIT_SCALE_NOUN_FRAGMENT}\s+of\s+{_UNIT_CURRENCY_FRAGMENT})"
+    rf"|(?:\(\s*(?:{_UNIT_CURRENCY_FRAGMENT}\s+)?in\s+"
+    rf"(?:(?:{_UNIT_SCALE_NOUN_FRAGMENT}(?:\s+of)?\s+)?{_UNIT_CURRENCY_FRAGMENT}"
+    rf"|{_UNIT_SCALE_NOUN_FRAGMENT}\b)\s*\))"
+    rf"|(?:\(\s*{_UNIT_CURRENCY_FRAGMENT}\s+{_UNIT_SCALE_NOUN_FRAGMENT}\s*\))"
+    rf"|(?:\(\s*(?:c\$|us\$|\$|€|£)\s*000s?\s*\))"
+    rf"|(?:^\s*in\s+(?:(?:{_UNIT_SCALE_NOUN_FRAGMENT}(?:\s+of)?\s+)?{_UNIT_CURRENCY_FRAGMENT}"
+    rf"|{_UNIT_SCALE_NOUN_FRAGMENT}\b)\s*\.?\s*$)"
+    rf"|(?:^\s*(?:reporting\s+currency|functional\s+currency|currency|units?)\s*:\s*"
+    rf"(?:(?:{_UNIT_SCALE_NOUN_FRAGMENT}(?:\s+of)?\s+)?{_UNIT_CURRENCY_FRAGMENT}"
+    rf"|{_UNIT_SCALE_NOUN_FRAGMENT}\b))",
+    re.IGNORECASE,
+)
+_HEADING_SENTENCE_SPLIT_PATTERN = re.compile(r"(?<!\b[A-Za-z])[.;!?](?:\s|$)")
 
 
 def is_year_like_token(token: str) -> bool:
@@ -96,20 +126,64 @@ def truncate_at_sentence_boundary(text: str) -> str:
     return text[: match.start()] if match else text
 
 
-def detect_currency(text: str, *, fallback: CurrencyCode = "usd") -> CurrencyCode:
-    """Infer ISO-4217 currency from explicit tokens in row or heading context."""
+def is_money_unit_heading(text: str) -> bool:
+    """Return true when ``text`` declares a reporting currency or money scale heading."""
+    return _MONEY_UNIT_HEADING_PATTERN.search(text) is not None
+
+
+def extract_money_unit_context(text_blocks: Sequence[str]) -> str:
+    """Collect reporting-unit heading clauses from page text blocks."""
+    heading_fragments: list[str] = []
+    for block in text_blocks:
+        for segment in _HEADING_SENTENCE_SPLIT_PATTERN.split(block):
+            cleaned = segment.strip()
+            if cleaned and is_money_unit_heading(cleaned):
+                heading_fragments.append(cleaned)
+    return " ".join(heading_fragments)
+
+
+def _detect_explicit_currency(text: str) -> CurrencyCode | None:
+    """Return an unambiguous currency code if present in ``text``, else None."""
     lowered = text.lower()
     if _CAD_TOKEN_PATTERN.search(lowered):
         return "cad"
-    if _EUR_TOKEN_PATTERN.search(text) or _EUR_TOKEN_PATTERN.search(lowered):
+    if _EUR_TOKEN_PATTERN.search(lowered):
         return "eur"
-    if _GBP_TOKEN_PATTERN.search(lowered) or "£" in text:
+    if _GBP_TOKEN_PATTERN.search(lowered):
         return "gbp"
     if _USD_TOKEN_PATTERN.search(lowered):
         return "usd"
-    if "c$" not in lowered and "$" in text:
+    return None
+
+
+def detect_currency(text: str, *, fallback: CurrencyCode = "usd") -> CurrencyCode:
+    """Infer ISO-4217 currency from explicit tokens in row or heading context."""
+    explicit = _detect_explicit_currency(text)
+    if explicit is not None:
+        return explicit
+    if _BARE_DOLLAR_PATTERN.search(text.lower()):
         return "usd"
     return fallback
+
+
+def _detect_currency_with_hint(
+    text: str,
+    *,
+    fallback: CurrencyCode,
+    hint: str | None,
+) -> CurrencyCode:
+    """Prefer local cell/row currency cues in ``hint`` over wider page context."""
+    if hint is not None:
+        explicit_in_hint = _detect_explicit_currency(hint)
+        if explicit_in_hint is not None:
+            return explicit_in_hint
+        if _BARE_DOLLAR_PATTERN.search(hint.lower()):
+            # A bare "$" on the value itself denotes a dollar currency (USD or CAD),
+            # never EUR or GBP. Only CAD context may disambiguate bare "$".
+            if _CAD_TOKEN_PATTERN.search(text.lower()):
+                return "cad"
+            return "usd"
+    return detect_currency(text, fallback=fallback)
 
 
 def _money_scale_tier_source(text: str, magnitude_hint: str | None) -> str:
@@ -134,15 +208,21 @@ def detect_money_scale(
     *,
     fallback: UnitScale,
     magnitude_hint: str | None = None,
+    currency_hint: str | None = None,
 ) -> UnitScale:
     """Infer the money unit scale (magnitude tier and currency) from nearby text.
 
-    ``text`` may include page or table headings for currency detection. Pass
-    ``magnitude_hint`` when a wider context would pick up a different row's
-    billion/million/thousand keyword (for example AVA in billions beside AAL in
-    millions on the same page).
+    ``text`` may include page or table headings for currency and scale fallback.
+    Pass ``magnitude_hint`` (and optionally ``currency_hint``) so per-row cell
+    values take precedence over wider page context when they carry explicit
+    currency or magnitude cues.
     """
-    currency = detect_currency(text, fallback=currency_from_unit_scale(fallback))
+    effective_currency_hint = currency_hint if currency_hint is not None else magnitude_hint
+    currency = _detect_currency_with_hint(
+        text,
+        fallback=currency_from_unit_scale(fallback),
+        hint=effective_currency_hint,
+    )
     lowered = _money_scale_tier_source(text, magnitude_hint).lower()
     if "billion" in lowered or _BILLION_ABBREVIATION_PATTERN.search(lowered):
         return replace_unit_scale_currency("billion_usd", currency=currency)

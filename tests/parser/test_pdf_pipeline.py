@@ -454,9 +454,14 @@ def test_pdf_pipeline_preserves_euro_and_pound_signs_and_word_headings() -> None
             "Amounts in euros",
             "Amounts in pound sterling",
             "Amounts in pounds sterling",
+            "Foreign currency exposure: Euro",
+            "Investments in British pounds sterling",
+            "Foreign currency exposure: EUR 50 million",
+            "Foreign currency exposure: €50 million",
+            "Holdings in £20 million UK gilts",
             "Weighs 200 pounds",
         ),
-        ("p.1#text", "p.1#text", "p.1#text", "p.1#text", "p.1#text", "p.1#text"),
+        ("p.1#text",) * 11,
     )
     assert kept_blocks == (
         "Amounts in euro",
