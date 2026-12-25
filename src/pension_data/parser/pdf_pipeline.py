@@ -316,13 +316,23 @@ def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
     return None
 
 
+def _has_metric_value_column(line: str) -> bool:
+    columns = _TABLE_SPLIT_PATTERN.split(line)
+    if len(columns) == 1:
+        columns = line.split(":", maxsplit=1)
+    label, *values = columns
+    return _looks_like_metric_label(label) and any(
+        _VALUE_TOKEN_PATTERN.match(value.lstrip()) for value in values
+    )
+
+
 def _page_line_money_scales(lines: Sequence[str]) -> list[UnitScale | None]:
     """Money unit declared by the table/section heading in scope for each line of a page.
 
     A declaration ("(in thousands)", "Dollar amounts in millions", "($000)") applies to the
-    lines after it until the next declaration. Lines above the first declaration inherit it
-    only when it is the page's sole declared unit (a page-level note such as a footer);
-    with conflicting declarations they stay unscoped rather than guess.
+    lines after it until the next declaration. Units in metric rows apply only to those rows.
+    Lines above the first declaration inherit it only when it is the page's sole declared
+    unit (a page-level note such as a footer). With conflicting declarations they stay unscoped.
     """
     scales: list[UnitScale | None] = []
     current: UnitScale | None = None
@@ -333,6 +343,10 @@ def _page_line_money_scales(lines: Sequence[str]) -> list[UnitScale | None]:
         if heading_scale is None and previous_unmatched_line:
             # PDF text extraction can wrap the unit phrase itself onto a second line.
             heading_scale = detect_heading_money_scale(f"{previous_unmatched_line} {line}")
+        if heading_scale is not None and _has_metric_value_column(line):
+            previous_unmatched_line = ""
+            scales.append(current)
+            continue
         if heading_scale is not None:
             current = heading_scale
             declared.append(heading_scale)
