@@ -42,6 +42,55 @@ _VALUE_TOKEN_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _YEAR_HEADER_PATTERN = re.compile(r"^(?:fy\s*)?(?P<year>(?:19|20)\d{2})$", re.IGNORECASE)
+_PROSE_INDICATOR_PATTERN = re.compile(
+    r"\b(?:was|were|is|are|remained|remains|increased|decreased|improved|declined|"
+    r"rose|fell|stood|reached|totaled|equaled|equals|exceeded|exceeds|dropped|grew)\b"
+    r"|\b(?:compared\s+to|(?:up|down)\s+from)\b",
+    re.IGNORECASE,
+)
+_SENTENCE_SPLIT_PATTERN = re.compile(r"[.!?]\s+[A-Z]")
+_ABBREVIATION_ENDING_PATTERN = re.compile(
+    r"(?:(?:^|[\s(])(?:[a-z]\.){1,3}[a-z]\."
+    r"|\b(?:est|approx|avg|incl|excl|max|min|no|nos|ltd|inc|corp|co|dept|govt|vs|etc|"
+    r"fig|p|pp|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.)\s*$",
+    re.IGNORECASE,
+)
+_PARENTHETICAL_SEGMENT_PATTERN = re.compile(r"\([^)]*\)")
+_ASSUMPTION_PERCENT_PATTERN = re.compile(
+    r"\d[\d.,]*\s*%\s+(?:(?:assumed|expected|annual|net|long[- ]term)\s+)*"
+    r"(?:discount|interest|investment|return|inflation|growth|salary|mortality|assumption|rate)\b",
+    re.IGNORECASE,
+)
+_STANDALONE_PAREN_VALUE_PATTERN = re.compile(
+    r"\(\s*(?:(?:c\$|us\$|\$|€|£)\s*[-+]?\d[\d.,]*"
+    r"(?:\s*(?:million|billion|thousand|mn|bn|mm|m|b|k))?"
+    r"|[-+]?\d[\d.,]*\s*%)\s*\)",
+    re.IGNORECASE,
+)
+_LABEL_EMBEDDED_VALUE_PATTERN = re.compile(
+    r"(?:(?:c\$|us\$|\$|€|£)\s*\d|\d\s*%|\b(?:19|20)\d{2}\s*[:,]\s*\d)",
+    re.IGNORECASE,
+)
+_TABLE_VALUE_CELL_PATTERN = re.compile(
+    r"^\s*"
+    r"(?:\(\s*)?"
+    r"(?:(?:c\$|us\$|\$|€|£|usd|cad|eur|gbp)\s*)?"
+    r"[-+]?"
+    r"(?:\(\s*)?"
+    r"(?:(?:c\$|us\$|\$|€|£)\s*)?"
+    r"\d(?:[\d.,]*\d)?"
+    r"(?:\s*%)?"
+    r"(?:\s*(?:million|billion|thousand|mn|bn|mm|m|b|k|percent|pct))?"
+    r"(?:\s*(?:usd|cad|eur|gbp))?"
+    r"(?:\s*\))?"
+    r"(?:\s*(?:\([a-z0-9]{1,3}\)|[*†‡]+))?"
+    r"\s*$",
+    re.IGNORECASE,
+)
+_TABLE_PLACEHOLDER_CELL_PATTERN = re.compile(
+    r"^\s*(?:-|—|–|--|n/?a|nr|tbd|not\s+disclosed|none)\s*$",
+    re.IGNORECASE,
+)
 _PDF_INTERNAL_TOKEN_PATTERN = re.compile(
     r"(?:\bobj\b|endobj|stream|endstream|xref|trailer|startxref|/type|/length|/filter|flatedecode)",
     re.IGNORECASE,
@@ -280,12 +329,72 @@ def _looks_like_metric_label(label: str) -> bool:
     return any(hint in lowered for hint in _METRIC_HINTS)
 
 
+def _ends_with_sentence_punctuation(text: str) -> bool:
+    stripped = text.rstrip()
+    if not stripped:
+        return False
+    if stripped.endswith(("!", "?")):
+        return True
+    if not stripped.endswith(".") or stripped.endswith(".."):
+        return False
+    return _ABBREVIATION_ENDING_PATTERN.search(stripped) is None
+
+
+def _has_sentence_boundary(line: str) -> bool:
+    for match in _SENTENCE_SPLIT_PATTERN.finditer(line):
+        boundary_index = match.start()
+        if line[boundary_index] == "." and (
+            _ABBREVIATION_ENDING_PATTERN.search(line[: boundary_index + 1]) is not None
+        ):
+            continue
+        return True
+    return False
+
+
+def _looks_like_prose_line(line: str, check_word_limit: bool = True) -> bool:
+    if _PROSE_INDICATOR_PATTERN.search(line):
+        return True
+    if _has_sentence_boundary(line):
+        return True
+    if _ends_with_sentence_punctuation(line):
+        return True
+    return check_word_limit and len(line.split()) > 16
+
+
+def _looks_like_prose_table_label(label: str, check_word_limit: bool = True) -> bool:
+    if _STANDALONE_PAREN_VALUE_PATTERN.search(label) is not None:
+        return True
+    # Parenthetical descriptions ("(benefits are not yet payable)") are not prose.
+    without_parens = _PARENTHETICAL_SEGMENT_PATTERN.sub(" ", label)
+    if _looks_like_prose_line(without_parens, check_word_limit=check_word_limit):
+        return True
+    without_assumption_pcts = _ASSUMPTION_PERCENT_PATTERN.sub(" ", without_parens)
+    return _LABEL_EMBEDDED_VALUE_PATTERN.search(without_assumption_pcts) is not None
+
+
+def _looks_like_table_value_cell(cell: str) -> bool:
+    return _TABLE_VALUE_CELL_PATTERN.fullmatch(cell) is not None
+
+
+def _looks_like_table_placeholder_cell(cell: str) -> bool:
+    return _TABLE_PLACEHOLDER_CELL_PATTERN.fullmatch(cell) is not None
+
+
+def _has_valid_table_value_cells(cells: Sequence[str]) -> bool:
+    return (
+        bool(cells)
+        and all(
+            _looks_like_table_value_cell(cell) or _looks_like_table_placeholder_cell(cell)
+            for cell in cells
+        )
+        and any(_looks_like_table_value_cell(cell) for cell in cells)
+    )
+
+
 def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
+    if _looks_like_prose_line(line):
+        return None
     lowered = line.lower()
-    if any(token in lowered for token in (" was ", " were ", " is ", " are ", " remained ")):
-        return None
-    if len(line.split()) > 16:
-        return None
 
     for hint in sorted(_METRIC_HINTS, key=len, reverse=True):
         hint_index = lowered.find(hint)
@@ -363,24 +472,34 @@ def _extract_table_rows(
             continue
 
         collapsed_line = _coerce_printable(line)
+        is_parenthetical_note = collapsed_line.startswith("(") and collapsed_line.endswith(")")
+        if is_parenthetical_note and not _looks_like_metric_label(collapsed_line):
+            continue
+
         label = ""
         value = ""
         year_value_map: dict[str, str] = {}
         has_year_headers = False
 
-        if len(columns) >= 2 and _looks_like_metric_label(columns[0].strip()):
-            label = columns[0].strip()
+        label_candidate = columns[0].strip() if columns else ""
+        non_empty_value_cells = [column.strip() for column in columns[1:] if column.strip()]
+        if (
+            len(columns) >= 2
+            and active_year_headers
+            and non_empty_value_cells
+            and all(_looks_like_table_placeholder_cell(cell) for cell in non_empty_value_cells)
+            and not _looks_like_prose_table_label(label_candidate, check_word_limit=False)
+        ):
+            # Placeholder-only row ("N/A | N/A"): skip it and keep the year headers.
+            continue
+        if len(columns) >= 2 and _looks_like_metric_label(label_candidate):
             inline_years: list[str] = []
             value_columns: list[str] = []
             if use_pipe_position:
-                has_year_headers = True
-                for index, year in enumerate(active_year_headers):
-                    column_index = index + 1
-                    if column_index >= len(columns):
-                        break
-                    column_value = columns[column_index].strip()
-                    if column_value:
-                        year_value_map[year] = column_value
+                non_empty_pipe_cells = [column.strip() for column in columns[1:] if column.strip()]
+                is_valid_table_row = not _looks_like_prose_table_label(
+                    label_candidate, check_word_limit=False
+                ) and _has_valid_table_value_cells(non_empty_pipe_cells)
             else:
                 allow_inline_years = not active_year_headers or (
                     len(columns[1:]) > len(active_year_headers)
@@ -391,26 +510,73 @@ def _extract_table_rows(
                         inline_years.append(parsed_year)
                     else:
                         value_columns.append(column)
+                is_valid_table_row = not _looks_like_prose_table_label(
+                    label_candidate, check_word_limit=False
+                ) and _has_valid_table_value_cells(value_columns)
 
-                row_years: Sequence[str] = inline_years if inline_years else active_year_headers
-                if row_years:
+            if is_valid_table_row:
+                label = label_candidate
+                if use_pipe_position:
                     has_year_headers = True
-                    for year, column_value in zip(row_years, value_columns, strict=False):
-                        if column_value.strip():
-                            year_value_map[year] = column_value.strip()
-
-            if year_value_map:
-                if target_year is not None:
-                    value = year_value_map.get(target_year, "")
+                    for index, year in enumerate(active_year_headers):
+                        column_index = index + 1
+                        if column_index >= len(columns):
+                            break
+                        column_value = columns[column_index].strip()
+                        if column_value:
+                            year_value_map[year] = column_value
                 else:
-                    value = year_value_map[max(year_value_map, key=int)]
-            elif value_columns:
-                # Without year headers, select the rightmost value column.
-                value = value_columns[-1]
+                    row_years: Sequence[str] = inline_years if inline_years else active_year_headers
+                    if row_years:
+                        has_year_headers = True
+                        for year, column_value in zip(row_years, value_columns, strict=False):
+                            if column_value.strip():
+                                year_value_map[year] = column_value.strip()
+
+                if year_value_map:
+                    if target_year is not None:
+                        value = year_value_map.get(target_year, "")
+                    else:
+                        value = year_value_map[max(year_value_map, key=int)]
+                elif value_columns:
+                    # Without year headers, select the rightmost numeric value column.
+                    numeric_columns = [
+                        column for column in value_columns if _looks_like_table_value_cell(column)
+                    ]
+                    value = numeric_columns[-1]
+            elif not _looks_like_prose_line(collapsed_line) and ":" in collapsed_line:
+                active_year_headers = ()
+                left, right = collapsed_line.split(":", 1)
+                if (
+                    _looks_like_metric_label(left)
+                    and not _looks_like_prose_table_label(left)
+                    and _looks_like_table_value_cell(right)
+                ):
+                    label, value = left.strip(), right.strip()
+            else:
+                active_year_headers = ()
+        elif (
+            len(columns) >= 2
+            and active_year_headers
+            and not _looks_like_prose_table_label(label_candidate, check_word_limit=False)
+            and _has_valid_table_value_cells(
+                [column.strip() for column in columns[1:] if column.strip()]
+                if use_pipe_position
+                else columns[1:]
+            )
+        ):
+            continue
+        elif _looks_like_prose_line(collapsed_line):
+            active_year_headers = ()
+            continue
         elif ":" in collapsed_line:
             active_year_headers = ()
             left, right = collapsed_line.split(":", 1)
-            if _looks_like_metric_label(left):
+            if (
+                _looks_like_metric_label(left)
+                and not _looks_like_prose_table_label(left)
+                and _looks_like_table_value_cell(right)
+            ):
                 label, value = left.strip(), right.strip()
         else:
             metric_like_row = _metric_like_row_from_line(collapsed_line)
@@ -418,14 +584,7 @@ def _extract_table_rows(
                 active_year_headers = ()
                 label, value = metric_like_row
             elif active_year_headers:
-                is_parenthetical_note = collapsed_line.startswith("(") and collapsed_line.endswith(
-                    ")"
-                )
-                is_sibling_table_row = len(columns) >= 2 and any(
-                    _VALUE_TOKEN_PATTERN.search(column) for column in columns[1:]
-                )
-                if not is_parenthetical_note and not is_sibling_table_row:
-                    active_year_headers = ()
+                active_year_headers = ()
 
         if not label or not value:
             continue

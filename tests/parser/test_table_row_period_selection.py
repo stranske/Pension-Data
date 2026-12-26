@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from pension_data.extract.actuarial.metrics import extract_funded_and_actuarial_metrics
@@ -348,7 +348,9 @@ def test_deliberate_break_collapsed_separators_ignore_target_year_yields_wrong_f
         Path(artifacts["staging_core_metrics_json"]).read_text(encoding="utf-8")
     )
     by_metric = {row["metric_name"]: row["normalized_value"] for row in stored_rows}
+    by_method = {row["metric_name"]: row["extraction_method"] for row in stored_rows}
     assert by_metric["funded_ratio"] == pytest.approx(0.77)
+    assert by_method["funded_ratio"] == "table_lookup"
 
 
 def test_pipe_row_blank_leading_value_cell_does_not_shift_year(tmp_path: Path) -> None:
@@ -486,3 +488,451 @@ def test_multiline_header_incomplete_row_does_not_invent_missing_year_and_resets
             "evidence_ref": "p.4#table",
         },
     ]
+
+
+def _build_reportlab_style_pdf(lines: list[str]) -> bytes:
+    """Build a FlateDecode-compressed PDF matching ReportLab's drawString stream layout."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    page[NameObject("/Resources")] = DictionaryObject(
+        {
+            NameObject("/Font"): DictionaryObject(
+                {
+                    NameObject("/F1"): DictionaryObject(
+                        {
+                            NameObject("/Type"): NameObject("/Font"),
+                            NameObject("/Subtype"): NameObject("/Type1"),
+                            NameObject("/BaseFont"): NameObject("/Helvetica"),
+                        }
+                    )
+                }
+            )
+        }
+    )
+    ops = ["1 0 0 1 0 0 cm  BT /F1 12 Tf 14.4 TL ET"]
+    for index, line in enumerate(lines):
+        escaped = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        ops.append(f"BT 1 0 0 1 60 {760 - 20 * index} Tm ({escaped}) Tj T* ET")
+    stream = DecodedStreamObject()
+    stream.set_data("\n".join(ops).encode("latin-1"))
+    page[NameObject("/Contents")] = stream.flate_encode()
+    buffer = BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+_DOUBLE_SPACED_PROSE_LINES: list[str] = [
+    "Pension Plan Actuarial Summary (in thousands)",
+    "The funded ratio  was 81.0% for 2024,  compared to 77.0% in 2023.",
+    "AAL: $500,000",
+    "AVA: $405,000",
+    "Discount rate: 6.75%",
+    "Employer contribution rate: 14.2%",
+    "Employee contribution rate: 7.5%",
+    "Participant count: 21,408",
+]
+
+
+def test_double_spaced_prose_preserves_fy2024_funded_ratio_in_one_pdf_pilot(
+    tmp_path: Path,
+) -> None:
+    """#1159: double-spaced prose must not be split as a table row picking the prior-year ratio."""
+    pdf_bytes = _build_reportlab_style_pdf(_DOUBLE_SPACED_PROSE_LINES)
+    extracted_text = PdfReader(BytesIO(pdf_bytes)).pages[0].extract_text() or ""
+    assert "The funded ratio  was 81.0% for 2024,  compared to 77.0% in 2023." in extracted_text
+
+    prose_pdf = tmp_path / "double_spaced_prose.pdf"
+    prose_pdf.write_bytes(pdf_bytes)
+
+    artifacts = run_one_pdf_pilot(
+        pilot_input=resolve_one_pdf_pilot_input(
+            pdf_path=prose_pdf,
+            plan_id="T",
+            plan_period="FY2024",
+            effective_date="2024-06-30",
+            ingestion_date="2026-12-24",
+            default_money_unit_scale="thousand_usd",
+        ),
+        output_root=tmp_path / "out_prose",
+        run_id="double_spaced_prose_fy2024",
+    )
+
+    stored_rows = json.loads(
+        Path(artifacts["staging_core_metrics_json"]).read_text(encoding="utf-8")
+    )
+    by_metric = {row["metric_name"]: row["normalized_value"] for row in stored_rows}
+    by_method = {row["metric_name"]: row["extraction_method"] for row in stored_rows}
+    assert by_metric["funded_ratio"] == pytest.approx(0.81)
+    assert by_method["funded_ratio"] == "text_pattern"
+    assert by_metric["aal_usd"] == pytest.approx(500_000_000.0)
+
+    parser_payload = json.loads(Path(artifacts["parser_result_json"]).read_text(encoding="utf-8"))
+    assert all(
+        "compared to 77.0%" not in row.get("value", "")
+        for row in parser_payload["source_evidence"]["table_rows"]
+    )
+
+
+def test_deliberate_break_double_spaced_prose_without_prose_guard_yields_wrong_fy2024_ratio(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Simulate pre-#1159 unguarded table splitting on double-spaced prose (FY2024 -> 0.77)."""
+
+    def broken_extract_table_rows(
+        *,
+        page_number: int,
+        lines: Sequence[str],
+        target_year: str | None = None,
+    ) -> list[dict[str, str]]:
+        del target_year
+        rows: list[dict[str, str]] = []
+        for line in lines:
+            columns = [
+                pdf_pipeline._coerce_printable(segment)
+                for segment in pdf_pipeline._TABLE_SPLIT_PATTERN.split(line)
+                if segment.strip()
+            ]
+            collapsed_line = pdf_pipeline._coerce_printable(line)
+            if len(columns) >= 2 and pdf_pipeline._looks_like_metric_label(columns[0]):
+                label, value = columns[0], columns[-1]
+            elif ":" in collapsed_line:
+                left, right = collapsed_line.split(":", 1)
+                if not pdf_pipeline._looks_like_metric_label(left):
+                    continue
+                label, value = left.strip(), right.strip()
+            else:
+                continue
+            rows.append(
+                {
+                    "label": label,
+                    "value": value,
+                    "evidence_ref": f"p.{page_number}#table",
+                }
+            )
+        return rows
+
+    monkeypatch.setattr(pdf_pipeline, "_extract_table_rows", broken_extract_table_rows)
+
+    prose_pdf = tmp_path / "deliberate_break_double_spaced_prose.pdf"
+    prose_pdf.write_bytes(_build_reportlab_style_pdf(_DOUBLE_SPACED_PROSE_LINES))
+
+    artifacts = run_one_pdf_pilot(
+        pilot_input=resolve_one_pdf_pilot_input(
+            pdf_path=prose_pdf,
+            plan_id="T",
+            plan_period="FY2024",
+            effective_date="2024-06-30",
+            ingestion_date="2026-12-24",
+            default_money_unit_scale="thousand_usd",
+        ),
+        output_root=tmp_path / "deliberate_break_prose_out",
+        run_id="deliberate_break_double_spaced_prose",
+    )
+    stored_rows = json.loads(
+        Path(artifacts["staging_core_metrics_json"]).read_text(encoding="utf-8")
+    )
+    by_metric = {row["metric_name"]: row["normalized_value"] for row in stored_rows}
+    by_method = {row["metric_name"]: row["extraction_method"] for row in stored_rows}
+    assert by_metric["funded_ratio"] == pytest.approx(0.77)
+    assert by_method["funded_ratio"] == "table_lookup"
+
+
+def test_double_spaced_prose_variations_not_misread_as_table_rows() -> None:
+    prose_lines = [
+        "The funded ratio  was 81.0% for 2024,  compared to 77.0% in 2023.",
+        "The funded ratio was 81.0% in 2024.  It was 77.0% in 2023.",
+        "The funded ratio  for 2024,  81.0%,  down from 77.0% in 2023.",
+        "The funded ratio for 2024, 81.0%, compared to 77.0% in 2023.",
+        "Funded ratio:  81.0% for 2024,  compared to 77.0% in 2023.",
+        "Funded ratio: 81.0% for 2024, compared to 77.0% in 2023.",
+        "Funded ratio: see Note 4 on page 12.",
+        "Funded ratio: 77.0% (2023) vs 81.0% (2024)",
+        "The funded ratio was  81.0%  77.0%",
+        "Funded ratio for 2024, 81.0%.  Prior year 2023, 77.0%.",
+        "Funded ratio for 2024, 81.0%, prior year  77.0%",
+        "Funded ratio for 2024: 81.0%.  77.0%",
+        "The funded ratio for 2024 (81.0%).  77.0%",
+        "The funded ratio for 2024 (81.0%)  77.0%",
+        "The funded ratio for 2024.  77.0%",
+        "In 2023,  the funded ratio  totaled 77.0%.",
+        "The funded ratio of 81.0% for 2024, versus 2023:  77.0%",
+        "The funded ratio of 81.0% for 2024, versus 2023: 77.0%",
+        "Funded ratio:  81.0%  (audited)",
+    ]
+    for line in prose_lines:
+        assert _extract_table_rows(page_number=1, lines=[line], target_year="2024") == []
+
+    # Double-spaced colon key-value labels, abbreviations, dot leaders, and parenthetical
+    # assumption labels remain valid table rows.
+    colon_and_assumption_rows = _extract_table_rows(
+        page_number=2,
+        lines=[
+            "Funded ratio  (FY2024): 81.0%",
+            "Funded ratio....   81.0%",
+            "AAL, est.   $500,000",
+            "Fiscal year   2023   2024",
+            "AAL (6.75% discount rate)   $480,000   $500,000",
+        ],
+        target_year="2024",
+    )
+    assert colon_and_assumption_rows == [
+        {
+            "label": "Funded ratio (FY2024)",
+            "value": "81.0%",
+            "evidence_ref": "p.2#table",
+        },
+        {
+            "label": "Funded ratio....",
+            "value": "81.0%",
+            "evidence_ref": "p.2#table",
+        },
+        {
+            "label": "AAL, est.",
+            "value": "$500,000",
+            "evidence_ref": "p.2#table",
+        },
+        {
+            "label": "AAL (6.75% discount rate)",
+            "value": "$500,000",
+            "evidence_ref": "p.2#table",
+            "complex_table": "true",
+            "header_depth": "2",
+            "2023": "$480,000",
+            "2024": "$500,000",
+        },
+    ]
+
+    # Parenthetical notes inside a table preserve year headers; prose resets them.
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=[
+            "Fiscal year   2023   2024",
+            "(Amounts are in thousands)",
+            "Funded ratio   77.0%   81.0%",
+            "The funded ratio  was 81.0% for 2024,  compared to 77.0% in 2023.",
+            "Discount rate   7.00%   6.75%",
+        ],
+        target_year="2024",
+    )
+    assert rows == [
+        {
+            "label": "Funded ratio",
+            "value": "81.0%",
+            "evidence_ref": "p.1#table",
+            "complex_table": "true",
+            "header_depth": "2",
+            "2023": "77.0%",
+            "2024": "81.0%",
+        },
+        {
+            "label": "Discount rate",
+            "value": "6.75%",
+            "evidence_ref": "p.1#table",
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    ("header_line", "aal_line", "funded_line"),
+    [
+        (
+            "Fiscal year | 2024 | 2023",
+            "AAL at 6.75% discount rate | $500,000 | $480,000",
+            "Funded ratio | 81.0% | 77.0%",
+        ),
+        (
+            "Fiscal year   2024   2023",
+            "AAL at 6.75% discount rate   $500,000   $480,000",
+            "Funded ratio   81.0%   77.0%",
+        ),
+    ],
+    ids=["pipe-delimited", "space-delimited"],
+)
+def test_assumption_percent_in_label_keeps_multi_year_table_rows(
+    header_line: str,
+    aal_line: str,
+    funded_line: str,
+) -> None:
+    """#1159: inline assumption rates in labels must not reject valid schedule rows."""
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=[header_line, aal_line, funded_line],
+        target_year="2024",
+    )
+    assert len(rows) == 2
+    assert rows[0]["label"] == "AAL at 6.75% discount rate"
+    assert rows[0]["value"] == "$500,000"
+    assert rows[1]["label"] == "Funded ratio"
+    assert rows[1]["value"] == "81.0%"
+
+
+@pytest.mark.parametrize(
+    ("header_line", "aal_line", "funded_line"),
+    [
+        (
+            "Fiscal year | 2024 | 2023",
+            "AAL | $500,000** | $480,000**",
+            "Funded ratio | 81.0% | 77.0%",
+        ),
+        (
+            "Fiscal year   2024   2023",
+            "AAL   $500,000**   $480,000**",
+            "Funded ratio   81.0%   77.0%",
+        ),
+    ],
+    ids=["pipe-delimited", "space-delimited"],
+)
+def test_repeated_footnote_markers_in_value_cells_keep_table_rows(
+    header_line: str,
+    aal_line: str,
+    funded_line: str,
+) -> None:
+    """#1159: stacked footnote asterisks on currency cells must not drop the row."""
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=[header_line, aal_line, funded_line],
+        target_year="2024",
+    )
+    assert len(rows) == 2
+    assert rows[0]["label"] == "AAL"
+    assert rows[1]["label"] == "Funded ratio"
+    assert rows[1]["value"] == "81.0%"
+
+
+def test_doc_lineage_stage_ignores_double_spaced_prose_table_split() -> None:
+    document = DocLineagePages(
+        page_lines=(
+            (
+                1,
+                (
+                    "Pension Plan Actuarial Summary (in thousands)",
+                    "The funded ratio  was 81.0% for 2024,  compared to 77.0% in 2023.",
+                    "AAL: $500,000",
+                    "AVA: $405,000",
+                    "Discount rate: 6.75%",
+                    "Employer contribution rate: 14.2%",
+                    "Employee contribution rate: 7.5%",
+                    "Participant count: 21,408",
+                ),
+            ),
+        ),
+        pages_recognized=1,
+        pages_unreadable=0,
+    )
+    with (
+        patch("pension_data.parser.pdf_pipeline.find_spec", return_value=object()),
+        patch("pension_data.parser.doc_lineage_backend.extract", return_value=document),
+    ):
+        parsed = parse_pdf_to_funded_input(
+            PDFParserInput(
+                source_document_id="doc:lineage-prose",
+                source_url="https://example.org/report.pdf",
+                effective_date="2024-06-30",
+                ingestion_date="2026-12-24",
+                default_money_unit_scale="thousand_usd",
+                pdf_bytes=b"stub",
+                parser_backend="doc-lineage",
+                plan_period="FY2024",
+            )
+        )
+    assert parsed.raw is not None
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="T",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    by_metric = {fact.metric_name: fact.normalized_value for fact in facts}
+    assert by_metric["funded_ratio"] == pytest.approx(0.81)
+    assert not any(
+        d.code == "ambiguous_metric" and d.metric_name == "funded_ratio" for d in diagnostics
+    )
+
+
+def test_wide_ten_year_schedule_rows_are_not_rejected_as_prose() -> None:
+    """Wide multi-year schedules exceeding 16 words remain structured table rows."""
+    rows = _extract_table_rows(
+        page_number=3,
+        lines=[
+            "Fiscal year   2015   2016   2017   2018   2019   2020   2021   2022   2023   2024",
+            (
+                "Total pension liability (net of fiduciary position)"
+                "   $100   $110   $120   $130   $140   $150   $160   $170   $180   $190"
+            ),
+            (
+                "Actuarial accrued liability (AAL) as of June 30"
+                "   $310,000   $325,000   $340,000   $355,000   $370,000"
+                "   $390,000   $410,000   $440,000   $480,000   $500,000"
+            ),
+            (
+                "Funded ratio   68.0%   69.5%   71.0%   72.5%   74.0%"
+                "   75.0%   76.0%   76.5%   77.0%   81.0%"
+            ),
+        ],
+        target_year="2024",
+    )
+    assert len(rows) == 2
+    assert rows[0]["label"] == "Actuarial accrued liability (AAL) as of June 30"
+    assert rows[0]["value"] == "$500,000"
+    assert rows[0]["2015"] == "$310,000"
+    assert rows[0]["2024"] == "$500,000"
+    assert rows[1]["label"] == "Funded ratio"
+    assert rows[1]["value"] == "81.0%"
+    assert rows[1]["2023"] == "77.0%"
+    assert rows[1]["2024"] == "81.0%"
+
+
+@pytest.mark.parametrize(
+    "aal_label",
+    [
+        "AAL (U.S. Dollars)",
+        (
+            "Actuarial accrued liability for active members and beneficiaries including"
+            " inactive members entitled to benefits not yet payable"
+        ),
+    ],
+    ids=["internal-abbreviation", "label-over-16-words"],
+)
+def test_structured_aal_row_keeps_descending_year_headers_for_funded_ratio(
+    aal_label: str,
+) -> None:
+    """Abbreviated or long metric labels with table values keep the year headers active."""
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=[
+            "Fiscal year   2024   2023",
+            f"{aal_label}   $500,000   $480,000",
+            "Funded ratio   81.0%   77.0%",
+        ],
+        target_year="2024",
+    )
+    assert len(rows) == 2
+    assert rows[0]["label"] == aal_label
+    assert rows[0]["value"] == "$500,000"
+    assert rows[0]["2024"] == "$500,000"
+    assert rows[0]["2023"] == "$480,000"
+    assert rows[1]["label"] == "Funded ratio"
+    assert rows[1]["value"] == "81.0%"
+    assert rows[1]["2024"] == "81.0%"
+    assert rows[1]["2023"] == "77.0%"
+
+
+@pytest.mark.parametrize("separator", [" | ", "   "], ids=["pipe", "space"])
+def test_parenthetical_description_and_placeholder_rows_keep_year_headers(
+    separator: str,
+) -> None:
+    """Parenthetical label notes stay valid; placeholder-only rows keep the year headers."""
+    aal_label = "Actuarial accrued liability (benefits are not yet payable)"
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=[
+            separator.join(["Fiscal year", "2024", "2023"]),
+            separator.join([aal_label, "$500,000", "$480,000"]),
+            separator.join(["Employee contribution rate", "N/A", "N/A"]),
+            separator.join(["Funded ratio", "81.0%", "77.0%"]),
+        ],
+        target_year="2024",
+    )
+    assert [row["label"] for row in rows] == [aal_label, "Funded ratio"]
+    assert rows[0]["value"] == "$500,000"
+    assert rows[1]["value"] == "81.0%"
+    assert rows[1]["2024"] == "81.0%"
