@@ -42,7 +42,7 @@ _PAGE_MARKER_PATTERN = re.compile(r"(?m)^\s*%%Page:\s*\d+\s+\d+\s*$")
 _TABLE_SPLIT_PATTERN = re.compile(r"\s{2,}|\|")
 _NON_PRINTABLE_PATTERN = re.compile(r"[^\x20-\x7E€£]")
 _VALUE_TOKEN_PATTERN = re.compile(
-    r"[-+]?(?:c\$|us\$|\$|€|£)?\d[\d,]*(?:\.\d+)?%?",
+    r"[-+]?(?:(?:cad|eur|gbp|usd)\s+|(?:c\$|us\$|\$|€|£)\s*)?\d[\d,]*(?:\.\d+)?%?",
     re.IGNORECASE,
 )
 _LEADING_MONEY_UNIT_ANNOTATION_PATTERN = re.compile(

@@ -544,6 +544,8 @@ def test_heading_money_unit_is_scoped_to_its_page_and_following_lines() -> None:
         b"AAL $612.3 (in millions)",
         b"AAL in millions $612.3",
         b"AAL $612.3 in millions",
+        b"AAL | USD 612.3 (in millions)",
+        b"AAL: US$ 612.3 (in millions)",
     ],
 )
 def test_table_row_money_unit_does_not_replace_page_heading(aal_line: bytes) -> None:
