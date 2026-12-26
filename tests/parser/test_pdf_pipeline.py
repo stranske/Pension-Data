@@ -876,7 +876,11 @@ def test_two_column_positioned_pdf_parses_under_pypdf(
         ),
         (
             ["Fiscal year 2024 2023", "Funded ratio", "80.0%", "78.0%", "12"],
-            ["Fiscal year 2024 2023", "Funded ratio  80.0%  78.0%", "12"],
+            ["Fiscal year  2024  2023", "Funded ratio  80.0%  78.0%", "12"],
+        ),
+        (
+            ["Participant count 21,408", "12", "Annual report"],
+            ["Participant count 21,408", "12", "Annual report"],
         ),
         # Two year columns but only one value on the row: the page number stays separate.
         (
@@ -897,3 +901,46 @@ def test_colon_row_with_numeric_footer_keeps_metric_value() -> None:
         lines=_rejoin_split_label_value_lines(["Participant count: 21,408", "12"]),
     )
     assert [(row["label"], row["value"]) for row in rows] == [("Participant count", "21,408")]
+
+
+def test_single_space_metric_row_not_rejoined_with_following_line() -> None:
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=_rejoin_split_label_value_lines(["Participant count 21,408", "12", "Annual report"]),
+    )
+    assert [(row["label"], row["value"]) for row in rows] == [("Participant count", "21,408")]
+
+
+def test_inline_fiscal_year_header_selects_target_year_value() -> None:
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=_rejoin_split_label_value_lines(
+            ["Fiscal year 2024 2023", "Funded ratio", "80.0%", "78.0%"]
+        ),
+        target_year="2024",
+    )
+    assert len(rows) == 1
+    assert rows[0]["label"] == "Funded ratio"
+    assert rows[0]["value"] == "80.0%"
+
+
+def test_year_shaped_value_lines_stay_headers_not_participant_counts() -> None:
+    rejoined = _rejoin_split_label_value_lines(
+        [
+            "2023",
+            "2024",
+            "Participant count",
+            "2000",
+            "2001",
+            "Funded ratio  78.0%  80.0%",
+        ]
+    )
+    assert rejoined[-1] == "Funded ratio  78.0%  80.0%"
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=rejoined,
+        target_year="2024",
+    )
+    funded = [row for row in rows if row["label"] == "Funded ratio"]
+    assert len(funded) == 1
+    assert funded[0]["value"] == "80.0%"

@@ -461,6 +461,8 @@ def _is_split_label_line(line: str) -> bool:
     if ":" in label and _looks_like_table_value_cell(label.split(":", 1)[1]):
         # A complete colon-delimited row (``Participant count: 21,408``) is not split.
         return False
+    if _metric_like_row_from_line(line) is not None:
+        return False
     return not any(
         _looks_like_table_value_cell(cell) for cell in _TABLE_SPLIT_PATTERN.split(label)[1:]
     )
@@ -499,33 +501,56 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
 
     Same-row cells at distant x positions (label at x=60, value at x=330) come back as
     ``"Funded ratio\\n80.0%"``; join a metric label with the value-only lines that follow it,
-    and join runs of bare year lines back into one column-header line. A row takes at most
-    one value per active year column (one value without year headers), so a trailing numeric
-    footer or page number is never appended to the last row.
+    and join runs of bare year lines back into one column-header line. A standalone
+    1900–2099 integer is treated as a year header, so a participant count in that range
+    cannot be recovered from split lines. A row takes at most one value per active year
+    column (one value without year headers), so a trailing numeric footer or page number
+    is never appended to the last row.
     """
     rejoined: list[str] = []
     column_count = 1
+    orphan_split_label = False
     index = 0
     while index < len(lines):
         line = lines[index]
         index += 1
         if _parse_year_header_token(line) is not None:
+            if orphan_split_label and column_count > 1:
+                rejoined.append(line.strip())
+                orphan_split_label = False
+                continue
             years = [line.strip()]
             while index < len(lines) and _parse_year_header_token(lines[index]) is not None:
                 years.append(lines[index].strip())
                 index += 1
             rejoined.append("  ".join(years))
             column_count = len(years)
+            orphan_split_label = False
             continue
         header_columns = _year_header_column_count(line)
         if header_columns is not None:
             column_count = header_columns
-            rejoined.append(line)
+            if "|" not in line:
+                tokens = re.sub(r"(?i)\bfy\s+", "FY", line).split()
+                label_tokens = [
+                    token for token in tokens if _parse_year_header_token(token) is None
+                ]
+                year_tokens = [
+                    token for token in tokens if _parse_year_header_token(token) is not None
+                ]
+                if label_tokens:
+                    rejoined.append("  ".join([" ".join(label_tokens), *year_tokens]))
+                else:
+                    rejoined.append("  ".join(year_tokens))
+            else:
+                rejoined.append(line)
+            orphan_split_label = False
             continue
         if not _is_split_label_line(line):
             if _looks_like_prose_line(line):
                 column_count = 1
             rejoined.append(line)
+            orphan_split_label = False
             continue
         values: list[str] = []
         while (
@@ -543,9 +568,11 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
             index += 1
         if any(_looks_like_table_value_cell(value) for value in values):
             rejoined.append("  ".join([line.strip(), *values]))
+            orphan_split_label = False
         else:
             rejoined.append(line)
             rejoined.extend(values)
+            orphan_split_label = True
     return rejoined
 
 
