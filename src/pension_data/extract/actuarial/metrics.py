@@ -20,7 +20,16 @@ from pension_data.normalize.financial_units import (
     normalize_money_to_usd,
 )
 from pension_data.normalize.numeric_parsing import (
+    NUMBER_PATTERN as _NUMBER_PATTERN,
+)
+from pension_data.normalize.numeric_parsing import (
     detect_money_scale as _detect_money_scale,
+)
+from pension_data.normalize.numeric_parsing import (
+    extract_money_unit_context as _extract_money_unit_context,
+)
+from pension_data.normalize.numeric_parsing import (
+    is_year_like_token as _is_year_like_token,
 )
 from pension_data.normalize.numeric_parsing import (
     parse_numeric_token as _parse_numeric_token,
@@ -36,6 +45,13 @@ PARSER_VERSION = "funded_actuarial_v1"
 _VALUE_TOLERANCE = 1e-9
 _YEAR_KEY_PATTERN = re.compile(r"(?:19|20)\d{2}")
 _YEAR_TOKEN_PATTERN = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
+_VALUE_TRAILING_UNIT_PATTERN = re.compile(
+    r"^(?:\s*(?:thousands?|millions?|billions?|bn|mm|k)\b)?"
+    r"(?:\s+(?:of\s+)?(?:canadian\s+dollars?|u\.?s\.?\s+dollars?|dollars?|"
+    r"euros?|pounds?\s+sterling|cad|eur|gbp|usd)\b"
+    r"|\s*\(\s*(?:cad|eur|gbp|usd|c\$|us\$|\$|€|£)\s*\))?",
+    re.IGNORECASE,
+)
 
 _METRIC_DEFINITIONS: dict[FundedActuarialMetricName, tuple[ParserMetricKind, tuple[str, ...]]] = {
     "funded_ratio": ("ratio", ("funded ratio", "funding ratio")),
@@ -74,9 +90,25 @@ class _CandidateMetric:
     evidence_ref: str
 
 
-def _parse_numeric_token_after_alias(*, text: str, aliases: tuple[str, ...]) -> float | None:
+def _local_money_value_span(window: str) -> str:
+    """Return the portion of ``window`` up through the matched number and its unit suffix."""
+    for match in _NUMBER_PATTERN.finditer(window):
+        token = match.group(0)
+        if _is_year_like_token(token):
+            continue
+        if _parse_numeric_token(token, skip_year_like=False) is None:
+            continue
+        trailing = _VALUE_TRAILING_UNIT_PATTERN.match(window[match.end() :])
+        end_index = match.end() + (trailing.end() if trailing is not None else 0)
+        return window[:end_index]
+    return window
+
+
+def _extract_numeric_and_window_after_alias(
+    *, text: str, aliases: tuple[str, ...]
+) -> tuple[float, str, str] | None:
     lowered = text.lower()
-    candidates: list[tuple[int, float]] = []
+    candidates: list[tuple[int, float, str, str]] = []
     for alias in aliases:
         start_index = 0
         while True:
@@ -91,15 +123,27 @@ def _parse_numeric_token_after_alias(*, text: str, aliases: tuple[str, ...]) -> 
             window = _truncate_at_sentence_boundary(window)
             parsed = _parse_numeric_token(window)
             if parsed is not None:
-                candidates.append((search_start, parsed))
+                local_span = _local_money_value_span(window)
+                prefix = text[:match_index]
+                sentence_start = 0
+                for boundary in re.finditer(r"(?<!\b[A-Za-z])[.;!?](?:\s|$)", prefix):
+                    sentence_start = boundary.end()
+                clause = text[sentence_start : search_start + len(local_span)].strip()
+                candidates.append((search_start, parsed, local_span, clause))
             start_index = match_index + len(alias)
 
     if candidates:
-        return sorted(candidates, key=lambda row: row[0])[0][1]
+        _, value, window, sentence = sorted(candidates, key=lambda row: row[0])[0]
+        return value, window, sentence
     # Alias present but no value within its sentence-bounded window: treat as
     # "not disclosed" rather than grabbing an unrelated number elsewhere in the text
     # (which let a nearby AAL figure become the funded ratio). #637
     return None
+
+
+def _parse_numeric_token_after_alias(*, text: str, aliases: tuple[str, ...]) -> float | None:
+    matched = _extract_numeric_and_window_after_alias(text=text, aliases=aliases)
+    return matched[0] if matched is not None else None
 
 
 def _normalize_metric_value(
@@ -154,15 +198,17 @@ def _find_candidate_in_text(
     lowered = text.lower()
     if not any(alias in lowered for alias in aliases):
         return None
-    numeric = _parse_numeric_token_after_alias(text=text, aliases=aliases)
-    if numeric is None:
+    matched = _extract_numeric_and_window_after_alias(text=text, aliases=aliases)
+    if matched is None:
         return None
+    numeric, value_window, sentence = matched
     as_reported, normalized, as_unit, normalized_unit = _normalize_metric_value(
         metric_kind=metric_kind,
-        raw_text=text,
+        raw_text=sentence if metric_kind == "money" else text,
         raw_value=numeric,
         fallback_money_scale=fallback_money_scale,
         unit_context=unit_context,
+        magnitude_hint=value_window if metric_kind == "money" else None,
     )
     return _CandidateMetric(
         metric_name=metric_name,
@@ -187,15 +233,21 @@ def extract_plan_period_year(plan_period: str | None) -> str | None:
 
 
 def _select_table_row_value(row: dict[str, str], *, target_year: str | None) -> str:
+    year_keys_in_row = {key.strip() for key in row if _YEAR_KEY_PATTERN.fullmatch(key.strip())}
     year_values = {
         key.strip(): raw_value.strip()
         for key, raw_value in row.items()
         if _YEAR_KEY_PATTERN.fullmatch(key.strip()) and raw_value.strip()
     }
-    if year_values:
-        if target_year is not None and target_year in year_values:
-            return year_values[target_year]
-        return year_values[max(year_values, key=int)]
+    if year_keys_in_row or year_values:
+        if target_year is not None:
+            if target_year in year_keys_in_row:
+                return year_values.get(target_year, "")
+            if year_values:
+                return year_values[max(year_values, key=int)]
+            return row.get("value", "").strip()
+        if year_values:
+            return year_values[max(year_values, key=int)]
     return row.get("value", "").strip()
 
 
@@ -304,7 +356,7 @@ def extract_funded_and_actuarial_metrics(
     candidates_by_metric: dict[FundedActuarialMetricName, list[_CandidateMetric]] = {
         metric_name: [] for metric_name in FUNDED_ACTUARIAL_REQUIRED_METRICS
     }
-    page_money_context = " ".join(raw.text_blocks)
+    page_money_context = _extract_money_unit_context(raw.text_blocks)
     target_year = extract_plan_period_year(plan_period)
 
     for metric_name, (metric_kind, aliases) in _METRIC_DEFINITIONS.items():

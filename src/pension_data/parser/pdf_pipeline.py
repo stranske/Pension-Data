@@ -23,6 +23,7 @@ from pension_data.extract.actuarial.metrics import (
     extract_plan_period_year,
 )
 from pension_data.normalize.financial_units import UnitScale
+from pension_data.normalize.numeric_parsing import is_money_unit_heading
 from pension_data.parser.hybrid_backend import (
     HybridBackendConfig,
     HybridBackendResult,
@@ -38,11 +39,6 @@ _TABLE_SPLIT_PATTERN = re.compile(r"\s{2,}|\|")
 _NON_PRINTABLE_PATTERN = re.compile(r"[^\x20-\x7E€£]")
 _VALUE_TOKEN_PATTERN = re.compile(
     r"[-+]?(?:c\$|us\$|\$|€|£)?\d[\d,]*(?:\.\d+)?%?",
-    re.IGNORECASE,
-)
-_MONEY_CONTEXT_LINE_PATTERN = re.compile(
-    r"canadian\s+dollars?|thousands?\s+of|millions?\s+of|billions?\s+of|"
-    r"\bcad\b|c\$|€|\beur\b|\beuros?\b|£|\bgbp\b|\bpounds?\s+sterling\b|us\$|\busd\b",
     re.IGNORECASE,
 )
 _YEAR_HEADER_PATTERN = re.compile(r"^(?:fy\s*)?(?P<year>(?:19|20)\d{2})$", re.IGNORECASE)
@@ -151,7 +147,8 @@ def _decode_pdf_string_token(token: str) -> str:
                     break
                 octal_digits.append(digit)
                 index += 1
-            decoded_chars.append(chr(int("".join(octal_digits), 8)))
+            octal_byte = int("".join(octal_digits), 8) & 0xFF
+            decoded_chars.append(bytes((octal_byte,)).decode("cp1252", errors="replace"))
             continue
         decoded_chars.append(escape)
         index += 1
@@ -441,12 +438,17 @@ def _extract_table_rows(
     rows: list[dict[str, str]] = []
     active_year_headers: tuple[str, ...] = ()
     for line in lines:
-        columns = [
-            _coerce_printable(segment)
-            for segment in _TABLE_SPLIT_PATTERN.split(line)
-            if segment.strip()
+        split_segments = [
+            _coerce_printable(segment) for segment in _TABLE_SPLIT_PATTERN.split(line)
         ]
-        header_years = _extract_year_header_line(columns)
+        use_pipe_position = bool(active_year_headers and "|" in line)
+        if use_pipe_position:
+            columns = split_segments
+        else:
+            columns = [segment for segment in split_segments if segment.strip()]
+        header_years = _extract_year_header_line(
+            [column.strip() for column in columns if column.strip()]
+        )
         if header_years is not None:
             active_year_headers = header_years
             continue
@@ -461,35 +463,54 @@ def _extract_table_rows(
         year_value_map: dict[str, str] = {}
         has_year_headers = False
 
-        if len(columns) >= 2 and _looks_like_metric_label(columns[0]):
+        label_candidate = columns[0].strip() if columns else ""
+        if len(columns) >= 2 and _looks_like_metric_label(label_candidate):
             inline_years: list[str] = []
             value_columns: list[str] = []
-            allow_inline_years = not active_year_headers or (
-                len(columns[1:]) > len(active_year_headers)
-            )
-            for column in columns[1:]:
-                parsed_year = _parse_year_header_token(column)
-                if allow_inline_years and parsed_year is not None and not value_columns:
-                    inline_years.append(parsed_year)
-                else:
-                    value_columns.append(column)
+            if use_pipe_position:
+                non_empty_pipe_cells = [column.strip() for column in columns[1:] if column.strip()]
+                is_valid_table_row = not _looks_like_prose_table_label(
+                    label_candidate
+                ) and _has_valid_table_value_cells(non_empty_pipe_cells)
+            else:
+                allow_inline_years = not active_year_headers or (
+                    len(columns[1:]) > len(active_year_headers)
+                )
+                for column in columns[1:]:
+                    parsed_year = _parse_year_header_token(column)
+                    if allow_inline_years and parsed_year is not None and not value_columns:
+                        inline_years.append(parsed_year)
+                    else:
+                        value_columns.append(column)
+                is_valid_table_row = not _looks_like_prose_table_label(
+                    label_candidate
+                ) and _has_valid_table_value_cells(value_columns)
 
-            if not _looks_like_prose_table_label(columns[0]) and _has_valid_table_value_cells(
-                value_columns
-            ):
-                label = columns[0]
-                row_years: Sequence[str] = inline_years if inline_years else active_year_headers
-                if row_years:
+            if is_valid_table_row:
+                label = label_candidate
+                if use_pipe_position:
                     has_year_headers = True
-                    for year, column_value in zip(row_years, value_columns, strict=False):
-                        year_value_map[year] = column_value
+                    for index, year in enumerate(active_year_headers):
+                        column_index = index + 1
+                        if column_index >= len(columns):
+                            break
+                        column_value = columns[column_index].strip()
+                        if column_value:
+                            year_value_map[year] = column_value
+                else:
+                    row_years: Sequence[str] = inline_years if inline_years else active_year_headers
+                    if row_years:
+                        has_year_headers = True
+                        for year, column_value in zip(row_years, value_columns, strict=False):
+                            if column_value.strip():
+                                year_value_map[year] = column_value.strip()
 
                 if year_value_map:
-                    if target_year is not None and target_year in year_value_map:
-                        value = year_value_map[target_year]
+                    if target_year is not None:
+                        value = year_value_map.get(target_year, "")
                     else:
                         value = year_value_map[max(year_value_map, key=int)]
-                else:
+                elif value_columns:
                     # Without year headers, select the rightmost numeric value column.
                     numeric_columns = [
                         column for column in value_columns if _looks_like_table_value_cell(column)
@@ -509,8 +530,12 @@ def _extract_table_rows(
         elif (
             len(columns) >= 2
             and active_year_headers
-            and not _looks_like_prose_table_label(columns[0])
-            and _has_valid_table_value_cells(columns[1:])
+            and not _looks_like_prose_table_label(label_candidate)
+            and _has_valid_table_value_cells(
+                [column.strip() for column in columns[1:] if column.strip()]
+                if use_pipe_position
+                else columns[1:]
+            )
         ):
             continue
         elif _looks_like_prose_line(collapsed_line):
@@ -544,6 +569,10 @@ def _extract_table_rows(
             row["complex_table"] = "true"
             row["header_depth"] = "2"
             row.update(year_value_map)
+            if use_pipe_position:
+                for year in active_year_headers:
+                    if year not in year_value_map:
+                        row[year] = ""
         rows.append(row)
     return rows
 
@@ -634,7 +663,7 @@ def _build_text_stage(input_payload: PDFParserInput) -> ParserStageOutput:
         page_texts = ()
 
     if not any(text.strip() for text in page_texts):
-        decoded = input_payload.pdf_bytes.decode("latin-1", errors="ignore")
+        decoded = input_payload.pdf_bytes.decode("cp1252", errors="replace")
         page_texts = _split_pages(decoded)
 
     output = _extract_text_and_tables(
@@ -700,7 +729,7 @@ def _money_context_text_blocks(
     kept_blocks: list[str] = []
     kept_refs: list[str] = []
     for block, evidence_ref in zip(text_blocks, text_block_evidence_refs, strict=True):
-        if _MONEY_CONTEXT_LINE_PATTERN.search(block):
+        if is_money_unit_heading(block):
             kept_blocks.append(block)
             kept_refs.append(evidence_ref)
     return tuple(kept_blocks), tuple(kept_refs)
