@@ -299,15 +299,21 @@ def extract_plan_period_year(plan_period: str | None) -> str | None:
 
 
 def _select_table_row_value(row: dict[str, str], *, target_year: str | None) -> str:
+    year_keys_in_row = {key.strip() for key in row if _YEAR_KEY_PATTERN.fullmatch(key.strip())}
     year_values = {
         key.strip(): raw_value.strip()
         for key, raw_value in row.items()
         if _YEAR_KEY_PATTERN.fullmatch(key.strip()) and raw_value.strip()
     }
-    if year_values:
-        if target_year is not None and target_year in year_values:
-            return year_values[target_year]
-        return year_values[max(year_values, key=int)]
+    if year_keys_in_row or year_values:
+        if target_year is not None:
+            if target_year in year_keys_in_row:
+                return year_values.get(target_year, "")
+            if year_values:
+                return year_values[max(year_values, key=int)]
+            return row.get("value", "").strip()
+        if year_values:
+            return year_values[max(year_values, key=int)]
     return row.get("value", "").strip()
 
 

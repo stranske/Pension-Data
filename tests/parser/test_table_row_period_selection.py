@@ -354,6 +354,82 @@ def test_deliberate_break_collapsed_separators_ignore_target_year_yields_wrong_f
     assert by_metric["funded_ratio"] == pytest.approx(0.77)
 
 
+def test_pipe_row_blank_leading_value_cell_does_not_shift_year(tmp_path: Path) -> None:
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=[
+            "Fiscal year | 2024 | 2023",
+            "Funded ratio | | 77.0%",
+        ],
+    )
+    assert len(rows) == 1
+    funded_row = rows[0]
+    assert funded_row["2023"] == "77.0%"
+    assert funded_row.get("2024", "") == ""
+    assert funded_row["value"] == "77.0%"
+
+    pdf_path = tmp_path / "pipe_blank_fy2024_cell.pdf"
+    pdf_path.write_bytes(
+        _build_text_pdf(
+            [
+                "Schedule (in thousands)",
+                "Fiscal year | 2024 | 2023",
+                "Funded ratio | | 77.0%",
+                "AAL | | $480,000",
+                "AVA | | $369,600",
+                "Discount rate | | 7.00%",
+                "Employer contribution rate | | 13.9%",
+                "Employee contribution rate | | 7.5%",
+                "Participant count | | 21,100",
+            ]
+        )
+    )
+    parsed = parse_pdf_to_funded_input(
+        PDFParserInput(
+            source_document_id="doc:pipe-blank-2024",
+            source_url="https://example.org/report.pdf",
+            effective_date="2024-06-30",
+            ingestion_date="2026-12-24",
+            default_money_unit_scale="thousand_usd",
+            pdf_bytes=pdf_path.read_bytes(),
+            parser_backend="legacy",
+        )
+    )
+    assert parsed.raw is not None
+    funded_table_rows = [row for row in parsed.raw.table_rows if row.get("label") == "Funded ratio"]
+    assert len(funded_table_rows) == 1
+    assert funded_table_rows[0]["2023"] == "77.0%"
+    assert funded_table_rows[0].get("2024", "") == ""
+
+    facts_2024, _ = extract_funded_and_actuarial_metrics(
+        plan_id="T",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    table_lookup_2024 = [
+        fact
+        for fact in facts_2024
+        if fact.metric_name == "funded_ratio" and fact.extraction_method == "table_lookup"
+    ]
+    assert table_lookup_2024 == []
+
+    facts_2023, _ = extract_funded_and_actuarial_metrics(
+        plan_id="T",
+        plan_period="FY2023",
+        raw=parsed.raw,
+    )
+    funded_from_table = next(
+        (
+            fact
+            for fact in facts_2023
+            if fact.metric_name == "funded_ratio" and fact.extraction_method == "table_lookup"
+        ),
+        None,
+    )
+    assert funded_from_table is not None
+    assert funded_from_table.normalized_value == pytest.approx(0.77)
+
+
 def test_multiline_header_incomplete_row_does_not_invent_missing_year_and_resets_after_text() -> (
     None
 ):
