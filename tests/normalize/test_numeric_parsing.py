@@ -221,3 +221,139 @@ def test_is_money_unit_heading_accepts_headings_and_rejects_narrative_currency_l
         )
         == "Amounts in U.S. dollars Amounts in thousands"
     )
+
+
+def test_detect_money_scale_currency_from_hint_precedence() -> None:
+    """Currency in magnitude_hint takes precedence over page context."""
+    # CAD value with its own tier keyword in a USD page context
+    assert (
+        detect_money_scale(
+            "Page context: Amounts in USD millions",
+            fallback="usd",
+            magnitude_hint="C$900,000 thousand",
+        )
+        == "thousand_cad"
+    )
+    # EUR value with its own tier keyword in a CAD page context
+    assert (
+        detect_money_scale(
+            "Page context: Amounts in thousands of Canadian dollars",
+            fallback="usd",
+            magnitude_hint="€250 million",
+        )
+        == "million_eur"
+    )
+    # GBP value with its own tier keyword in a USD page context
+    assert (
+        detect_money_scale(
+            "Page context: Amounts in USD",
+            fallback="usd",
+            magnitude_hint="£80 million",
+        )
+        == "million_gbp"
+    )
+
+
+def test_detect_money_scale_hint_without_tier_uses_heading() -> None:
+    """When magnitude_hint lacks tier keyword, tier is derived from heading context."""
+    # CAD heading + value without tier keyword
+    assert (
+        detect_money_scale(
+            "Amounts in thousands of Canadian dollars",
+            fallback="usd",
+            magnitude_hint="C$900,000",
+        )
+        == "thousand_cad"
+    )
+    # EUR heading + value without tier keyword
+    assert (
+        detect_money_scale(
+            "Amounts in millions of euros",
+            fallback="usd",
+            magnitude_hint="€500",
+        )
+        == "million_eur"
+    )
+
+
+def test_detect_money_scale_hint_with_currency_overrides_heading() -> None:
+    """Currency in hint overrides heading currency when hint has no tier."""
+    # CAD heading but USD value
+    assert (
+        detect_money_scale(
+            "Amounts in thousands of Canadian dollars",
+            fallback="usd",
+            magnitude_hint="US$900,000",
+        )
+        == "thousand_usd"
+    )
+    # EUR heading but CAD value
+    assert (
+        detect_money_scale(
+            "Amounts in millions of euros",
+            fallback="usd",
+            magnitude_hint="CAD 500",
+        )
+        == "million_cad"
+    )
+
+
+def test_detect_currency_prefers_hint_over_page_context() -> None:
+    """Explicit currency tokens in hint override competing page context."""
+    assert (
+        detect_currency(
+            "Note: Canadian affiliate values reported in CAD",
+            hint="US$250 million",
+        )
+        == "usd"
+    )
+    assert (
+        detect_currency(
+            "Amounts in U.S. dollars",
+            hint="C$900,000",
+        )
+        == "cad"
+    )
+    assert (
+        detect_currency(
+            "Amounts in thousands of Canadian dollars",
+            hint="€250 million",
+        )
+        == "eur"
+    )
+    assert (
+        detect_currency(
+            "Amounts in thousands of Canadian dollars",
+            hint="$900,000",
+        )
+        == "cad"
+    )
+
+
+def test_is_money_unit_heading_rejects_metric_lines_and_keeps_prefixed_headings() -> None:
+    """Heading detection ignores metric-bearing clauses while preserving unit headings."""
+    for heading in (
+        "All amounts in thousands of Canadian dollars",
+        "Note 4: Amounts in thousands of Canadian dollars",
+        "Amounts in thousands as of June 30, 2024",
+        "($000s)",
+    ):
+        assert is_money_unit_heading(heading), f"expected heading match for {heading!r}"
+
+    for metric_line in (
+        "Actuarial value of assets reported in millions of Canadian dollars: 500",
+        "Actuarial value of assets (in millions of CAD): 500",
+        "Actuarial accrued liability (C$ in thousands) 900,000",
+    ):
+        assert not is_money_unit_heading(metric_line), f"unexpected match: {metric_line!r}"
+
+    assert (
+        extract_money_unit_context(
+            (
+                "Amounts in thousands of Canadian dollars",
+                "Actuarial accrued liability was C$900,000.",
+                "Actuarial value of assets reported in millions of Canadian dollars: 500.",
+            )
+        )
+        == "Amounts in thousands of Canadian dollars"
+    )

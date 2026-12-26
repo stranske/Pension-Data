@@ -53,6 +53,16 @@ _MONEY_UNIT_HEADING_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _HEADING_SENTENCE_SPLIT_PATTERN = re.compile(r"(?<!\b[A-Za-z])[.;!?](?:\s|$)")
+_HEADING_PLACEHOLDER_NUMBER_PATTERN = re.compile(
+    r"(?:(?:c\$|us\$|\$|€|£)\s*000s?\b"
+    r"|(?<![\d.,])000s?\b"
+    r"|\b(?:note|table|schedule|exhibit|section|item|page)\s+\d+\b"
+    r"|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|"
+    r"dec(?:ember)?)\.?\s+\d{1,2}\b"
+    r"|\b\d{1,2}/\d{1,2}/\d{2,4}\b)",
+    re.IGNORECASE,
+)
 
 
 def is_year_like_token(token: str) -> bool:
@@ -128,8 +138,16 @@ def truncate_at_sentence_boundary(text: str) -> str:
     return text[: match.start()] if match else text
 
 
+def _has_parseable_metric_number(text: str) -> bool:
+    """Return true when ``text`` carries a numeric figure rather than heading placeholders."""
+    stripped = _HEADING_PLACEHOLDER_NUMBER_PATTERN.sub("", text)
+    return parse_numeric_token(stripped, skip_year_like=True) is not None
+
+
 def is_money_unit_heading(text: str) -> bool:
     """Return true when ``text`` declares a reporting currency or money scale heading."""
+    if _has_parseable_metric_number(text):
+        return False
     return _MONEY_UNIT_HEADING_PATTERN.search(text) is not None
 
 
@@ -158,23 +176,13 @@ def _detect_explicit_currency(text: str) -> CurrencyCode | None:
     return None
 
 
-def detect_currency(text: str, *, fallback: CurrencyCode = "usd") -> CurrencyCode:
-    """Infer ISO-4217 currency from explicit tokens in row or heading context."""
-    explicit = _detect_explicit_currency(text)
-    if explicit is not None:
-        return explicit
-    if _BARE_DOLLAR_PATTERN.search(text.lower()):
-        return "usd"
-    return fallback
-
-
-def _detect_currency_with_hint(
+def detect_currency(
     text: str,
     *,
-    fallback: CurrencyCode,
-    hint: str | None,
+    fallback: CurrencyCode = "usd",
+    hint: str | None = None,
 ) -> CurrencyCode:
-    """Prefer local cell/row currency cues in ``hint`` over wider page context."""
+    """Infer ISO-4217 currency, preferring explicit tokens in ``hint`` over ``text``."""
     if hint is not None:
         explicit_in_hint = _detect_explicit_currency(hint)
         if explicit_in_hint is not None:
@@ -185,7 +193,12 @@ def _detect_currency_with_hint(
             if _CAD_TOKEN_PATTERN.search(text.lower()):
                 return "cad"
             return "usd"
-    return detect_currency(text, fallback=fallback)
+    explicit = _detect_explicit_currency(text)
+    if explicit is not None:
+        return explicit
+    if _BARE_DOLLAR_PATTERN.search(text.lower()):
+        return "usd"
+    return fallback
 
 
 def _money_scale_tier_source(text: str, magnitude_hint: str | None) -> str:
@@ -220,7 +233,7 @@ def detect_money_scale(
     currency or magnitude cues.
     """
     effective_currency_hint = currency_hint if currency_hint is not None else magnitude_hint
-    currency = _detect_currency_with_hint(
+    currency = detect_currency(
         text,
         fallback=currency_from_unit_scale(fallback),
         hint=effective_currency_hint,
