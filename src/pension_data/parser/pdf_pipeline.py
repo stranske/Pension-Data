@@ -455,9 +455,9 @@ def _extract_table_rows(
     rows: list[dict[str, str]] = []
     active_year_headers: tuple[str, ...] = ()
     for line in lines:
-        split_segments = [
-            _coerce_printable(segment) for segment in _TABLE_SPLIT_PATTERN.split(line)
-        ]
+        # Pipe tables split on "|" only, so padding inside a blank cell stays one cell.
+        raw_segments = line.split("|") if "|" in line else _TABLE_SPLIT_PATTERN.split(line)
+        split_segments = [_coerce_printable(segment) for segment in raw_segments]
         use_pipe_position = bool(active_year_headers and "|" in line)
         if use_pipe_position:
             columns = split_segments
