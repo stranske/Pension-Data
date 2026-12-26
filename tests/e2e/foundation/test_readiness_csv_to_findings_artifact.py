@@ -172,6 +172,116 @@ def test_foundation_readiness_csv_and_one_pdf_pilot_persistence_build_findings_a
     assert {action["action"] for action in artifact["langchain_actions"]} == {"explain", "compare"}
 
 
+def test_unflagged_tx_ers_plan_identity_mismatch_flows_to_blocked_dashboard_finding(
+    tmp_path: Path,
+) -> None:
+    """Single-field TX-ERS identity mismatch flows from readiness CSV into a warning finding."""
+    persistence_contract_path = _produce_pilot_persistence_contract(
+        tmp_path / "pilot_out",
+        run_id="calpers-excerpt-tx-ers-mismatch-proof",
+    )
+
+    fixture_payload = json.loads(
+        (FOUNDATION_FIXTURE_DIR / "foundation_fixture_success.json").read_text(encoding="utf-8")
+    )
+    tx_rows = [
+        row for row in fixture_payload["discovered_records"] if row.get("plan_id") == "TX-ERS"
+    ]
+    assert len(tx_rows) == 1
+    tx_rows[0]["observed_plan_identity"] = "CA-PERS"
+    assert tx_rows[0]["mismatch_reason"] is None
+
+    fixture_dir = tmp_path / "mutated_fixture"
+    fixture_dir.mkdir()
+    mutated_fixture_path = fixture_dir / "foundation_fixture_tx_ers_mismatch.json"
+    mutated_fixture_path.write_text(
+        json.dumps(fixture_payload, indent=2, sort_keys=True),
+        encoding="utf-8",
+    )
+    (fixture_dir / "registry_seed.csv").write_text(
+        (FOUNDATION_FIXTURE_DIR / "registry_seed.csv").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (fixture_dir / "source_map.csv").write_text(
+        (FOUNDATION_FIXTURE_DIR / "source_map.csv").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+
+    foundation_root = tmp_path / "foundation_out"
+    foundation_run = subprocess.run(
+        [
+            sys.executable,
+            str(FOUNDATION_CLI),
+            "--fixture",
+            str(mutated_fixture_path),
+            "--output-root",
+            str(foundation_root),
+            "--run-id",
+            "foundation-tx-ers-mismatch-proof",
+        ],
+        cwd=REPO_ROOT,
+        env=_subprocess_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert foundation_run.returncode == 0, foundation_run.stderr
+
+    foundation_payload = json.loads(foundation_run.stdout)
+    assert foundation_payload["status"] == "success"
+    readiness_csv_path = Path(foundation_payload["artifacts"]["readiness_rows_csv"])
+    assert readiness_csv_path.is_file()
+
+    with readiness_csv_path.open("r", encoding="utf-8", newline="") as handle:
+        csv_rows = list(csv.DictReader(handle))
+    tx_csv_row = next(row for row in csv_rows if row["plan_id"] == "TX-ERS")
+    assert tx_csv_row["mismatch_reason"] == "wrong_plan"
+    assert tx_csv_row["extraction_blocker_reason"] == "wrong_plan"
+    assert tx_csv_row["is_extraction_ready"] == "False"
+    assert tx_csv_row["readiness_state"] == "blocked_quality"
+
+    output_artifact_path = tmp_path / "reviewable-findings" / "extraction-quality-dashboard.json"
+    generator_run = subprocess.run(
+        [
+            sys.executable,
+            str(FINDINGS_GENERATOR_CLI),
+            "--persistence-contract",
+            str(persistence_contract_path),
+            "--readiness-csv",
+            str(readiness_csv_path),
+            "--generated-at",
+            "2026-11-30T00:00:00Z",
+            "--artifact-date",
+            "2026-11-30",
+            "--output",
+            str(output_artifact_path),
+        ],
+        cwd=REPO_ROOT,
+        env=_subprocess_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert generator_run.returncode == 0, generator_run.stderr
+    assert output_artifact_path.is_file()
+
+    artifact = json.loads(output_artifact_path.read_text(encoding="utf-8"))
+    validate_reviewable_findings_artifact(artifact)
+    findings_by_id = {finding["finding_id"]: finding for finding in artifact["findings"]}
+
+    ca_finding = findings_by_id["finding:CA-PERS:FY2024:extraction-readiness"]
+    assert ca_finding["value"] == 1.0
+    assert ca_finding["severity"] == "info"
+
+    tx_finding = findings_by_id["finding:TX-ERS:FY2024:extraction-readiness"]
+    assert tx_finding["value"] == 0.0
+    assert tx_finding["severity"] == "warning"
+    assert any(
+        "extraction_blocker_reason=wrong_plan" in ref for ref in tx_finding["provenance_refs"]
+    )
+    assert any("readiness_state=blocked_quality" in ref for ref in tx_finding["provenance_refs"])
+
+
 def test_generator_fails_closed_when_readiness_csv_is_missing(tmp_path: Path) -> None:
     persistence_contract_path = _produce_pilot_persistence_contract(
         tmp_path / "pilot_out",

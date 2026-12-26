@@ -25,9 +25,9 @@ from pension_data.sources.schema import (
     SourceMapRecord,
 )
 from pension_data.sources.validate import (
-    authority_resolution_consistency_errors,
     load_source_map,
     validate_source_map_entries,
+    validate_source_map_record,
 )
 
 StageName = Literal["registry", "source_map", "discovery", "ingestion", "coverage"]
@@ -207,6 +207,18 @@ def _build_discovery_records(
         expected_plan_identity = _require_string(row, "expected_plan_identity")
         observed_plan_identity = _optional_string(row, "observed_plan_identity")
         mismatch_reason = _parse_mismatch_reason(_optional_string(row, "mismatch_reason"))
+        if (
+            observed_plan_identity is not None
+            and observed_plan_identity != expected_plan_identity
+            and mismatch_reason is None
+        ):
+            mismatch_reason = "wrong_plan"
+        elif (
+            observed_plan_identity is not None
+            and observed_plan_identity == expected_plan_identity
+            and mismatch_reason != "wrong_plan"
+        ):
+            observed_plan_identity = None
 
         if "robot" in source_url.lower():
             raise PermissionError(f"robots restriction blocked discovery URL: {source_url}")
@@ -386,9 +398,8 @@ def run_foundation_fixture_pipeline(
                 validation_error_count = 0
                 discovery_rows = []
                 for record in discovery_records:
-                    source_validation_errors = authority_resolution_consistency_errors(record)
-                    if source_validation_errors:
-                        validation_error_count += 1
+                    source_validation_errors = validate_source_map_record(record)
+                    validation_error_count += len(source_validation_errors)
                     discovery_rows.append(
                         {
                             "plan_id": record.plan_id,
