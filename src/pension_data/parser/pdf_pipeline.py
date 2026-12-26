@@ -56,6 +56,11 @@ _ABBREVIATION_ENDING_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _PARENTHETICAL_SEGMENT_PATTERN = re.compile(r"\([^)]*\)")
+_ASSUMPTION_PERCENT_PATTERN = re.compile(
+    r"\d[\d.,]*\s*%\s+(?:(?:assumed|expected|annual|net|long[- ]term)\s+)*"
+    r"(?:discount|interest|investment|return|inflation|growth|salary|mortality|assumption|rate)\b",
+    re.IGNORECASE,
+)
 _STANDALONE_PAREN_VALUE_PATTERN = re.compile(
     r"\(\s*(?:(?:c\$|us\$|\$|€|£)\s*[-+]?\d[\d.,]*"
     r"(?:\s*(?:million|billion|thousand|mn|bn|mm|m|b|k))?"
@@ -78,7 +83,7 @@ _TABLE_VALUE_CELL_PATTERN = re.compile(
     r"(?:\s*(?:million|billion|thousand|mn|bn|mm|m|b|k|percent|pct))?"
     r"(?:\s*(?:usd|cad|eur|gbp))?"
     r"(?:\s*\))?"
-    r"(?:\s*(?:\([a-z0-9]{1,3}\)|[*†‡]))?"
+    r"(?:\s*(?:\([a-z0-9]{1,3}\)|[*†‡]+))?"
     r"\s*$",
     re.IGNORECASE,
 )
@@ -362,7 +367,8 @@ def _looks_like_prose_table_label(label: str, check_word_limit: bool = True) -> 
     if _STANDALONE_PAREN_VALUE_PATTERN.search(label) is not None:
         return True
     without_parens = _PARENTHETICAL_SEGMENT_PATTERN.sub(" ", label)
-    return _LABEL_EMBEDDED_VALUE_PATTERN.search(without_parens) is not None
+    without_assumption_pcts = _ASSUMPTION_PERCENT_PATTERN.sub(" ", without_parens)
+    return _LABEL_EMBEDDED_VALUE_PATTERN.search(without_assumption_pcts) is not None
 
 
 def _looks_like_table_value_cell(cell: str) -> bool:

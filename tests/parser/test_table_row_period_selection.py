@@ -700,6 +700,73 @@ def test_double_spaced_prose_variations_not_misread_as_table_rows() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("header_line", "aal_line", "funded_line"),
+    [
+        (
+            "Fiscal year | 2024 | 2023",
+            "AAL at 6.75% discount rate | $500,000 | $480,000",
+            "Funded ratio | 81.0% | 77.0%",
+        ),
+        (
+            "Fiscal year   2024   2023",
+            "AAL at 6.75% discount rate   $500,000   $480,000",
+            "Funded ratio   81.0%   77.0%",
+        ),
+    ],
+    ids=["pipe-delimited", "space-delimited"],
+)
+def test_assumption_percent_in_label_keeps_multi_year_table_rows(
+    header_line: str,
+    aal_line: str,
+    funded_line: str,
+) -> None:
+    """#1159: inline assumption rates in labels must not reject valid schedule rows."""
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=[header_line, aal_line, funded_line],
+        target_year="2024",
+    )
+    assert len(rows) == 2
+    assert rows[0]["label"] == "AAL at 6.75% discount rate"
+    assert rows[0]["value"] == "$500,000"
+    assert rows[1]["label"] == "Funded ratio"
+    assert rows[1]["value"] == "81.0%"
+
+
+@pytest.mark.parametrize(
+    ("header_line", "aal_line", "funded_line"),
+    [
+        (
+            "Fiscal year | 2024 | 2023",
+            "AAL | $500,000** | $480,000**",
+            "Funded ratio | 81.0% | 77.0%",
+        ),
+        (
+            "Fiscal year   2024   2023",
+            "AAL   $500,000**   $480,000**",
+            "Funded ratio   81.0%   77.0%",
+        ),
+    ],
+    ids=["pipe-delimited", "space-delimited"],
+)
+def test_repeated_footnote_markers_in_value_cells_keep_table_rows(
+    header_line: str,
+    aal_line: str,
+    funded_line: str,
+) -> None:
+    """#1159: stacked footnote asterisks on currency cells must not drop the row."""
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=[header_line, aal_line, funded_line],
+        target_year="2024",
+    )
+    assert len(rows) == 2
+    assert rows[0]["label"] == "AAL"
+    assert rows[1]["label"] == "Funded ratio"
+    assert rows[1]["value"] == "81.0%"
+
+
 def test_doc_lineage_stage_ignores_double_spaced_prose_table_split() -> None:
     document = DocLineagePages(
         page_lines=(
