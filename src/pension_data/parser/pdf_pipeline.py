@@ -362,11 +362,12 @@ def _looks_like_prose_line(line: str, check_word_limit: bool = True) -> bool:
 
 
 def _looks_like_prose_table_label(label: str, check_word_limit: bool = True) -> bool:
-    if _looks_like_prose_line(label, check_word_limit=check_word_limit):
-        return True
     if _STANDALONE_PAREN_VALUE_PATTERN.search(label) is not None:
         return True
+    # Parenthetical descriptions ("(benefits are not yet payable)") are not prose.
     without_parens = _PARENTHETICAL_SEGMENT_PATTERN.sub(" ", label)
+    if _looks_like_prose_line(without_parens, check_word_limit=check_word_limit):
+        return True
     without_assumption_pcts = _ASSUMPTION_PERCENT_PATTERN.sub(" ", without_parens)
     return _LABEL_EMBEDDED_VALUE_PATTERN.search(without_assumption_pcts) is not None
 
@@ -481,6 +482,16 @@ def _extract_table_rows(
         has_year_headers = False
 
         label_candidate = columns[0].strip() if columns else ""
+        non_empty_value_cells = [column.strip() for column in columns[1:] if column.strip()]
+        if (
+            len(columns) >= 2
+            and active_year_headers
+            and non_empty_value_cells
+            and all(_looks_like_table_placeholder_cell(cell) for cell in non_empty_value_cells)
+            and not _looks_like_prose_table_label(label_candidate, check_word_limit=False)
+        ):
+            # Placeholder-only row ("N/A | N/A"): skip it and keep the year headers.
+            continue
         if len(columns) >= 2 and _looks_like_metric_label(label_candidate):
             inline_years: list[str] = []
             value_columns: list[str] = []

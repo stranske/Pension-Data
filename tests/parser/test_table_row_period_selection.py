@@ -914,3 +914,25 @@ def test_structured_aal_row_keeps_descending_year_headers_for_funded_ratio(
     assert rows[1]["value"] == "81.0%"
     assert rows[1]["2024"] == "81.0%"
     assert rows[1]["2023"] == "77.0%"
+
+
+@pytest.mark.parametrize("separator", [" | ", "   "], ids=["pipe", "space"])
+def test_parenthetical_description_and_placeholder_rows_keep_year_headers(
+    separator: str,
+) -> None:
+    """Parenthetical label notes stay valid; placeholder-only rows keep the year headers."""
+    aal_label = "Actuarial accrued liability (benefits are not yet payable)"
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=[
+            separator.join(["Fiscal year", "2024", "2023"]),
+            separator.join([aal_label, "$500,000", "$480,000"]),
+            separator.join(["Employee contribution rate", "N/A", "N/A"]),
+            separator.join(["Funded ratio", "81.0%", "77.0%"]),
+        ],
+        target_year="2024",
+    )
+    assert [row["label"] for row in rows] == [aal_label, "Funded ratio"]
+    assert rows[0]["value"] == "$500,000"
+    assert rows[1]["value"] == "81.0%"
+    assert rows[1]["2024"] == "81.0%"
