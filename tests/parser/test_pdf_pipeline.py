@@ -953,16 +953,12 @@ def test_single_space_metric_row_with_bare_year_not_rewritten() -> None:
     'Participant count  2024', because _extract_table_rows then drops that row.
     """
     # Single line with a metric label and a single year value.
-    assert _rejoin_split_label_value_lines(["Participant count 2024"]) == [
-        "Participant count 2024"
-    ]
+    assert _rejoin_split_label_value_lines(["Participant count 2024"]) == ["Participant count 2024"]
     rows = _extract_table_rows(
         page_number=1,
         lines=_rejoin_split_label_value_lines(["Participant count 2024"]),
     )
-    assert [(row["label"], row["value"]) for row in rows] == [
-        ("Participant count", "2024")
-    ]
+    assert [(row["label"], row["value"]) for row in rows] == [("Participant count", "2024")]
     # Two-line case: the bare year row followed by a footer line.
     # The 2024 must not be absorbed into a following split row, and the 12 must stay separate.
     assert _rejoin_split_label_value_lines(["Participant count 2024", "12"]) == [
@@ -973,6 +969,4 @@ def test_single_space_metric_row_with_bare_year_not_rewritten() -> None:
         page_number=1,
         lines=_rejoin_split_label_value_lines(["Participant count 2024", "12"]),
     )
-    assert [(row["label"], row["value"]) for row in rows] == [
-        ("Participant count", "2024")
-    ]
+    assert [(row["label"], row["value"]) for row in rows] == [("Participant count", "2024")]
