@@ -18,11 +18,16 @@ from pension_data.db.models.funded_actuarial import (
     FundedActuarialMetricName,
 )
 from pension_data.extract.actuarial.metrics import (
+    TABLE_ROW_MONEY_SCALE_KEY,
     RawFundedActuarialInput,
     extract_funded_and_actuarial_metrics,
     extract_plan_period_year,
 )
 from pension_data.normalize.financial_units import UnitScale
+from pension_data.normalize.numeric_parsing import (
+    detect_heading_money_scale,
+    is_money_unit_heading,
+)
 from pension_data.parser.hybrid_backend import (
     HybridBackendConfig,
     HybridBackendResult,
@@ -37,15 +42,67 @@ _PAGE_MARKER_PATTERN = re.compile(r"(?m)^\s*%%Page:\s*\d+\s+\d+\s*$")
 _TABLE_SPLIT_PATTERN = re.compile(r"\s{2,}|\|")
 _NON_PRINTABLE_PATTERN = re.compile(r"[^\x20-\x7E€£]")
 _VALUE_TOKEN_PATTERN = re.compile(
-    r"[-+]?(?:c\$|us\$|\$|€|£)?\d[\d,]*(?:\.\d+)?%?",
+    r"[-+]?(?:(?:cad|eur|gbp|usd)\s+|(?:c\$|us\$|\$|€|£)\s*)?\d[\d,]*(?:\.\d+)?%?",
+    re.IGNORECASE,
+)
+_LEADING_MONEY_UNIT_ANNOTATION_PATTERN = re.compile(
+    r"\s*(\([^()]*\)|in\s+(?:(?:thousand|million|billion)s\b|000(?:'?s)?(?![\w]|[,.]\d)))",
     re.IGNORECASE,
 )
 _MONEY_CONTEXT_LINE_PATTERN = re.compile(
-    r"canadian\s+dollars?|thousands?\s+of|millions?\s+of|billions?\s+of|"
-    r"\bcad\b|c\$|€|\beur\b|\beuros?\b|£|\bgbp\b|\bpounds?\s+sterling\b|us\$|\busd\b",
+    r"\b(?:dollars?|cad|eur|euros?|gbp|pounds?\s+sterling|usd)\b|c\$|us\$|€|£",
     re.IGNORECASE,
 )
 _YEAR_HEADER_PATTERN = re.compile(r"^(?:fy\s*)?(?P<year>(?:19|20)\d{2})$", re.IGNORECASE)
+_PROSE_INDICATOR_PATTERN = re.compile(
+    r"\b(?:was|were|is|are|remained|remains|increased|decreased|improved|declined|"
+    r"rose|fell|stood|reached|totaled|equaled|equals|exceeded|exceeds|dropped|grew)\b"
+    r"|\b(?:compared\s+to|(?:up|down)\s+from)\b",
+    re.IGNORECASE,
+)
+_SENTENCE_SPLIT_PATTERN = re.compile(r"[.!?]\s+[A-Z]")
+_ABBREVIATION_ENDING_PATTERN = re.compile(
+    r"(?:(?:^|[\s(])(?:[a-z]\.){1,3}[a-z]\."
+    r"|\b(?:est|approx|avg|incl|excl|max|min|no|nos|ltd|inc|corp|co|dept|govt|vs|etc|"
+    r"fig|p|pp|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.)\s*$",
+    re.IGNORECASE,
+)
+_PARENTHETICAL_SEGMENT_PATTERN = re.compile(r"\([^)]*\)")
+_ASSUMPTION_PERCENT_PATTERN = re.compile(
+    r"\d[\d.,]*\s*%\s+(?:(?:assumed|expected|annual|net|long[- ]term)\s+)*"
+    r"(?:discount|interest|investment|return|inflation|growth|salary|mortality|assumption|rate)\b",
+    re.IGNORECASE,
+)
+_STANDALONE_PAREN_VALUE_PATTERN = re.compile(
+    r"\(\s*(?:(?:c\$|us\$|\$|€|£)\s*[-+]?\d[\d.,]*"
+    r"(?:\s*(?:million|billion|thousand|mn|bn|mm|m|b|k))?"
+    r"|[-+]?\d[\d.,]*\s*%)\s*\)",
+    re.IGNORECASE,
+)
+_LABEL_EMBEDDED_VALUE_PATTERN = re.compile(
+    r"(?:(?:c\$|us\$|\$|€|£)\s*\d|\d\s*%|\b(?:19|20)\d{2}\s*[:,]\s*\d)",
+    re.IGNORECASE,
+)
+_TABLE_VALUE_CELL_PATTERN = re.compile(
+    r"^\s*"
+    r"(?:\(\s*)?"
+    r"(?:(?:c\$|us\$|\$|€|£|usd|cad|eur|gbp)\s*)?"
+    r"[-+]?"
+    r"(?:\(\s*)?"
+    r"(?:(?:c\$|us\$|\$|€|£)\s*)?"
+    r"\d(?:[\d.,]*\d)?"
+    r"(?:\s*%)?"
+    r"(?:\s*(?:million|billion|thousand|mn|bn|mm|m|b|k|percent|pct))?"
+    r"(?:\s*(?:usd|cad|eur|gbp))?"
+    r"(?:\s*\))?"
+    r"(?:\s*(?:\([a-z0-9]{1,3}\)|[*†‡]+))?"
+    r"\s*$",
+    re.IGNORECASE,
+)
+_TABLE_PLACEHOLDER_CELL_PATTERN = re.compile(
+    r"^\s*(?:-|—|–|--|n/?a|nr|tbd|not\s+disclosed|none)\s*$",
+    re.IGNORECASE,
+)
 _PDF_INTERNAL_TOKEN_PATTERN = re.compile(
     r"(?:\bobj\b|endobj|stream|endstream|xref|trailer|startxref|/type|/length|/filter|flatedecode)",
     re.IGNORECASE,
@@ -107,7 +164,8 @@ def _decode_pdf_string_token(token: str) -> str:
                     break
                 octal_digits.append(digit)
                 index += 1
-            decoded_chars.append(chr(int("".join(octal_digits), 8)))
+            octal_byte = int("".join(octal_digits), 8) & 0xFF
+            decoded_chars.append(bytes((octal_byte,)).decode("cp1252", errors="replace"))
             continue
         decoded_chars.append(escape)
         index += 1
@@ -140,6 +198,7 @@ class ParserStageOutput:
     text_block_evidence_refs: tuple[str, ...]
     table_rows: tuple[dict[str, str], ...]
     stage_confidence: float
+    text_block_money_scales: tuple[UnitScale | None, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -283,34 +342,153 @@ def _looks_like_metric_label(label: str) -> bool:
     return any(hint in lowered for hint in _METRIC_HINTS)
 
 
+def _leading_money_unit_annotation(text: str) -> str:
+    match = _LEADING_MONEY_UNIT_ANNOTATION_PATTERN.match(text)
+    if match is not None and detect_heading_money_scale(match[1]) is not None:
+        return match[0]
+    return ""
+
+
+def _ends_with_sentence_punctuation(text: str) -> bool:
+    stripped = text.rstrip()
+    if not stripped:
+        return False
+    if stripped.endswith(("!", "?")):
+        return True
+    if not stripped.endswith(".") or stripped.endswith(".."):
+        return False
+    return _ABBREVIATION_ENDING_PATTERN.search(stripped) is None
+
+
+def _has_sentence_boundary(line: str) -> bool:
+    for match in _SENTENCE_SPLIT_PATTERN.finditer(line):
+        boundary_index = match.start()
+        if line[boundary_index] == "." and (
+            _ABBREVIATION_ENDING_PATTERN.search(line[: boundary_index + 1]) is not None
+        ):
+            continue
+        return True
+    return False
+
+
+def _looks_like_prose_line(line: str, check_word_limit: bool = True) -> bool:
+    if _PROSE_INDICATOR_PATTERN.search(line):
+        return True
+    if _has_sentence_boundary(line):
+        return True
+    if _ends_with_sentence_punctuation(line):
+        return True
+    return check_word_limit and len(line.split()) > 16
+
+
+def _looks_like_prose_table_label(label: str, check_word_limit: bool = True) -> bool:
+    if _STANDALONE_PAREN_VALUE_PATTERN.search(label) is not None:
+        return True
+    # Parenthetical descriptions ("(benefits are not yet payable)") are not prose.
+    without_parens = _PARENTHETICAL_SEGMENT_PATTERN.sub(" ", label)
+    if _looks_like_prose_line(without_parens, check_word_limit=check_word_limit):
+        return True
+    without_assumption_pcts = _ASSUMPTION_PERCENT_PATTERN.sub(" ", without_parens)
+    return _LABEL_EMBEDDED_VALUE_PATTERN.search(without_assumption_pcts) is not None
+
+
+def _looks_like_table_value_cell(cell: str) -> bool:
+    return _TABLE_VALUE_CELL_PATTERN.fullmatch(cell) is not None
+
+
+def _looks_like_table_placeholder_cell(cell: str) -> bool:
+    return _TABLE_PLACEHOLDER_CELL_PATTERN.fullmatch(cell) is not None
+
+
+def _has_valid_table_value_cells(cells: Sequence[str]) -> bool:
+    return (
+        bool(cells)
+        and all(
+            _looks_like_table_value_cell(cell) or _looks_like_table_placeholder_cell(cell)
+            for cell in cells
+        )
+        and any(_looks_like_table_value_cell(cell) for cell in cells)
+    )
+
+
 def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
+    if _looks_like_prose_line(line):
+        return None
     lowered = line.lower()
-    if any(token in lowered for token in (" was ", " were ", " is ", " are ", " remained ")):
-        return None
-    if len(line.split()) > 16:
-        return None
 
     for hint in sorted(_METRIC_HINTS, key=len, reverse=True):
         hint_index = lowered.find(hint)
         if hint_index == -1:
             continue
-        tail = line[hint_index + len(hint) :]
+        label_end = hint_index + len(hint)
+        # A label can carry its own unit. Skip the annotation when locating the value
+        # so digits in declarations such as "($000)" and "in 000s" stay out of the value.
+        label_end += len(_leading_money_unit_annotation(line[label_end:]))
+        tail = line[label_end:]
         value_match = _VALUE_TOKEN_PATTERN.search(tail)
         if value_match is None:
             continue
-        label = line[hint_index : hint_index + len(hint)]
+        label = line[hint_index:label_end]
         value = value_match.group(0)
+        suffix = tail[value_match.end() :]
         unit_match = re.match(
             r"\s*(million|billion|thousand|mn|bn)\b",
-            tail[value_match.end() :],
+            suffix,
             re.IGNORECASE,
         )
-        if unit_match is not None:
-            value += " " + unit_match.group(1)
+        unit = unit_match[1] if unit_match is not None else _leading_money_unit_annotation(suffix)
+        if unit:
+            value += f" {unit.strip()}"
         if "%" in tail[value_match.start() : value_match.end() + 4] and not value.endswith("%"):
             value += "%"
         return (label, value)
     return None
+
+
+def _has_metric_value(line: str) -> bool:
+    columns = _TABLE_SPLIT_PATTERN.split(line)
+    if len(columns) == 1:
+        columns = line.split(":", maxsplit=1)
+    if len(columns) == 1:
+        return _metric_like_row_from_line(line) is not None
+    label, *values = columns
+    return _looks_like_metric_label(label) and any(
+        _VALUE_TOKEN_PATTERN.match(
+            value.removeprefix(_leading_money_unit_annotation(value)).lstrip()
+        )
+        for value in values
+    )
+
+
+def _page_line_money_scales(lines: Sequence[str]) -> list[UnitScale | None]:
+    """Money unit declared by the table/section heading in scope for each line of a page.
+
+    A declaration ("(in thousands)", "Dollar amounts in millions", "($000)") applies to the
+    lines after it until the next declaration. Units in metric rows apply only to those rows.
+    Lines above the first declaration inherit it only when it is the page's sole declared
+    unit (a page-level note such as a footer). With conflicting declarations they stay unscoped.
+    """
+    scales: list[UnitScale | None] = []
+    current: UnitScale | None = None
+    declared: list[UnitScale] = []
+    previous_unmatched_line = ""
+    for line in lines:
+        heading_scale = detect_heading_money_scale(line)
+        if heading_scale is None and previous_unmatched_line:
+            # PDF text extraction can wrap the unit phrase itself onto a second line.
+            heading_scale = detect_heading_money_scale(f"{previous_unmatched_line} {line}")
+        if heading_scale is not None and _has_metric_value(line):
+            previous_unmatched_line = ""
+            scales.append(current)
+            continue
+        if heading_scale is not None:
+            current = heading_scale
+            declared.append(heading_scale)
+        previous_unmatched_line = line if heading_scale is None else ""
+        scales.append(current)
+    if declared and len(set(declared)) == 1:
+        return [scale or declared[0] for scale in scales]
+    return scales
 
 
 def _parse_year_header_token(token: str) -> str | None:
@@ -346,58 +524,132 @@ def _extract_table_rows(
     page_number: int,
     lines: Sequence[str],
     target_year: str | None = None,
+    line_money_scales: Sequence[UnitScale | None] = (),
 ) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
     active_year_headers: tuple[str, ...] = ()
-    for line in lines:
-        columns = [
-            _coerce_printable(segment)
-            for segment in _TABLE_SPLIT_PATTERN.split(line)
-            if segment.strip()
-        ]
-        header_years = _extract_year_header_line(columns)
+    for line_index, line in enumerate(lines):
+        # Pipe tables split on "|" only, so padding inside a blank cell stays one cell.
+        raw_segments = line.split("|") if "|" in line else _TABLE_SPLIT_PATTERN.split(line)
+        split_segments = [_coerce_printable(segment) for segment in raw_segments]
+        use_pipe_position = bool(active_year_headers and "|" in line)
+        if use_pipe_position:
+            columns = split_segments
+        else:
+            columns = [segment for segment in split_segments if segment.strip()]
+        header_years = _extract_year_header_line(
+            [column.strip() for column in columns if column.strip()]
+        )
         if header_years is not None:
             active_year_headers = header_years
             continue
 
         collapsed_line = _coerce_printable(line)
+        is_parenthetical_note = collapsed_line.startswith("(") and collapsed_line.endswith(")")
+        if is_parenthetical_note and not _looks_like_metric_label(collapsed_line):
+            continue
+
         label = ""
         value = ""
         year_value_map: dict[str, str] = {}
         has_year_headers = False
 
-        if len(columns) >= 2 and _looks_like_metric_label(columns[0]):
-            label = columns[0]
+        label_candidate = columns[0].strip() if columns else ""
+        non_empty_value_cells = [column.strip() for column in columns[1:] if column.strip()]
+        if (
+            len(columns) >= 2
+            and active_year_headers
+            and non_empty_value_cells
+            and all(_looks_like_table_placeholder_cell(cell) for cell in non_empty_value_cells)
+            and not _looks_like_prose_table_label(label_candidate, check_word_limit=False)
+        ):
+            # Placeholder-only row ("N/A | N/A"): skip it and keep the year headers.
+            continue
+        if len(columns) >= 2 and _looks_like_metric_label(label_candidate):
             inline_years: list[str] = []
             value_columns: list[str] = []
-            allow_inline_years = not active_year_headers or (
-                len(columns[1:]) > len(active_year_headers)
+            if use_pipe_position:
+                non_empty_pipe_cells = [column.strip() for column in columns[1:] if column.strip()]
+                is_valid_table_row = not _looks_like_prose_table_label(
+                    label_candidate, check_word_limit=False
+                ) and _has_valid_table_value_cells(non_empty_pipe_cells)
+            else:
+                allow_inline_years = not active_year_headers or (
+                    len(columns[1:]) > len(active_year_headers)
+                )
+                for column in columns[1:]:
+                    parsed_year = _parse_year_header_token(column)
+                    if allow_inline_years and parsed_year is not None and not value_columns:
+                        inline_years.append(parsed_year)
+                    else:
+                        value_columns.append(column)
+                is_valid_table_row = not _looks_like_prose_table_label(
+                    label_candidate, check_word_limit=False
+                ) and _has_valid_table_value_cells(value_columns)
+
+            if is_valid_table_row:
+                label = label_candidate
+                if use_pipe_position:
+                    has_year_headers = True
+                    for index, year in enumerate(active_year_headers):
+                        column_index = index + 1
+                        if column_index >= len(columns):
+                            break
+                        column_value = columns[column_index].strip()
+                        if column_value:
+                            year_value_map[year] = column_value
+                else:
+                    row_years: Sequence[str] = inline_years if inline_years else active_year_headers
+                    if row_years:
+                        has_year_headers = True
+                        for year, column_value in zip(row_years, value_columns, strict=False):
+                            if column_value.strip():
+                                year_value_map[year] = column_value.strip()
+
+                if year_value_map:
+                    if target_year is not None:
+                        value = year_value_map.get(target_year, "")
+                    else:
+                        value = year_value_map[max(year_value_map, key=int)]
+                elif value_columns:
+                    # Without year headers, select the rightmost numeric value column.
+                    numeric_columns = [
+                        column for column in value_columns if _looks_like_table_value_cell(column)
+                    ]
+                    value = numeric_columns[-1]
+            elif not _looks_like_prose_line(collapsed_line) and ":" in collapsed_line:
+                active_year_headers = ()
+                left, right = collapsed_line.split(":", 1)
+                if (
+                    _looks_like_metric_label(left)
+                    and not _looks_like_prose_table_label(left)
+                    and _looks_like_table_value_cell(right)
+                ):
+                    label, value = left.strip(), right.strip()
+            else:
+                active_year_headers = ()
+        elif (
+            len(columns) >= 2
+            and active_year_headers
+            and not _looks_like_prose_table_label(label_candidate, check_word_limit=False)
+            and _has_valid_table_value_cells(
+                [column.strip() for column in columns[1:] if column.strip()]
+                if use_pipe_position
+                else columns[1:]
             )
-            for column in columns[1:]:
-                parsed_year = _parse_year_header_token(column)
-                if allow_inline_years and parsed_year is not None and not value_columns:
-                    inline_years.append(parsed_year)
-                else:
-                    value_columns.append(column)
-
-            row_years: Sequence[str] = inline_years if inline_years else active_year_headers
-            if row_years:
-                has_year_headers = True
-                for year, column_value in zip(row_years, value_columns, strict=False):
-                    year_value_map[year] = column_value
-
-            if year_value_map:
-                if target_year is not None and target_year in year_value_map:
-                    value = year_value_map[target_year]
-                else:
-                    value = year_value_map[max(year_value_map, key=int)]
-            elif value_columns:
-                # Without year headers, select the rightmost value column.
-                value = value_columns[-1]
+        ):
+            continue
+        elif _looks_like_prose_line(collapsed_line):
+            active_year_headers = ()
+            continue
         elif ":" in collapsed_line:
             active_year_headers = ()
             left, right = collapsed_line.split(":", 1)
-            if _looks_like_metric_label(left):
+            if (
+                _looks_like_metric_label(left)
+                and not _looks_like_prose_table_label(left)
+                and _looks_like_table_value_cell(right)
+            ):
                 label, value = left.strip(), right.strip()
         else:
             metric_like_row = _metric_like_row_from_line(collapsed_line)
@@ -405,14 +657,7 @@ def _extract_table_rows(
                 active_year_headers = ()
                 label, value = metric_like_row
             elif active_year_headers:
-                is_parenthetical_note = collapsed_line.startswith("(") and collapsed_line.endswith(
-                    ")"
-                )
-                is_sibling_table_row = len(columns) >= 2 and any(
-                    _VALUE_TOKEN_PATTERN.search(column) for column in columns[1:]
-                )
-                if not is_parenthetical_note and not is_sibling_table_row:
-                    active_year_headers = ()
+                active_year_headers = ()
 
         if not label or not value:
             continue
@@ -425,6 +670,15 @@ def _extract_table_rows(
             row["complex_table"] = "true"
             row["header_depth"] = "2"
             row.update(year_value_map)
+            if use_pipe_position:
+                for year in active_year_headers:
+                    if year not in year_value_map:
+                        row[year] = ""
+        heading_scale = (
+            line_money_scales[line_index] if line_index < len(line_money_scales) else None
+        )
+        if heading_scale is not None:
+            row[TABLE_ROW_MONEY_SCALE_KEY] = heading_scale
         rows.append(row)
     return rows
 
@@ -437,18 +691,22 @@ def _extract_text_and_tables(
 ) -> ParserStageOutput:
     text_blocks: list[str] = []
     text_block_refs: list[str] = []
+    text_block_scales: list[UnitScale | None] = []
     table_rows: list[dict[str, str]] = []
 
     for page_number, page_text in enumerate(page_texts, start=1):
         lines = _extract_page_lines(page_text, preserve_column_spaces=True)
+        line_scales = _page_line_money_scales(lines)
         for line in lines:
             text_blocks.append(_coerce_printable(line))
             text_block_refs.append(f"p.{page_number}#text")
+        text_block_scales.extend(line_scales)
         table_rows.extend(
             _extract_table_rows(
                 page_number=page_number,
                 lines=lines,
                 target_year=target_year,
+                line_money_scales=line_scales,
             )
         )
 
@@ -457,6 +715,7 @@ def _extract_text_and_tables(
         text_block_evidence_refs=tuple(text_block_refs),
         table_rows=tuple(dict(row) for row in table_rows),
         stage_confidence=stage_confidence,
+        text_block_money_scales=tuple(text_block_scales),
     )
 
 
@@ -472,6 +731,8 @@ def _evaluate_stage(
         text_blocks=output.text_blocks,
         table_rows=tuple(dict(row) for row in output.table_rows),
         text_block_evidence_refs=output.text_block_evidence_refs,
+        text_block_money_scales=output.text_block_money_scales,
+        money_scales_are_page_scoped=True,
     )
     facts, _diagnostics = extract_funded_and_actuarial_metrics(
         plan_id="parser_probe",
@@ -515,7 +776,7 @@ def _build_text_stage(input_payload: PDFParserInput) -> ParserStageOutput:
         page_texts = ()
 
     if not any(text.strip() for text in page_texts):
-        decoded = input_payload.pdf_bytes.decode("latin-1", errors="ignore")
+        decoded = input_payload.pdf_bytes.decode("cp1252", errors="replace")
         page_texts = _split_pages(decoded)
 
     output = _extract_text_and_tables(
@@ -550,16 +811,20 @@ def _build_doc_lineage_stage(input_payload: PDFParserInput) -> tuple[ParserStage
     target_year = extract_plan_period_year(input_payload.plan_period)
     text_blocks: list[str] = []
     refs: list[str] = []
+    scales: list[UnitScale | None] = []
     table_rows: list[dict[str, str]] = []
     for page_number, source_lines in document.page_lines:
         lines = _normalize_candidate_lines(source_lines, preserve_column_spaces=True)
+        line_scales = _page_line_money_scales(lines)
         text_blocks.extend(_coerce_printable(line) for line in lines)
         refs.extend(f"p.{page_number}#text" for _ in lines)
+        scales.extend(line_scales)
         table_rows.extend(
             _extract_table_rows(
                 page_number=page_number,
                 lines=lines,
                 target_year=target_year,
+                line_money_scales=line_scales,
             )
         )
     return (
@@ -568,36 +833,42 @@ def _build_doc_lineage_stage(input_payload: PDFParserInput) -> tuple[ParserStage
             text_block_evidence_refs=tuple(refs),
             table_rows=tuple(table_rows),
             stage_confidence=0.94,
+            text_block_money_scales=tuple(scales),
         ),
         document.pages_unreadable,
     )
 
 
-def _money_context_text_blocks(
+def _money_context_text_blocks[BlockMetadata](
     text_blocks: Sequence[str],
-    text_block_evidence_refs: Sequence[str],
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Keep heading lines that carry currency or magnitude scale for table-only parses."""
+    block_metadata: Sequence[BlockMetadata],
+) -> tuple[tuple[str, ...], tuple[BlockMetadata, ...]]:
+    """Keep currency headings and currency-bearing metric lines for table-only parses."""
     kept_blocks: list[str] = []
-    kept_refs: list[str] = []
-    for block, evidence_ref in zip(text_blocks, text_block_evidence_refs, strict=True):
-        if _MONEY_CONTEXT_LINE_PATTERN.search(block):
+    kept_metadata: list[BlockMetadata] = []
+    for block, metadata in zip(text_blocks, block_metadata, strict=True):
+        has_currency = _MONEY_CONTEXT_LINE_PATTERN.search(block) is not None
+        # Magnitude-only headings are already represented by the row and block scales.
+        if (is_money_unit_heading(block) and (has_currency or "$" in block)) or (
+            has_currency and _looks_like_metric_label(block)
+        ):
             kept_blocks.append(block)
-            kept_refs.append(evidence_ref)
-    return tuple(kept_blocks), tuple(kept_refs)
+            kept_metadata.append(metadata)
+    return tuple(kept_blocks), tuple(kept_metadata)
 
 
 def _build_table_only_stage(input_payload: PDFParserInput) -> ParserStageOutput:
     full = _build_text_stage(input_payload)
-    context_blocks, context_refs = _money_context_text_blocks(
+    context_blocks, context_metadata = _money_context_text_blocks(
         full.text_blocks,
-        full.text_block_evidence_refs,
+        tuple(zip(full.text_block_evidence_refs, full.text_block_money_scales, strict=True)),
     )
     return ParserStageOutput(
         text_blocks=context_blocks,
-        text_block_evidence_refs=context_refs,
+        text_block_evidence_refs=tuple(ref for ref, _ in context_metadata),
         table_rows=full.table_rows,
         stage_confidence=0.91,
+        text_block_money_scales=tuple(scale for _, scale in context_metadata),
     )
 
 
@@ -608,6 +879,7 @@ def _build_text_only_stage(input_payload: PDFParserInput) -> ParserStageOutput:
         text_block_evidence_refs=full.text_block_evidence_refs,
         table_rows=(),
         stage_confidence=0.86,
+        text_block_money_scales=full.text_block_money_scales,
     )
 
 

@@ -6,12 +6,15 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from pension_data.extract.actuarial.metrics import (
     PARSER_VERSION,
     RawFundedActuarialInput,
     extract_funded_and_actuarial_metrics,
 )
 from pension_data.extract.funded.status import extract_funded_status_metrics
+from pension_data.parser.pdf_pipeline import PDFParserInput, parse_pdf_to_funded_input
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "funded_actuarial_golden.json"
 REGRESSION_FIXTURE_PATH = (
@@ -46,6 +49,207 @@ def _text_raw(*text_blocks: str) -> RawFundedActuarialInput:
         text_blocks=tuple(text_blocks),
         table_rows=(),
     )
+
+
+def _metric_pdf(*heading_and_rows: bytes) -> bytes:
+    rows = (
+        b"Funded ratio 83.4%\n",
+        b"Discount rate 6.8%\n",
+        b"Employer contribution rate 10.9%\n",
+        b"Employee contribution rate 7.0%\n",
+        b"Participant count 132000\n",
+    )
+    return b"%PDF-1.4\n%%Page: 1 1\n" + b"".join(heading_and_rows) + b"".join(rows)
+
+
+def _extract_from_pdf(pdf_bytes: bytes) -> tuple[dict[str, Any], list[Any]]:
+    parser_result = parse_pdf_to_funded_input(
+        PDFParserInput(
+            source_document_id="doc:units",
+            source_url="",
+            effective_date="2024-06-30",
+            ingestion_date="2025-01-05",
+            default_money_unit_scale="million_usd",
+            pdf_bytes=pdf_bytes,
+            parser_backend="legacy",
+        )
+    )
+    assert parser_result.raw is not None
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p", plan_period="FY2024", raw=parser_result.raw
+    )
+    return {item.metric_name: item for item in facts}, diagnostics
+
+
+def _unit_assumed(diagnostics: list[Any]) -> set[str]:
+    return {item.metric_name for item in diagnostics if item.code == "money_unit_assumed"}
+
+
+def test_page_heading_money_unit_overrides_default_scale() -> None:
+    # #1150: a page headed "(in thousands)" scales its unitless rows by 1,000, not by the
+    # document default (million_usd), which would overstate AAL a thousandfold.
+    metrics, diagnostics = _extract_from_pdf(
+        _metric_pdf(b"Schedule of Funding Progress\n(in thousands)\n", b"AAL $612,345\n")
+    )
+    assert metrics["aal_usd"].as_reported_value == 612_345.0
+    assert metrics["aal_usd"].normalized_value == 612_345_000.0
+    assert metrics["aal_usd"].as_reported_unit == "thousand_usd"
+    assert "aal_usd" not in _unit_assumed(diagnostics)
+
+    # A different heading phrasing resolves the same way.
+    metrics, diagnostics = _extract_from_pdf(
+        _metric_pdf(b"Dollar amounts in thousands\n", b"AAL $612,345\n")
+    )
+    assert metrics["aal_usd"].as_reported_unit == "thousand_usd"
+    assert metrics["aal_usd"].normalized_value == 612_345_000.0
+    assert "aal_usd" not in _unit_assumed(diagnostics)
+
+    # An explicit row unit outranks the page heading.
+    metrics, diagnostics = _extract_from_pdf(
+        _metric_pdf(b"(in thousands)\n", b"AAL $612.3 million\n", b"AVA $510,000\n")
+    )
+    assert metrics["aal_usd"].as_reported_unit == "million_usd"
+    assert metrics["aal_usd"].normalized_value == 612_300_000.0
+    assert metrics["ava_usd"].as_reported_unit == "thousand_usd"
+    assert metrics["ava_usd"].normalized_value == 510_000_000.0
+    assert _unit_assumed(diagnostics) == set()
+
+    # No unit anywhere: the default still applies, but the extractor says it guessed.
+    metrics, diagnostics = _extract_from_pdf(_metric_pdf(b"AAL $612,345\n", b"AVA $510,000\n"))
+    assert metrics["aal_usd"].as_reported_unit == "million_usd"
+    assert metrics["aal_usd"].normalized_value == 612_345_000_000.0
+    assumed = [item for item in diagnostics if item.code == "money_unit_assumed"]
+    assert {item.metric_name for item in assumed} == {"aal_usd", "ava_usd"}
+    assert all(item.severity == "warning" for item in assumed)
+    assert all("million_usd" in item.message for item in assumed)
+    assert all(item.evidence_refs == ("p.1#table",) for item in assumed)
+
+
+def _scaled_raw(
+    *,
+    text_blocks: tuple[str, ...] = (),
+    text_block_money_scales: tuple[Any, ...] = (),
+    table_rows: tuple[dict[str, str], ...] = (),
+) -> RawFundedActuarialInput:
+    return RawFundedActuarialInput(
+        source_document_id="doc:x",
+        source_url="",
+        effective_date="2024-06-30",
+        ingestion_date="2025-01-05",
+        default_money_unit_scale="million_usd",
+        text_blocks=text_blocks,
+        table_rows=table_rows,
+        text_block_money_scales=text_block_money_scales,
+    )
+
+
+def test_text_block_heading_scale_applies_before_default_and_after_explicit_unit() -> None:
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_scaled_raw(
+            text_blocks=("AAL was $612,345.", "AVA was $1.2 billion."),
+            text_block_money_scales=("thousand_usd", "thousand_usd"),
+        ),
+    )
+    metrics = {item.metric_name: item for item in facts}
+    assert metrics["aal_usd"].as_reported_unit == "thousand_usd"
+    assert metrics["aal_usd"].normalized_value == 612_345_000.0
+    assert metrics["ava_usd"].as_reported_unit == "billion_usd"
+    assert metrics["ava_usd"].normalized_value == 1_200_000_000.0
+    assert _unit_assumed(diagnostics) == set()
+
+
+def test_thousands_shorthand_before_text_amount_overrides_heading_scale() -> None:
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_scaled_raw(
+            text_blocks=("AAL was ($ IN 000S) $612,345.",),
+            text_block_money_scales=("billion_usd",),
+        ),
+    )
+    aal = next(item for item in facts if item.metric_name == "aal_usd")
+    assert aal.as_reported_value == 612_345.0
+    assert aal.as_reported_unit == "thousand_usd"
+    assert aal.normalized_value == 612_345_000.0
+    assert _unit_assumed(diagnostics) == set()
+
+
+def test_text_blocks_without_heading_scales_fall_back_with_warning() -> None:
+    # Scales shorter than text_blocks (or absent) mean "no heading in scope".
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_scaled_raw(
+            text_blocks=("AVA was $5.", "AAL was $612,345."),
+            text_block_money_scales=(None,),
+        ),
+    )
+    metrics = {item.metric_name: item for item in facts}
+    assert metrics["aal_usd"].normalized_value == 612_345_000_000.0
+    assert _unit_assumed(diagnostics) == {"aal_usd", "ava_usd"}
+
+
+def test_table_row_label_unit_outranks_carried_heading_scale() -> None:
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_scaled_raw(
+            table_rows=(
+                {
+                    "label": "AAL ($ in thousands)",
+                    "value": "$612,345",
+                    "evidence_ref": "p.3#table",
+                    "money_unit_scale": "billion_usd",
+                },
+                {
+                    "label": "AVA",
+                    "value": "$510,000",
+                    "evidence_ref": "p.3#table",
+                    "money_unit_scale": "not_a_scale",
+                },
+            ),
+        ),
+    )
+    metrics = {item.metric_name: item for item in facts}
+    assert metrics["aal_usd"].as_reported_unit == "thousand_usd"
+    assert metrics["aal_usd"].normalized_value == 612_345_000.0
+    # An unrecognized carried scale is ignored rather than trusted.
+    assert metrics["ava_usd"].as_reported_unit == "million_usd"
+    assert _unit_assumed(diagnostics) == {"ava_usd"}
+
+
+@pytest.mark.parametrize(
+    ("label", "value", "expected_unit", "expected_normalized"),
+    [
+        ("AAL ($mm)", "$612", "million_usd", 612_000_000.0),
+        ("AAL ($bn)", "$1.2", "billion_usd", 1_200_000_000.0),
+        # "457(k)" names a plan type, not a unit: the carried heading scale applies.
+        ("AAL 457(k) plan", "$612", "thousand_usd", 612_000.0),
+    ],
+)
+def test_table_row_abbreviated_label_unit_outranks_carried_heading_scale(
+    label: str, value: str, expected_unit: str, expected_normalized: float
+) -> None:
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_scaled_raw(
+            table_rows=(
+                {
+                    "label": label,
+                    "value": value,
+                    "evidence_ref": "p.3#table",
+                    "money_unit_scale": "thousand_usd",
+                },
+            ),
+        ),
+    )
+    metrics = {item.metric_name: item for item in facts}
+    assert metrics["aal_usd"].as_reported_unit == expected_unit
+    assert metrics["aal_usd"].normalized_value == expected_normalized
+    assert _unit_assumed(diagnostics) == set()
 
 
 def test_alias_with_no_value_does_not_steal_next_sentence_number() -> None:
@@ -288,6 +492,75 @@ def test_canadian_dollar_metrics_preserve_cad_unit_and_emit_warning() -> None:
         diagnostic.code == "non_usd_currency" and diagnostic.metric_name == "aal_usd"
         for diagnostic in heading_only_diagnostics
     )
+
+
+def test_competing_narrative_currency_blocks_do_not_override_usd_metrics() -> None:
+    """Full-page text blocks (e.g. doc-lineage/text fallback) must not flip USD metrics."""
+    for narrative in (
+        "Foreign currency exposure: Euro",
+        "Investments in British pounds sterling",
+        "Foreign currency exposure: EUR 50 million",
+        "Foreign currency exposure: €50 million",
+        "Holdings in £20 million UK gilts",
+        "Foreign currency exposure: Canadian dollars",
+    ):
+        table_facts, table_diagnostics = extract_funded_and_actuarial_metrics(
+            plan_id="p",
+            plan_period="FY2024",
+            raw=RawFundedActuarialInput(
+                source_document_id="doc:x",
+                source_url="",
+                effective_date="2024-06-30",
+                ingestion_date="2025-01-05",
+                default_money_unit_scale="million_usd",
+                text_blocks=("Amounts in thousands", narrative),
+                table_rows=(
+                    {
+                        "label": "Actuarial accrued liability",
+                        "value": "$900,000",
+                        "evidence_ref": "p.1#table",
+                    },
+                    {
+                        "label": "Actuarial value of assets",
+                        "value": "$810,000",
+                        "evidence_ref": "p.1#table",
+                    },
+                ),
+            ),
+        )
+        for metric_name in ("aal_usd", "ava_usd"):
+            fact = next(item for item in table_facts if item.metric_name == metric_name)
+            assert fact.normalized_unit == "usd", f"{narrative!r} flipped {metric_name}"
+            assert fact.as_reported_unit == "thousand_usd"
+        assert not any(diag.code == "non_usd_currency" for diag in table_diagnostics)
+
+    text_facts, text_diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_text_raw(
+            "Foreign currency exposure: Euro. Actuarial accrued liability was $900,000 thousand.",
+            "Investments in British pounds sterling. Actuarial value of assets was $810,000 thousand.",
+        ),
+    )
+    for metric_name in ("aal_usd", "ava_usd"):
+        fact = next(item for item in text_facts if item.metric_name == metric_name)
+        assert fact.normalized_unit == "usd"
+        assert fact.as_reported_unit == "thousand_usd"
+    assert not any(diag.code == "non_usd_currency" for diag in text_diagnostics)
+
+    inline_facts, inline_diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_text_raw(
+            "Actuarial accrued liability was $900,000 thousand, with EUR 50 million exposure.",
+            "Actuarial value of assets $810,000 thousand\nForeign currency exposure: Canadian dollars",
+        ),
+    )
+    for metric_name in ("aal_usd", "ava_usd"):
+        fact = next(item for item in inline_facts if item.metric_name == metric_name)
+        assert fact.normalized_unit == "usd"
+        assert fact.as_reported_unit == "thousand_usd"
+    assert not any(diag.code == "non_usd_currency" for diag in inline_diagnostics)
 
 
 def test_extraction_is_deterministic_for_same_input_payload() -> None:

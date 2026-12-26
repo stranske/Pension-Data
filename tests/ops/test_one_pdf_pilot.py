@@ -311,6 +311,67 @@ def test_euro_and_pound_amounts_in_a_pdf_are_not_stored_as_usd(tmp_path: Path) -
         )
 
 
+@pytest.mark.parametrize(
+    ("variant_id", "narrative_lines"),
+    [
+        ("baseline", ()),
+        ("euro-narrative", ("Foreign currency exposure: Euro",)),
+        ("gbp-narrative", ("Investments in British pounds sterling",)),
+        ("bare-eur-narrative", ("Foreign currency exposure: EUR 50 million",)),
+        ("euro-sign-narrative", ("Foreign currency exposure: €50 million",)),
+        ("pound-sign-narrative", ("Holdings in £20 million UK gilts",)),
+    ],
+)
+def test_narrative_currency_lines_do_not_override_usd_dollar_metrics(
+    tmp_path: Path,
+    variant_id: str,
+    narrative_lines: tuple[str, ...],
+) -> None:
+    case_dir = tmp_path / variant_id
+    case_dir.mkdir()
+    pdf_path = case_dir / "plan.pdf"
+    pdf_path.write_bytes(
+        _build_winansi_pdf(
+            [
+                "Amounts in thousands",
+                *narrative_lines,
+                "Funded ratio   90.0%",
+                "Actuarial accrued liability   $900,000",
+                "Actuarial value of assets   $810,000",
+                "Discount rate   6.25%",
+                "Employer contribution rate   11.5%",
+                "Employee contribution rate   10.5%",
+                "Participant count   180,000",
+            ]
+        )
+    )
+    result = run_one_pdf_pilot(
+        pilot_input=resolve_one_pdf_pilot_input(
+            pdf_path=pdf_path,
+            plan_id="P",
+            plan_period="FY2024",
+            effective_date="2024-06-30",
+            ingestion_date="2024-12-01",
+            env={},
+        ),
+        output_root=case_dir / "out",
+        run_id=f"usd-competing-{variant_id}",
+    )
+
+    core_rows = json.loads(Path(result["staging_core_metrics_json"]).read_text(encoding="utf-8"))
+    for metric_name in ("aal_usd", "ava_usd"):
+        metric_row = next(row for row in core_rows if row["metric_name"] == metric_name)
+        assert metric_row["normalized_unit"] == "usd", (
+            f"variant {variant_id!r} {metric_name}: expected 'usd', "
+            f"got {metric_row['normalized_unit']!r}"
+        )
+
+    warning_rows = json.loads(Path(result["extraction_warnings_json"]).read_text(encoding="utf-8"))
+    assert not any(
+        row["code"] == "non_usd_currency" for row in warning_rows
+    ), f"variant {variant_id!r}: unexpected non_usd_currency warning in {warning_rows!r}"
+
+
 def test_one_pdf_pilot_artifacts_follow_deterministic_layout(tmp_path: Path) -> None:
     pdf_path = tmp_path / "layout.pdf"
     _write_pdf_like_text(
