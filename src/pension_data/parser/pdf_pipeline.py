@@ -445,6 +445,144 @@ def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
     return None
 
 
+def _is_split_value_line(line: str) -> bool:
+    cell = line.strip()
+    if _YEAR_HEADER_PATTERN.fullmatch(cell) is not None:
+        return False
+    return _looks_like_table_value_cell(cell) or _looks_like_table_placeholder_cell(cell)
+
+
+def _is_split_label_line(line: str) -> bool:
+    label = line.strip()
+    if not label or not _looks_like_metric_label(label):
+        return False
+    if _looks_like_prose_table_label(label):
+        return False
+    if ":" in label and _looks_like_table_value_cell(label.split(":", 1)[1]):
+        # A complete colon-delimited row (``Participant count: 21,408``) is not split.
+        return False
+    if _metric_like_row_from_line(line) is not None:
+        return False
+    return not any(
+        _looks_like_table_value_cell(cell) for cell in _TABLE_SPLIT_PATTERN.split(label)[1:]
+    )
+
+
+def _is_split_footer_line(line: str, *, first_value: str, is_last_line: bool) -> bool:
+    """Whether a bare integer after a row's first value is a page number or footer.
+
+    Applies only once a multi-year row has a value: a bare small integer on the page's last
+    line is a page number, and a bare integer is not a second year-column value when the first
+    value is currency or a percent (``$1.2``, ``80.0%``), or is comma-grouped (``21,408``)
+    while the integer has four digits and so would have been grouped too.
+    """
+    cell = line.strip()
+    if re.fullmatch(r"\d{1,4}", cell) is None:
+        return False
+    if is_last_line or re.search(r"[$%]", first_value) is not None:
+        return True
+    return "," in first_value and len(cell) == 4
+
+
+def _year_header_column_count(line: str) -> int | None:
+    """Return the year-column count of a header line such as ``Fiscal year  2024  2023``."""
+    tokens = re.sub(r"(?i)\bfy\s+", "FY", line).split()
+    years = [token for token in tokens if _parse_year_header_token(token) is not None]
+    if years and all(
+        _parse_year_header_token(token) is not None or not any(ch.isdigit() for ch in token)
+        for token in tokens
+    ):
+        return len(years)
+    return None
+
+
+def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
+    """Rejoin table rows that pypdf 6.x+ plain extraction splits into one cell per line.
+
+    Same-row cells at distant x positions (label at x=60, value at x=330) come back as
+    ``"Funded ratio\\n80.0%"``; join a metric label with the value-only lines that follow it,
+    and join runs of bare year lines back into one column-header line. A standalone
+    1900–2099 integer is treated as a year header, so a participant count in that range
+    cannot be recovered from split lines. A row takes at most one value per active year
+    column (one value without year headers), so a trailing numeric footer or page number
+    is never appended to the last row.
+    """
+    rejoined: list[str] = []
+    column_count = 1
+    orphan_split_label = False
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        index += 1
+        if _parse_year_header_token(line) is not None:
+            if orphan_split_label and column_count > 1:
+                rejoined.append(line.strip())
+                orphan_split_label = False
+                continue
+            years = [line.strip()]
+            while index < len(lines) and _parse_year_header_token(lines[index]) is not None:
+                years.append(lines[index].strip())
+                index += 1
+            rejoined.append("  ".join(years))
+            column_count = len(years)
+            orphan_split_label = False
+            continue
+        header_columns = _year_header_column_count(line)
+        if header_columns is not None:
+            # If this is a complete metric row (not a fiscal-year header), leave it unchanged.
+            # _metric_like_row_from_line returns non-None for rows like "Participant count 2024"
+            # but returns None for headers like "Fiscal year 2024 2023".
+            if _metric_like_row_from_line(line) is not None:
+                rejoined.append(line)
+                orphan_split_label = False
+                continue
+            column_count = header_columns
+            if "|" not in line:
+                tokens = re.sub(r"(?i)\bfy\s+", "FY", line).split()
+                label_tokens = [
+                    token for token in tokens if _parse_year_header_token(token) is None
+                ]
+                year_tokens = [
+                    token for token in tokens if _parse_year_header_token(token) is not None
+                ]
+                if label_tokens:
+                    rejoined.append("  ".join([" ".join(label_tokens), *year_tokens]))
+                else:
+                    rejoined.append("  ".join(year_tokens))
+            else:
+                rejoined.append(line)
+            orphan_split_label = False
+            continue
+        if not _is_split_label_line(line):
+            if _looks_like_prose_line(line):
+                column_count = 1
+            rejoined.append(line)
+            orphan_split_label = False
+            continue
+        values: list[str] = []
+        while (
+            index < len(lines)
+            and len(values) < column_count
+            and _is_split_value_line(lines[index])
+            and not (
+                values
+                and _is_split_footer_line(
+                    lines[index], first_value=values[0], is_last_line=index == len(lines) - 1
+                )
+            )
+        ):
+            values.append(lines[index].strip())
+            index += 1
+        if any(_looks_like_table_value_cell(value) for value in values):
+            rejoined.append("  ".join([line.strip(), *values]))
+            orphan_split_label = False
+        else:
+            rejoined.append(line)
+            rejoined.extend(values)
+            orphan_split_label = True
+    return rejoined
+
+
 def _has_metric_value(line: str) -> bool:
     columns = _TABLE_SPLIT_PATTERN.split(line)
     if len(columns) == 1:
@@ -771,7 +909,10 @@ def _build_text_stage(input_payload: PDFParserInput) -> ParserStageOutput:
     page_texts: tuple[str, ...] = ()
     try:
         reader = PdfReader(BytesIO(input_payload.pdf_bytes), strict=False)
-        page_texts = tuple(page.extract_text() or "" for page in reader.pages)
+        page_texts = tuple(
+            "\n".join(_rejoin_split_label_value_lines((page.extract_text() or "").splitlines()))
+            for page in reader.pages
+        )
     except Exception:  # noqa: BLE001 - decoding/parsing errors should fall through to fallback path
         page_texts = ()
 
@@ -814,7 +955,9 @@ def _build_doc_lineage_stage(input_payload: PDFParserInput) -> tuple[ParserStage
     scales: list[UnitScale | None] = []
     table_rows: list[dict[str, str]] = []
     for page_number, source_lines in document.page_lines:
-        lines = _normalize_candidate_lines(source_lines, preserve_column_spaces=True)
+        lines = _normalize_candidate_lines(
+            _rejoin_split_label_value_lines(source_lines), preserve_column_spaces=True
+        )
         line_scales = _page_line_money_scales(lines)
         text_blocks.extend(_coerce_printable(line) for line in lines)
         refs.extend(f"p.{page_number}#text" for _ in lines)

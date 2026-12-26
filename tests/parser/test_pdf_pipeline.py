@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from importlib.util import find_spec
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -16,6 +19,8 @@ from pension_data.parser.pdf_pipeline import (
     ParserStageOutput,
     PDFParserInput,
     _build_doc_lineage_stage,
+    _extract_table_rows,
+    _rejoin_split_label_value_lines,
     parse_pdf_to_funded_input,
 )
 
@@ -797,3 +802,171 @@ def test_pdf_pipeline_fallback_decodes_winansi_euro_raw_and_octal() -> None:
             diag.code == "non_usd_currency" and diag.metric_name == metric_name
             for diag in diagnostics
         )
+
+
+_POSITIONED_FIXTURES = Path(__file__).parent / "fixtures"
+_DOC_LINEAGE_INSTALLED = find_spec("doc_lineage") is not None
+
+
+@pytest.mark.parametrize(
+    "fixture_name",
+    [
+        # Label at x=60, value at x=330 on the same y; pypdf 6.x plain mode splits each row.
+        "two_column_positioned.pdf",
+        # Label at x=40, FY2024 at x=400, FY2023 at x=500, with a split year header row.
+        "multi_column_wide_spacing.pdf",
+    ],
+)
+@pytest.mark.parametrize(
+    "parser_backend",
+    [
+        "legacy",
+        pytest.param(
+            "auto",
+            marks=pytest.mark.skipif(not _DOC_LINEAGE_INSTALLED, reason="doc_lineage extra"),
+        ),
+        pytest.param(
+            "doc-lineage",
+            marks=pytest.mark.skipif(not _DOC_LINEAGE_INSTALLED, reason="doc_lineage extra"),
+        ),
+    ],
+)
+def test_two_column_positioned_pdf_parses_under_pypdf(
+    fixture_name: str, parser_backend: Literal["auto", "doc-lineage", "legacy"]
+) -> None:
+    payload = replace(
+        _base_input(pdf_bytes=(_POSITIONED_FIXTURES / fixture_name).read_bytes()),
+        default_money_unit_scale="thousand_usd",
+        parser_backend=parser_backend,
+        plan_period="FY2024",
+    )
+    parser_result = parse_pdf_to_funded_input(payload)
+
+    expected_stage = "table_primary" if parser_backend == "legacy" else "doc_lineage"
+    assert parser_result.stage_name == expected_stage
+    assert parser_result.missing_metrics == ()
+    assert parser_result.raw is not None
+    facts, _diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="positioned",
+        plan_period="FY2024",
+        raw=parser_result.raw,
+    )
+    by_metric = {fact.metric_name: fact for fact in facts}
+    assert by_metric["funded_ratio"].normalized_value == pytest.approx(0.80)
+    assert by_metric["participant_count"].normalized_value == pytest.approx(21_408)
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        # Complete colon row followed by a numeric footer: neither line is joined.
+        (
+            ["Participant count: 21,408", "12"],
+            ["Participant count: 21,408", "12"],
+        ),
+        # Split row without year headers takes one value; the page number stays separate.
+        (
+            ["Participant count", "21,408", "12"],
+            ["Participant count  21,408", "12"],
+        ),
+        # Two year columns: the row takes two values, the footer stays separate.
+        (
+            ["FY2024", "FY2023", "Funded ratio", "80.0%", "78.0%", "12"],
+            ["FY2024  FY2023", "Funded ratio  80.0%  78.0%", "12"],
+        ),
+        (
+            ["Fiscal year 2024 2023", "Funded ratio", "80.0%", "78.0%", "12"],
+            ["Fiscal year  2024  2023", "Funded ratio  80.0%  78.0%", "12"],
+        ),
+        (
+            ["Participant count 21,408", "12", "Annual report"],
+            ["Participant count 21,408", "12", "Annual report"],
+        ),
+        # Two year columns but only one value on the row: the page number stays separate.
+        (
+            ["2023", "2024", "Participant count", "21,408", "12"],
+            ["2023  2024", "Participant count  21,408", "12"],
+        ),
+    ],
+)
+def test_rejoin_split_rows_never_absorbs_numeric_footer(
+    lines: list[str], expected: list[str]
+) -> None:
+    assert _rejoin_split_label_value_lines(lines) == expected
+
+
+def test_colon_row_with_numeric_footer_keeps_metric_value() -> None:
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=_rejoin_split_label_value_lines(["Participant count: 21,408", "12"]),
+    )
+    assert [(row["label"], row["value"]) for row in rows] == [("Participant count", "21,408")]
+
+
+def test_single_space_metric_row_not_rejoined_with_following_line() -> None:
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=_rejoin_split_label_value_lines(["Participant count 21,408", "12", "Annual report"]),
+    )
+    assert [(row["label"], row["value"]) for row in rows] == [("Participant count", "21,408")]
+
+
+def test_inline_fiscal_year_header_selects_target_year_value() -> None:
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=_rejoin_split_label_value_lines(
+            ["Fiscal year 2024 2023", "Funded ratio", "80.0%", "78.0%"]
+        ),
+        target_year="2024",
+    )
+    assert len(rows) == 1
+    assert rows[0]["label"] == "Funded ratio"
+    assert rows[0]["value"] == "80.0%"
+
+
+def test_year_shaped_value_lines_stay_headers_not_participant_counts() -> None:
+    rejoined = _rejoin_split_label_value_lines(
+        [
+            "2023",
+            "2024",
+            "Participant count",
+            "2000",
+            "2001",
+            "Funded ratio  78.0%  80.0%",
+        ]
+    )
+    assert rejoined[-1] == "Funded ratio  78.0%  80.0%"
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=rejoined,
+        target_year="2024",
+    )
+    funded = [row for row in rows if row["label"] == "Funded ratio"]
+    assert len(funded) == 1
+    assert funded[0]["value"] == "80.0%"
+
+
+def test_single_space_metric_row_with_bare_year_not_rewritten() -> None:
+    """Regression: single-space metric rows with a bare year are not rewritten.
+
+    The year-header branch must not rewrite 'Participant count 2024' to
+    'Participant count  2024', because _extract_table_rows then drops that row.
+    """
+    # Single line with a metric label and a single year value.
+    assert _rejoin_split_label_value_lines(["Participant count 2024"]) == ["Participant count 2024"]
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=_rejoin_split_label_value_lines(["Participant count 2024"]),
+    )
+    assert [(row["label"], row["value"]) for row in rows] == [("Participant count", "2024")]
+    # Two-line case: the bare year row followed by a footer line.
+    # The 2024 must not be absorbed into a following split row, and the 12 must stay separate.
+    assert _rejoin_split_label_value_lines(["Participant count 2024", "12"]) == [
+        "Participant count 2024",
+        "12",
+    ]
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=_rejoin_split_label_value_lines(["Participant count 2024", "12"]),
+    )
+    assert [(row["label"], row["value"]) for row in rows] == [("Participant count", "2024")]
