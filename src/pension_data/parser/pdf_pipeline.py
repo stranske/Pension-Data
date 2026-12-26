@@ -529,6 +529,13 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
             continue
         header_columns = _year_header_column_count(line)
         if header_columns is not None:
+            # If this is a complete metric row (not a fiscal-year header), leave it unchanged.
+            # _metric_like_row_from_line returns non-None for rows like "Participant count 2024"
+            # but returns None for headers like "Fiscal year 2024 2023".
+            if _metric_like_row_from_line(line) is not None:
+                rejoined.append(line)
+                orphan_split_label = False
+                continue
             column_count = header_columns
             if "|" not in line:
                 tokens = re.sub(r"(?i)\bfy\s+", "FY", line).split()

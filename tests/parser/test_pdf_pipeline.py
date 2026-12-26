@@ -944,3 +944,35 @@ def test_year_shaped_value_lines_stay_headers_not_participant_counts() -> None:
     funded = [row for row in rows if row["label"] == "Funded ratio"]
     assert len(funded) == 1
     assert funded[0]["value"] == "80.0%"
+
+
+def test_single_space_metric_row_with_bare_year_not_rewritten() -> None:
+    """Regression: single-space metric rows with a bare year are not rewritten.
+
+    The year-header branch must not rewrite 'Participant count 2024' to
+    'Participant count  2024', because _extract_table_rows then drops that row.
+    """
+    # Single line with a metric label and a single year value.
+    assert _rejoin_split_label_value_lines(["Participant count 2024"]) == [
+        "Participant count 2024"
+    ]
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=_rejoin_split_label_value_lines(["Participant count 2024"]),
+    )
+    assert [(row["label"], row["value"]) for row in rows] == [
+        ("Participant count", "2024")
+    ]
+    # Two-line case: the bare year row followed by a footer line.
+    # The 2024 must not be absorbed into a following split row, and the 12 must stay separate.
+    assert _rejoin_split_label_value_lines(["Participant count 2024", "12"]) == [
+        "Participant count 2024",
+        "12",
+    ]
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=_rejoin_split_label_value_lines(["Participant count 2024", "12"]),
+    )
+    assert [(row["label"], row["value"]) for row in rows] == [
+        ("Participant count", "2024")
+    ]
