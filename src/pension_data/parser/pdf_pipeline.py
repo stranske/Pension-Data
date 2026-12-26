@@ -432,9 +432,24 @@ def _is_split_label_line(line: str) -> bool:
         return False
     if _looks_like_prose_table_label(label):
         return False
+    if ":" in label and _looks_like_table_value_cell(label.split(":", 1)[1]):
+        # A complete colon-delimited row (``Participant count: 21,408``) is not split.
+        return False
     return not any(
         _looks_like_table_value_cell(cell) for cell in _TABLE_SPLIT_PATTERN.split(label)[1:]
     )
+
+
+def _year_header_column_count(line: str) -> int | None:
+    """Return the year-column count of a header line such as ``Fiscal year  2024  2023``."""
+    tokens = re.sub(r"(?i)\bfy\s+", "FY", line).split()
+    years = [token for token in tokens if _parse_year_header_token(token) is not None]
+    if years and all(
+        _parse_year_header_token(token) is not None or not any(ch.isdigit() for ch in token)
+        for token in tokens
+    ):
+        return len(years)
+    return None
 
 
 def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
@@ -442,9 +457,12 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
 
     Same-row cells at distant x positions (label at x=60, value at x=330) come back as
     ``"Funded ratio\\n80.0%"``; join a metric label with the value-only lines that follow it,
-    and join runs of bare year lines back into one column-header line.
+    and join runs of bare year lines back into one column-header line. A row takes at most
+    one value per active year column (one value without year headers), so a trailing numeric
+    footer or page number is never appended to the last row.
     """
     rejoined: list[str] = []
+    column_count = 1
     index = 0
     while index < len(lines):
         line = lines[index]
@@ -455,12 +473,22 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
                 years.append(lines[index].strip())
                 index += 1
             rejoined.append("  ".join(years))
+            column_count = len(years)
+            continue
+        header_columns = _year_header_column_count(line)
+        if header_columns is not None:
+            column_count = header_columns
+            rejoined.append(line)
             continue
         if not _is_split_label_line(line):
+            if _looks_like_prose_line(line):
+                column_count = 1
             rejoined.append(line)
             continue
         values: list[str] = []
-        while index < len(lines) and _is_split_value_line(lines[index]):
+        while (
+            index < len(lines) and len(values) < column_count and _is_split_value_line(lines[index])
+        ):
             values.append(lines[index].strip())
             index += 1
         if any(_looks_like_table_value_cell(value) for value in values):

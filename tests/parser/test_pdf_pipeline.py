@@ -18,6 +18,8 @@ from pension_data.parser.hybrid_backend import (
 from pension_data.parser.pdf_pipeline import (
     ParserStageOutput,
     PDFParserInput,
+    _extract_table_rows,
+    _rejoin_split_label_value_lines,
     parse_pdf_to_funded_input,
 )
 
@@ -560,3 +562,41 @@ def test_two_column_positioned_pdf_parses_under_pypdf(
     by_metric = {fact.metric_name: fact for fact in facts}
     assert by_metric["funded_ratio"].normalized_value == pytest.approx(0.80)
     assert by_metric["participant_count"].normalized_value == pytest.approx(21_408)
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        # Complete colon row followed by a numeric footer: neither line is joined.
+        (
+            ["Participant count: 21,408", "12"],
+            ["Participant count: 21,408", "12"],
+        ),
+        # Split row without year headers takes one value; the page number stays separate.
+        (
+            ["Participant count", "21,408", "12"],
+            ["Participant count  21,408", "12"],
+        ),
+        # Two year columns: the row takes two values, the footer stays separate.
+        (
+            ["FY2024", "FY2023", "Funded ratio", "80.0%", "78.0%", "12"],
+            ["FY2024  FY2023", "Funded ratio  80.0%  78.0%", "12"],
+        ),
+        (
+            ["Fiscal year 2024 2023", "Funded ratio", "80.0%", "78.0%", "12"],
+            ["Fiscal year 2024 2023", "Funded ratio  80.0%  78.0%", "12"],
+        ),
+    ],
+)
+def test_rejoin_split_rows_never_absorbs_numeric_footer(
+    lines: list[str], expected: list[str]
+) -> None:
+    assert _rejoin_split_label_value_lines(lines) == expected
+
+
+def test_colon_row_with_numeric_footer_keeps_metric_value() -> None:
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=_rejoin_split_label_value_lines(["Participant count: 21,408", "12"]),
+    )
+    assert [(row["label"], row["value"]) for row in rows] == [("Participant count", "21,408")]
