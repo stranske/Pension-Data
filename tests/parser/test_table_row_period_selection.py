@@ -13,6 +13,7 @@ from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from pension_data.extract.actuarial.metrics import extract_funded_and_actuarial_metrics
+from pension_data.normalize.financial_units import UnitScale
 from pension_data.ops.one_pdf_pilot import resolve_one_pdf_pilot_input, run_one_pdf_pilot
 from pension_data.parser import pdf_pipeline
 from pension_data.parser.doc_lineage_backend import DocLineagePages
@@ -305,12 +306,14 @@ def test_deliberate_break_collapsed_separators_ignore_target_year_yields_wrong_f
         page_number: int,
         lines: Sequence[str],
         target_year: str | None = None,
+        line_money_scales: Sequence[UnitScale | None] = (),
     ) -> list[dict[str, str]]:
         collapsed_lines = [" ".join(line.split()) for line in lines]
         return original_extract_table_rows(
             page_number=page_number,
             lines=collapsed_lines,
             target_year=None,
+            line_money_scales=line_money_scales,
         )
 
     monkeypatch.setattr(pdf_pipeline, "_extract_table_rows", broken_extract_table_rows)

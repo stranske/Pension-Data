@@ -18,12 +18,16 @@ from pension_data.db.models.funded_actuarial import (
     FundedActuarialMetricName,
 )
 from pension_data.extract.actuarial.metrics import (
+    TABLE_ROW_MONEY_SCALE_KEY,
     RawFundedActuarialInput,
     extract_funded_and_actuarial_metrics,
     extract_plan_period_year,
 )
 from pension_data.normalize.financial_units import UnitScale
-from pension_data.normalize.numeric_parsing import is_money_unit_heading
+from pension_data.normalize.numeric_parsing import (
+    detect_heading_money_scale,
+    is_money_unit_heading,
+)
 from pension_data.parser.hybrid_backend import (
     HybridBackendConfig,
     HybridBackendResult,
@@ -38,7 +42,15 @@ _PAGE_MARKER_PATTERN = re.compile(r"(?m)^\s*%%Page:\s*\d+\s+\d+\s*$")
 _TABLE_SPLIT_PATTERN = re.compile(r"\s{2,}|\|")
 _NON_PRINTABLE_PATTERN = re.compile(r"[^\x20-\x7E€£]")
 _VALUE_TOKEN_PATTERN = re.compile(
-    r"[-+]?(?:c\$|us\$|\$|€|£)?\d[\d,]*(?:\.\d+)?%?",
+    r"[-+]?(?:(?:cad|eur|gbp|usd)\s+|(?:c\$|us\$|\$|€|£)\s*)?\d[\d,]*(?:\.\d+)?%?",
+    re.IGNORECASE,
+)
+_LEADING_MONEY_UNIT_ANNOTATION_PATTERN = re.compile(
+    r"\s*(\([^()]*\)|in\s+(?:(?:thousand|million|billion)s\b|000(?:'?s)?(?![\w]|[,.]\d)))",
+    re.IGNORECASE,
+)
+_MONEY_CONTEXT_LINE_PATTERN = re.compile(
+    r"\b(?:dollars?|cad|eur|euros?|gbp|pounds?\s+sterling|usd)\b|c\$|us\$|€|£",
     re.IGNORECASE,
 )
 _YEAR_HEADER_PATTERN = re.compile(r"^(?:fy\s*)?(?P<year>(?:19|20)\d{2})$", re.IGNORECASE)
@@ -137,6 +149,7 @@ class ParserStageOutput:
     text_block_evidence_refs: tuple[str, ...]
     table_rows: tuple[dict[str, str], ...]
     stage_confidence: float
+    text_block_money_scales: tuple[UnitScale | None, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -280,6 +293,13 @@ def _looks_like_metric_label(label: str) -> bool:
     return any(hint in lowered for hint in _METRIC_HINTS)
 
 
+def _leading_money_unit_annotation(text: str) -> str:
+    match = _LEADING_MONEY_UNIT_ANNOTATION_PATTERN.match(text)
+    if match is not None and detect_heading_money_scale(match[1]) is not None:
+        return match[0]
+    return ""
+
+
 def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
     lowered = line.lower()
     if any(token in lowered for token in (" was ", " were ", " is ", " are ", " remained ")):
@@ -291,23 +311,75 @@ def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
         hint_index = lowered.find(hint)
         if hint_index == -1:
             continue
-        tail = line[hint_index + len(hint) :]
+        label_end = hint_index + len(hint)
+        # A label can carry its own unit. Skip the annotation when locating the value
+        # so digits in declarations such as "($000)" and "in 000s" stay out of the value.
+        label_end += len(_leading_money_unit_annotation(line[label_end:]))
+        tail = line[label_end:]
         value_match = _VALUE_TOKEN_PATTERN.search(tail)
         if value_match is None:
             continue
-        label = line[hint_index : hint_index + len(hint)]
+        label = line[hint_index:label_end]
         value = value_match.group(0)
+        suffix = tail[value_match.end() :]
         unit_match = re.match(
             r"\s*(million|billion|thousand|mn|bn)\b",
-            tail[value_match.end() :],
+            suffix,
             re.IGNORECASE,
         )
-        if unit_match is not None:
-            value += " " + unit_match.group(1)
+        unit = unit_match[1] if unit_match is not None else _leading_money_unit_annotation(suffix)
+        if unit:
+            value += f" {unit.strip()}"
         if "%" in tail[value_match.start() : value_match.end() + 4] and not value.endswith("%"):
             value += "%"
         return (label, value)
     return None
+
+
+def _has_metric_value(line: str) -> bool:
+    columns = _TABLE_SPLIT_PATTERN.split(line)
+    if len(columns) == 1:
+        columns = line.split(":", maxsplit=1)
+    if len(columns) == 1:
+        return _metric_like_row_from_line(line) is not None
+    label, *values = columns
+    return _looks_like_metric_label(label) and any(
+        _VALUE_TOKEN_PATTERN.match(
+            value.removeprefix(_leading_money_unit_annotation(value)).lstrip()
+        )
+        for value in values
+    )
+
+
+def _page_line_money_scales(lines: Sequence[str]) -> list[UnitScale | None]:
+    """Money unit declared by the table/section heading in scope for each line of a page.
+
+    A declaration ("(in thousands)", "Dollar amounts in millions", "($000)") applies to the
+    lines after it until the next declaration. Units in metric rows apply only to those rows.
+    Lines above the first declaration inherit it only when it is the page's sole declared
+    unit (a page-level note such as a footer). With conflicting declarations they stay unscoped.
+    """
+    scales: list[UnitScale | None] = []
+    current: UnitScale | None = None
+    declared: list[UnitScale] = []
+    previous_unmatched_line = ""
+    for line in lines:
+        heading_scale = detect_heading_money_scale(line)
+        if heading_scale is None and previous_unmatched_line:
+            # PDF text extraction can wrap the unit phrase itself onto a second line.
+            heading_scale = detect_heading_money_scale(f"{previous_unmatched_line} {line}")
+        if heading_scale is not None and _has_metric_value(line):
+            previous_unmatched_line = ""
+            scales.append(current)
+            continue
+        if heading_scale is not None:
+            current = heading_scale
+            declared.append(heading_scale)
+        previous_unmatched_line = line if heading_scale is None else ""
+        scales.append(current)
+    if declared and len(set(declared)) == 1:
+        return [scale or declared[0] for scale in scales]
+    return scales
 
 
 def _parse_year_header_token(token: str) -> str | None:
@@ -343,10 +415,11 @@ def _extract_table_rows(
     page_number: int,
     lines: Sequence[str],
     target_year: str | None = None,
+    line_money_scales: Sequence[UnitScale | None] = (),
 ) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
     active_year_headers: tuple[str, ...] = ()
-    for line in lines:
+    for line_index, line in enumerate(lines):
         split_segments = [
             _coerce_printable(segment) for segment in _TABLE_SPLIT_PATTERN.split(line)
         ]
@@ -442,6 +515,11 @@ def _extract_table_rows(
                 for year in active_year_headers:
                     if year not in year_value_map:
                         row[year] = ""
+        heading_scale = (
+            line_money_scales[line_index] if line_index < len(line_money_scales) else None
+        )
+        if heading_scale is not None:
+            row[TABLE_ROW_MONEY_SCALE_KEY] = heading_scale
         rows.append(row)
     return rows
 
@@ -454,18 +532,22 @@ def _extract_text_and_tables(
 ) -> ParserStageOutput:
     text_blocks: list[str] = []
     text_block_refs: list[str] = []
+    text_block_scales: list[UnitScale | None] = []
     table_rows: list[dict[str, str]] = []
 
     for page_number, page_text in enumerate(page_texts, start=1):
         lines = _extract_page_lines(page_text, preserve_column_spaces=True)
+        line_scales = _page_line_money_scales(lines)
         for line in lines:
             text_blocks.append(_coerce_printable(line))
             text_block_refs.append(f"p.{page_number}#text")
+        text_block_scales.extend(line_scales)
         table_rows.extend(
             _extract_table_rows(
                 page_number=page_number,
                 lines=lines,
                 target_year=target_year,
+                line_money_scales=line_scales,
             )
         )
 
@@ -474,6 +556,7 @@ def _extract_text_and_tables(
         text_block_evidence_refs=tuple(text_block_refs),
         table_rows=tuple(dict(row) for row in table_rows),
         stage_confidence=stage_confidence,
+        text_block_money_scales=tuple(text_block_scales),
     )
 
 
@@ -489,6 +572,8 @@ def _evaluate_stage(
         text_blocks=output.text_blocks,
         table_rows=tuple(dict(row) for row in output.table_rows),
         text_block_evidence_refs=output.text_block_evidence_refs,
+        text_block_money_scales=output.text_block_money_scales,
+        money_scales_are_page_scoped=True,
     )
     facts, _diagnostics = extract_funded_and_actuarial_metrics(
         plan_id="parser_probe",
@@ -567,16 +652,20 @@ def _build_doc_lineage_stage(input_payload: PDFParserInput) -> tuple[ParserStage
     target_year = extract_plan_period_year(input_payload.plan_period)
     text_blocks: list[str] = []
     refs: list[str] = []
+    scales: list[UnitScale | None] = []
     table_rows: list[dict[str, str]] = []
     for page_number, source_lines in document.page_lines:
         lines = _normalize_candidate_lines(source_lines, preserve_column_spaces=True)
+        line_scales = _page_line_money_scales(lines)
         text_blocks.extend(_coerce_printable(line) for line in lines)
         refs.extend(f"p.{page_number}#text" for _ in lines)
+        scales.extend(line_scales)
         table_rows.extend(
             _extract_table_rows(
                 page_number=page_number,
                 lines=lines,
                 target_year=target_year,
+                line_money_scales=line_scales,
             )
         )
     return (
@@ -585,36 +674,42 @@ def _build_doc_lineage_stage(input_payload: PDFParserInput) -> tuple[ParserStage
             text_block_evidence_refs=tuple(refs),
             table_rows=tuple(table_rows),
             stage_confidence=0.94,
+            text_block_money_scales=tuple(scales),
         ),
         document.pages_unreadable,
     )
 
 
-def _money_context_text_blocks(
+def _money_context_text_blocks[BlockMetadata](
     text_blocks: Sequence[str],
-    text_block_evidence_refs: Sequence[str],
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Keep heading lines that carry currency or magnitude scale for table-only parses."""
+    block_metadata: Sequence[BlockMetadata],
+) -> tuple[tuple[str, ...], tuple[BlockMetadata, ...]]:
+    """Keep currency headings and currency-bearing metric lines for table-only parses."""
     kept_blocks: list[str] = []
-    kept_refs: list[str] = []
-    for block, evidence_ref in zip(text_blocks, text_block_evidence_refs, strict=True):
-        if is_money_unit_heading(block):
+    kept_metadata: list[BlockMetadata] = []
+    for block, metadata in zip(text_blocks, block_metadata, strict=True):
+        has_currency = _MONEY_CONTEXT_LINE_PATTERN.search(block) is not None
+        # Magnitude-only headings are already represented by the row and block scales.
+        if (is_money_unit_heading(block) and (has_currency or "$" in block)) or (
+            has_currency and _looks_like_metric_label(block)
+        ):
             kept_blocks.append(block)
-            kept_refs.append(evidence_ref)
-    return tuple(kept_blocks), tuple(kept_refs)
+            kept_metadata.append(metadata)
+    return tuple(kept_blocks), tuple(kept_metadata)
 
 
 def _build_table_only_stage(input_payload: PDFParserInput) -> ParserStageOutput:
     full = _build_text_stage(input_payload)
-    context_blocks, context_refs = _money_context_text_blocks(
+    context_blocks, context_metadata = _money_context_text_blocks(
         full.text_blocks,
-        full.text_block_evidence_refs,
+        tuple(zip(full.text_block_evidence_refs, full.text_block_money_scales, strict=True)),
     )
     return ParserStageOutput(
         text_blocks=context_blocks,
-        text_block_evidence_refs=context_refs,
+        text_block_evidence_refs=tuple(ref for ref, _ in context_metadata),
         table_rows=full.table_rows,
         stage_confidence=0.91,
+        text_block_money_scales=tuple(scale for _, scale in context_metadata),
     )
 
 
@@ -625,6 +720,7 @@ def _build_text_only_stage(input_payload: PDFParserInput) -> ParserStageOutput:
         text_block_evidence_refs=full.text_block_evidence_refs,
         table_rows=(),
         stage_confidence=0.86,
+        text_block_money_scales=full.text_block_money_scales,
     )
 
 
