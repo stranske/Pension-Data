@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from importlib.util import find_spec
 from pathlib import Path
+from typing import Literal
+
+import pytest
 
 from pension_data.extract.actuarial.metrics import extract_funded_and_actuarial_metrics
 from pension_data.parser.hybrid_backend import (
@@ -503,3 +508,55 @@ def test_pdf_pipeline_fallback_decodes_winansi_euro_raw_and_octal() -> None:
             diag.code == "non_usd_currency" and diag.metric_name == metric_name
             for diag in diagnostics
         )
+
+
+_POSITIONED_FIXTURES = Path(__file__).parent / "fixtures"
+_DOC_LINEAGE_INSTALLED = find_spec("doc_lineage") is not None
+
+
+@pytest.mark.parametrize(
+    "fixture_name",
+    [
+        # Label at x=60, value at x=330 on the same y; pypdf 6.x plain mode splits each row.
+        "two_column_positioned.pdf",
+        # Label at x=40, FY2024 at x=400, FY2023 at x=500, with a split year header row.
+        "multi_column_wide_spacing.pdf",
+    ],
+)
+@pytest.mark.parametrize(
+    "parser_backend",
+    [
+        "legacy",
+        pytest.param(
+            "auto",
+            marks=pytest.mark.skipif(not _DOC_LINEAGE_INSTALLED, reason="doc_lineage extra"),
+        ),
+        pytest.param(
+            "doc-lineage",
+            marks=pytest.mark.skipif(not _DOC_LINEAGE_INSTALLED, reason="doc_lineage extra"),
+        ),
+    ],
+)
+def test_two_column_positioned_pdf_parses_under_pypdf(
+    fixture_name: str, parser_backend: Literal["auto", "doc-lineage", "legacy"]
+) -> None:
+    payload = replace(
+        _base_input(pdf_bytes=(_POSITIONED_FIXTURES / fixture_name).read_bytes()),
+        default_money_unit_scale="thousand_usd",
+        parser_backend=parser_backend,
+        plan_period="FY2024",
+    )
+    parser_result = parse_pdf_to_funded_input(payload)
+
+    expected_stage = "table_primary" if parser_backend == "legacy" else "doc_lineage"
+    assert parser_result.stage_name == expected_stage
+    assert parser_result.missing_metrics == ()
+    assert parser_result.raw is not None
+    facts, _diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="positioned",
+        plan_period="FY2024",
+        raw=parser_result.raw,
+    )
+    by_metric = {fact.metric_name: fact for fact in facts}
+    assert by_metric["funded_ratio"].normalized_value == pytest.approx(0.80)
+    assert by_metric["participant_count"].normalized_value == pytest.approx(21_408)

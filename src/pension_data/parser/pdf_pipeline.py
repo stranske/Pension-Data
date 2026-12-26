@@ -419,6 +419,58 @@ def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
     return None
 
 
+def _is_split_value_line(line: str) -> bool:
+    cell = line.strip()
+    if _YEAR_HEADER_PATTERN.fullmatch(cell) is not None:
+        return False
+    return _looks_like_table_value_cell(cell) or _looks_like_table_placeholder_cell(cell)
+
+
+def _is_split_label_line(line: str) -> bool:
+    label = line.strip()
+    if not label or not _looks_like_metric_label(label):
+        return False
+    if _looks_like_prose_table_label(label):
+        return False
+    return not any(
+        _looks_like_table_value_cell(cell) for cell in _TABLE_SPLIT_PATTERN.split(label)[1:]
+    )
+
+
+def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
+    """Rejoin table rows that pypdf 6.x+ plain extraction splits into one cell per line.
+
+    Same-row cells at distant x positions (label at x=60, value at x=330) come back as
+    ``"Funded ratio\\n80.0%"``; join a metric label with the value-only lines that follow it,
+    and join runs of bare year lines back into one column-header line.
+    """
+    rejoined: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        index += 1
+        if _parse_year_header_token(line) is not None:
+            years = [line.strip()]
+            while index < len(lines) and _parse_year_header_token(lines[index]) is not None:
+                years.append(lines[index].strip())
+                index += 1
+            rejoined.append("  ".join(years))
+            continue
+        if not _is_split_label_line(line):
+            rejoined.append(line)
+            continue
+        values: list[str] = []
+        while index < len(lines) and _is_split_value_line(lines[index]):
+            values.append(lines[index].strip())
+            index += 1
+        if any(_looks_like_table_value_cell(value) for value in values):
+            rejoined.append("  ".join([line.strip(), *values]))
+        else:
+            rejoined.append(line)
+            rejoined.extend(values)
+    return rejoined
+
+
 def _parse_year_header_token(token: str) -> str | None:
     match = _YEAR_HEADER_PATTERN.fullmatch(token.strip())
     if match is None:
@@ -686,7 +738,10 @@ def _build_text_stage(input_payload: PDFParserInput) -> ParserStageOutput:
     page_texts: tuple[str, ...] = ()
     try:
         reader = PdfReader(BytesIO(input_payload.pdf_bytes), strict=False)
-        page_texts = tuple(page.extract_text() or "" for page in reader.pages)
+        page_texts = tuple(
+            "\n".join(_rejoin_split_label_value_lines((page.extract_text() or "").splitlines()))
+            for page in reader.pages
+        )
     except Exception:  # noqa: BLE001 - decoding/parsing errors should fall through to fallback path
         page_texts = ()
 
@@ -728,7 +783,9 @@ def _build_doc_lineage_stage(input_payload: PDFParserInput) -> tuple[ParserStage
     refs: list[str] = []
     table_rows: list[dict[str, str]] = []
     for page_number, source_lines in document.page_lines:
-        lines = _normalize_candidate_lines(source_lines, preserve_column_spaces=True)
+        lines = _normalize_candidate_lines(
+            _rejoin_split_label_value_lines(source_lines), preserve_column_spaces=True
+        )
         text_blocks.extend(_coerce_printable(line) for line in lines)
         refs.extend(f"p.{page_number}#text" for _ in lines)
         table_rows.extend(
