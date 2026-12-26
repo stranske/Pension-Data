@@ -200,10 +200,12 @@ def test_canadian_dollar_metrics_preserve_cad_unit_and_emit_warning() -> None:
     assert aal.normalized_unit == "cad"
     assert aal.as_reported_unit == "thousand_cad"
     assert aal.normalized_value == 900_000_000.0
-    assert any(
-        diagnostic.code == "non_usd_currency" and diagnostic.metric_name == "aal_usd"
+    cad_diagnostic = next(
+        diagnostic
         for diagnostic in diagnostics
+        if diagnostic.code == "non_usd_currency" and diagnostic.metric_name == "aal_usd"
     )
+    assert cad_diagnostic.severity == "warning"
 
     eur_facts, eur_diagnostics = extract_funded_and_actuarial_metrics(
         plan_id="p",

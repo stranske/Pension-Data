@@ -336,6 +336,8 @@ def test_is_money_unit_heading_rejects_metric_lines_and_keeps_prefixed_headings(
         "All amounts in thousands of Canadian dollars",
         "Note 4: Amounts in thousands of Canadian dollars",
         "Amounts in thousands as of June 30, 2024",
+        "Amounts in thousands as of 30 June 2024",
+        "Amounts in thousands as of 2024-06-30",
         "($000s)",
     ):
         assert is_money_unit_heading(heading), f"expected heading match for {heading!r}"
