@@ -30,6 +30,7 @@ from pension_data.parser.hybrid_backend import (
     ParserBackend,
     run_hybrid_table_extraction,
 )
+from pension_data.parser.pdf_text_line_recovery import extract_pypdf_page_text
 
 _TEXT_TOKEN_PATTERN = re.compile(r"\((?P<token>(?:\\(?:\r\n|[\r\n]|.)|[^\\)])+)\)\s*Tj")
 _TEXT_ARRAY_PATTERN = re.compile(r"\[(?P<array>(?:\\.|[^\]])*)\]\s*TJ", re.DOTALL)
@@ -527,7 +528,7 @@ def _build_text_stage(input_payload: PDFParserInput) -> ParserStageOutput:
     page_texts: tuple[str, ...] = ()
     try:
         reader = PdfReader(BytesIO(input_payload.pdf_bytes), strict=False)
-        page_texts = tuple(page.extract_text() or "" for page in reader.pages)
+        page_texts = tuple(extract_pypdf_page_text(page) for page in reader.pages)
     except Exception:  # noqa: BLE001 - decoding/parsing errors should fall through to fallback path
         page_texts = ()
 

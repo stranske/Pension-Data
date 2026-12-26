@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
 
+import pytest
+from pypdf import PdfReader, PdfWriter
+
+from pension_data.db.models.funded_actuarial import FUNDED_ACTUARIAL_REQUIRED_METRICS
 from pension_data.extract.actuarial.metrics import extract_funded_and_actuarial_metrics
 from pension_data.parser.hybrid_backend import (
     BackendMetricValue,
@@ -13,6 +19,7 @@ from pension_data.parser.hybrid_backend import (
 from pension_data.parser.pdf_pipeline import (
     ParserStageOutput,
     PDFParserInput,
+    _build_text_stage,
     parse_pdf_to_funded_input,
 )
 
@@ -364,6 +371,90 @@ def test_table_primary_decodes_pdf_string_escape_sequences() -> None:
     assert any("funded ratio" in text for text in lowered)
     assert any("ava" in text for text in lowered)
     assert any("participant count" in text for text in lowered)
+
+
+TWO_COLUMN_POSITIONED_FIXTURE = (
+    Path(__file__).parent / "fixtures" / "two_column_positioned_metrics.pdf"
+)
+
+# Page 1: label x=60, value x=330. Page 2: wider spacing with label x=40, value x=400.
+_TWO_COLUMN_SPACING_VARIANTS: tuple[tuple[str, int], ...] = (
+    ("x60_x330", 0),
+    ("x40_x400", 1),
+)
+
+
+def _single_page_pdf_bytes(fixture_path: Path, page_index: int) -> bytes:
+    reader = PdfReader(fixture_path)
+    writer = PdfWriter()
+    writer.add_page(reader.pages[page_index])
+    buffer = BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(("variant_name", "page_index"), _TWO_COLUMN_SPACING_VARIANTS)
+def test_build_text_stage_joins_two_column_fixture_rows(variant_name: str, page_index: int) -> None:
+    """_build_text_stage must merge positioned label/value columns into one line."""
+    del variant_name
+    pdf_bytes = _single_page_pdf_bytes(TWO_COLUMN_POSITIONED_FIXTURE, page_index)
+    stage = _build_text_stage(_base_input(pdf_bytes=pdf_bytes))
+    joined = "\n".join(stage.text_blocks).lower()
+    assert "funded ratio" in joined and "80.0%" in joined
+    assert "participant count" in joined and "132000" in joined
+
+
+def _assert_two_column_pdf_parses(pdf_bytes: bytes) -> None:
+    base = _base_input(pdf_bytes=pdf_bytes)
+
+    legacy_result = parse_pdf_to_funded_input(base)
+    assert legacy_result.escalation_required is False
+    assert legacy_result.missing_metrics == ()
+
+    auto_result = parse_pdf_to_funded_input(replace(base, parser_backend="auto"))
+    assert auto_result.escalation_required is False
+    assert auto_result.missing_metrics == ()
+    assert auto_result.stage_name == "doc_lineage"
+
+    doc_lineage_result = parse_pdf_to_funded_input(replace(base, parser_backend="doc-lineage"))
+    assert doc_lineage_result.stage_name == "doc_lineage"
+    assert doc_lineage_result.missing_metrics == ()
+
+
+@pytest.mark.parametrize(("variant_name", "page_index"), _TWO_COLUMN_SPACING_VARIANTS)
+def test_two_column_positioned_pdf_parses_under_pypdf(variant_name: str, page_index: int) -> None:
+    """Positioned drawString tables must keep label/value pairs on one logical row."""
+    del variant_name  # human-readable id for failure output
+    pytest.importorskip("doc_lineage")
+    pdf_bytes = _single_page_pdf_bytes(TWO_COLUMN_POSITIONED_FIXTURE, page_index)
+    _assert_two_column_pdf_parses(pdf_bytes)
+
+
+def test_two_column_positioned_pdf_parses_combined_fixture() -> None:
+    pytest.importorskip("doc_lineage")
+    _assert_two_column_pdf_parses(TWO_COLUMN_POSITIONED_FIXTURE.read_bytes())
+
+
+@pytest.mark.parametrize(("variant_name", "page_index"), _TWO_COLUMN_SPACING_VARIANTS)
+def test_two_column_positioned_pdf_plain_extract_text_misses_all_metrics(
+    monkeypatch: pytest.MonkeyPatch,
+    variant_name: str,
+    page_index: int,
+) -> None:
+    """Plain pypdf column splits must not parse until line recovery runs (pypdf 6.x guard)."""
+    del variant_name
+    pytest.importorskip("doc_lineage")
+    from pension_data.parser import pdf_pipeline as pdf_pipeline_module
+
+    monkeypatch.setattr(
+        pdf_pipeline_module,
+        "extract_pypdf_page_text",
+        lambda page: page.extract_text() or "",
+    )
+    pdf_bytes = _single_page_pdf_bytes(TWO_COLUMN_POSITIONED_FIXTURE, page_index)
+    result = parse_pdf_to_funded_input(_base_input(pdf_bytes=pdf_bytes))
+    assert len(FUNDED_ACTUARIAL_REQUIRED_METRICS) == 7
+    assert result.missing_metrics == FUNDED_ACTUARIAL_REQUIRED_METRICS
 
 
 def test_table_primary_decodes_pdf_crlf_line_continuation_escape() -> None:
