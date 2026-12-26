@@ -335,18 +335,29 @@ def _ends_with_sentence_punctuation(text: str) -> bool:
     return _ABBREVIATION_ENDING_PATTERN.search(stripped) is None
 
 
-def _looks_like_prose_line(line: str) -> bool:
+def _has_sentence_boundary(line: str) -> bool:
+    for match in _SENTENCE_SPLIT_PATTERN.finditer(line):
+        boundary_index = match.start()
+        if line[boundary_index] == "." and (
+            _ABBREVIATION_ENDING_PATTERN.search(line[: boundary_index + 1]) is not None
+        ):
+            continue
+        return True
+    return False
+
+
+def _looks_like_prose_line(line: str, check_word_limit: bool = True) -> bool:
     if _PROSE_INDICATOR_PATTERN.search(line):
         return True
-    if _SENTENCE_SPLIT_PATTERN.search(line):
+    if _has_sentence_boundary(line):
         return True
     if _ends_with_sentence_punctuation(line):
         return True
-    return len(line.split()) > 16
+    return check_word_limit and len(line.split()) > 16
 
 
-def _looks_like_prose_table_label(label: str) -> bool:
-    if _looks_like_prose_line(label):
+def _looks_like_prose_table_label(label: str, check_word_limit: bool = True) -> bool:
+    if _looks_like_prose_line(label, check_word_limit=check_word_limit):
         return True
     if _STANDALONE_PAREN_VALUE_PATTERN.search(label) is not None:
         return True
@@ -470,7 +481,7 @@ def _extract_table_rows(
             if use_pipe_position:
                 non_empty_pipe_cells = [column.strip() for column in columns[1:] if column.strip()]
                 is_valid_table_row = not _looks_like_prose_table_label(
-                    label_candidate
+                    label_candidate, check_word_limit=False
                 ) and _has_valid_table_value_cells(non_empty_pipe_cells)
             else:
                 allow_inline_years = not active_year_headers or (
@@ -483,7 +494,7 @@ def _extract_table_rows(
                     else:
                         value_columns.append(column)
                 is_valid_table_row = not _looks_like_prose_table_label(
-                    label_candidate
+                    label_candidate, check_word_limit=False
                 ) and _has_valid_table_value_cells(value_columns)
 
             if is_valid_table_row:
@@ -530,7 +541,7 @@ def _extract_table_rows(
         elif (
             len(columns) >= 2
             and active_year_headers
-            and not _looks_like_prose_table_label(label_candidate)
+            and not _looks_like_prose_table_label(label_candidate, check_word_limit=False)
             and _has_valid_table_value_cells(
                 [column.strip() for column in columns[1:] if column.strip()]
                 if use_pipe_position

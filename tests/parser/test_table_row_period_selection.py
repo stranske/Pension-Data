@@ -780,3 +780,38 @@ def test_wide_ten_year_schedule_rows_are_not_rejected_as_prose() -> None:
     assert rows[1]["value"] == "81.0%"
     assert rows[1]["2023"] == "77.0%"
     assert rows[1]["2024"] == "81.0%"
+
+
+@pytest.mark.parametrize(
+    "aal_label",
+    [
+        "AAL (U.S. Dollars)",
+        (
+            "Actuarial accrued liability for active members and beneficiaries including"
+            " inactive members entitled to benefits not yet payable"
+        ),
+    ],
+    ids=["internal-abbreviation", "label-over-16-words"],
+)
+def test_structured_aal_row_keeps_descending_year_headers_for_funded_ratio(
+    aal_label: str,
+) -> None:
+    """Abbreviated or long metric labels with table values keep the year headers active."""
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=[
+            "Fiscal year   2024   2023",
+            f"{aal_label}   $500,000   $480,000",
+            "Funded ratio   81.0%   77.0%",
+        ],
+        target_year="2024",
+    )
+    assert len(rows) == 2
+    assert rows[0]["label"] == aal_label
+    assert rows[0]["value"] == "$500,000"
+    assert rows[0]["2024"] == "$500,000"
+    assert rows[0]["2023"] == "$480,000"
+    assert rows[1]["label"] == "Funded ratio"
+    assert rows[1]["value"] == "81.0%"
+    assert rows[1]["2024"] == "81.0%"
+    assert rows[1]["2023"] == "77.0%"
