@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from pension_data.extract.actuarial.metrics import (
     PARSER_VERSION,
     RawFundedActuarialInput,
@@ -216,6 +218,38 @@ def test_table_row_label_unit_outranks_carried_heading_scale() -> None:
     # An unrecognized carried scale is ignored rather than trusted.
     assert metrics["ava_usd"].as_reported_unit == "million_usd"
     assert _unit_assumed(diagnostics) == {"ava_usd"}
+
+
+@pytest.mark.parametrize(
+    ("label", "value", "expected_unit", "expected_normalized"),
+    [
+        ("AAL ($mm)", "$612", "million_usd", 612_000_000.0),
+        ("AAL ($bn)", "$1.2", "billion_usd", 1_200_000_000.0),
+        # "457(k)" names a plan type, not a unit: the carried heading scale applies.
+        ("AAL 457(k) plan", "$612", "thousand_usd", 612_000.0),
+    ],
+)
+def test_table_row_abbreviated_label_unit_outranks_carried_heading_scale(
+    label: str, value: str, expected_unit: str, expected_normalized: float
+) -> None:
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_scaled_raw(
+            table_rows=(
+                {
+                    "label": label,
+                    "value": value,
+                    "evidence_ref": "p.3#table",
+                    "money_unit_scale": "thousand_usd",
+                },
+            ),
+        ),
+    )
+    metrics = {item.metric_name: item for item in facts}
+    assert metrics["aal_usd"].as_reported_unit == expected_unit
+    assert metrics["aal_usd"].normalized_value == expected_normalized
+    assert _unit_assumed(diagnostics) == set()
 
 
 def test_alias_with_no_value_does_not_steal_next_sentence_number() -> None:

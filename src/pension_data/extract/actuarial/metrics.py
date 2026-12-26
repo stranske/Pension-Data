@@ -165,6 +165,7 @@ def _resolve_money_scale(
     fallback_money_scale: UnitScale,
     currency_context: str = "",
     row_context: str = "",
+    row_label_money_scale: UnitScale | None = None,
 ) -> tuple[UnitScale, MoneyScaleSource]:
     """Resolve scale as (1) row/cell explicit unit, (2) heading unit, (3) fallback.
 
@@ -174,7 +175,11 @@ def _resolve_money_scale(
     """
     tier: UnitScale
     source: MoneyScaleSource
-    explicit = _explicit_money_scale(raw_text) or _detect_heading_money_scale(row_context)
+    explicit = (
+        _explicit_money_scale(raw_text)
+        or row_label_money_scale
+        or _detect_heading_money_scale(row_context)
+    )
     if explicit is not None:
         tier, source = explicit, "explicit"
     elif heading_money_scale is not None:
@@ -187,6 +192,19 @@ def _resolve_money_scale(
         hint=raw_text,
     )
     return replace_unit_scale_currency(tier, currency=currency), source
+
+
+_PLAN_TYPE_K_PATTERN = re.compile(r"\d+\s*\(k\)", re.IGNORECASE)
+
+
+def _table_row_label_money_scale(label: str) -> UnitScale | None:
+    """Unit a table row's label states, including abbreviations such as "($mm)" or "($bn)".
+
+    Plan-type names such as "457(k)" are not units and are ignored.
+    """
+    return _explicit_money_scale(_PLAN_TYPE_K_PATTERN.sub(" ", label)) or (
+        _detect_heading_money_scale(label)
+    )
 
 
 def _document_heading_money_scale(text_blocks: tuple[str, ...]) -> UnitScale | None:
@@ -215,6 +233,7 @@ def _normalize_metric_value(
     heading_money_scale: UnitScale | None = None,
     unit_context: str = "",
     row_context: str = "",
+    row_label_money_scale: UnitScale | None = None,
 ) -> tuple[float, float, str, str, MoneyScaleSource | None]:
     lowered = raw_text.lower()
     if metric_kind == "money":
@@ -224,6 +243,7 @@ def _normalize_metric_value(
             fallback_money_scale=fallback_money_scale,
             currency_context=unit_context,
             row_context=row_context,
+            row_label_money_scale=row_label_money_scale,
         )
         normalized = normalize_money_to_usd(raw_value, unit_scale=scale)
         if normalized is None:
@@ -351,6 +371,7 @@ def _find_candidate_in_table_row(
         heading_money_scale=heading_money_scale,
         unit_context=unit_context,
         row_context=label,
+        row_label_money_scale=_table_row_label_money_scale(label),
     )
     evidence_ref = table_evidence_ref(row.get("evidence_ref"))
     return _CandidateMetric(

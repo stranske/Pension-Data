@@ -614,6 +614,27 @@ def test_single_space_row_uses_value_after_thousands_shorthand(unit: bytes) -> N
     assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
 
 
+def test_heading_row_level_unit_does_not_rescope_following_rows() -> None:
+    # A unit declared in a metric row's label applies to that row only; the next unitless
+    # row keeps the page heading's unit.
+    pdf = _units_pdf(b"(in millions)", b"AAL ($ in thousands)  $612,345", b"AVA  $510")
+
+    parser_result = parse_pdf_to_funded_input(_base_input(pdf_bytes=pdf))
+    assert parser_result.stage_name == "table_primary"
+    assert parser_result.raw is not None
+    assert _table_value(parser_result.raw.table_rows, "AVA")["money_unit_scale"] == "million_usd"
+
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p", plan_period="FY2024", raw=parser_result.raw
+    )
+    metrics = {item.metric_name: item for item in facts}
+    assert metrics["aal_usd"].as_reported_unit == "thousand_usd"
+    assert metrics["aal_usd"].normalized_value == 612_345_000.0
+    assert metrics["ava_usd"].as_reported_unit == "million_usd"
+    assert metrics["ava_usd"].normalized_value == 510_000_000.0
+    assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
+
+
 def test_sole_page_declaration_scopes_lines_above_it() -> None:
     # A page-level note printed below the figures (e.g. a footer) still scopes the page.
     pdf = _units_pdf(b"AAL $612,345", b"AVA $510,000", b"Dollar amounts in thousands")
