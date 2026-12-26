@@ -7,6 +7,7 @@ from typing import Any, cast
 
 import pytest
 
+from pension_data.ops.foundation import _build_discovery_records
 from pension_data.sources.discovery import classify_official_resolution, discovery_resolution_rows
 from pension_data.sources.schema import SourceMapRecord
 from pension_data.sources.validate import (
@@ -162,6 +163,115 @@ def test_validate_source_map_record_rejects_observed_identity_without_wrong_plan
     assert "observed_plan_identity is only valid when mismatch_reason is wrong_plan" in "\n".join(
         errors
     )
+
+
+def test_matching_and_missing_observations_without_other_errors_stay_unchanged() -> None:
+    missing_observation = replace(
+        _valid_record(),
+        observed_plan_identity=None,
+        mismatch_reason=None,
+    )
+    assert validate_source_map_record(missing_observation) == []
+
+    unnormalized_matching = replace(
+        _valid_record(),
+        expected_plan_identity="CA-PERS",
+        observed_plan_identity="CA-PERS",
+        mismatch_reason=None,
+    )
+    assert validate_source_map_record(unnormalized_matching) == [
+        "observed_plan_identity is only valid when mismatch_reason is wrong_plan"
+    ]
+
+    records = _build_discovery_records(
+        fixture={
+            "discovered_records": [
+                {
+                    "plan_id": "CA-PERS",
+                    "plan_period": "FY2024",
+                    "cohort": "state",
+                    "source_url": "https://reports.ca.gov/pensions/ca-pers-fy2024.pdf",
+                    "source_authority_tier": "official",
+                    "official_resolution_state": "available_official",
+                    "expected_plan_identity": "CA-PERS",
+                    "observed_plan_identity": "CA-PERS",
+                    "mismatch_reason": None,
+                },
+                {
+                    "plan_id": "TX-ERS",
+                    "plan_period": "FY2024",
+                    "cohort": "state",
+                    "source_url": "https://ers.texas.gov/reports/tx-ers-fy2024.pdf",
+                    "source_authority_tier": "official-mirror",
+                    "official_resolution_state": "available_official",
+                    "expected_plan_identity": "TX-ERS",
+                    "observed_plan_identity": None,
+                    "mismatch_reason": None,
+                },
+            ]
+        },
+        allowed_domains_by_plan={
+            "CA-PERS": ("reports.ca.gov",),
+            "TX-ERS": ("ers.texas.gov",),
+        },
+        registry_plan_ids={"CA-PERS", "TX-ERS"},
+    )
+    assert len(records) == 2
+    for record in records:
+        assert record.mismatch_reason is None
+        assert record.observed_plan_identity is None
+        assert validate_source_map_record(record) == []
+
+
+def test_build_discovery_records_normalizes_matching_identity_with_explicit_mismatch_reasons() -> (
+    None
+):
+    records = _build_discovery_records(
+        fixture={
+            "discovered_records": [
+                {
+                    "plan_id": "CA-PERS",
+                    "plan_period": "FY2024",
+                    "cohort": "state",
+                    "source_url": "https://reports.ca.gov/pensions/ca-pers-fy2024-stale.pdf",
+                    "source_authority_tier": "official",
+                    "official_resolution_state": "available_official",
+                    "expected_plan_identity": "CA-PERS",
+                    "observed_plan_identity": "CA-PERS",
+                    "mismatch_reason": "stale_period",
+                },
+                {
+                    "plan_id": "TX-ERS",
+                    "plan_period": "FY2024",
+                    "cohort": "state",
+                    "source_url": "https://ers.texas.gov/reports/tx-ers-fy2024-wrong-plan.pdf",
+                    "source_authority_tier": "official-mirror",
+                    "official_resolution_state": "available_official",
+                    "expected_plan_identity": "TX-ERS",
+                    "observed_plan_identity": "TX-ERS",
+                    "mismatch_reason": "wrong_plan",
+                },
+            ]
+        },
+        allowed_domains_by_plan={
+            "CA-PERS": ("reports.ca.gov",),
+            "TX-ERS": ("ers.texas.gov",),
+        },
+        registry_plan_ids={"CA-PERS", "TX-ERS"},
+    )
+    records_by_plan = {record.plan_id: record for record in records}
+
+    stale_record = records_by_plan["CA-PERS"]
+    assert stale_record.observed_plan_identity is None
+    assert stale_record.mismatch_reason == "stale_period"
+    assert validate_source_map_record(stale_record) == []
+
+    wrong_plan_record = records_by_plan["TX-ERS"]
+    assert wrong_plan_record.observed_plan_identity == "TX-ERS"
+    assert wrong_plan_record.mismatch_reason == "wrong_plan"
+    assert validate_source_map_record(wrong_plan_record) == [
+        "wrong_plan mismatch requires different expected/observed identities"
+    ]
 
 
 def test_validate_source_map_record_requires_stale_period_to_use_available_official() -> None:
