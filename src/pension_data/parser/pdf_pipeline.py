@@ -466,6 +466,22 @@ def _is_split_label_line(line: str) -> bool:
     )
 
 
+def _is_split_footer_line(line: str, *, first_value: str, is_last_line: bool) -> bool:
+    """Whether a bare integer after a row's first value is a page number or footer.
+
+    Applies only once a multi-year row has a value: a bare small integer on the page's last
+    line is a page number, and a bare integer is not a second year-column value when the first
+    value is currency or a percent (``$1.2``, ``80.0%``), or is comma-grouped (``21,408``)
+    while the integer has four digits and so would have been grouped too.
+    """
+    cell = line.strip()
+    if re.fullmatch(r"\d{1,4}", cell) is None:
+        return False
+    if is_last_line or re.search(r"[$%]", first_value) is not None:
+        return True
+    return "," in first_value and len(cell) == 4
+
+
 def _year_header_column_count(line: str) -> int | None:
     """Return the year-column count of a header line such as ``Fiscal year  2024  2023``."""
     tokens = re.sub(r"(?i)\bfy\s+", "FY", line).split()
@@ -513,7 +529,15 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
             continue
         values: list[str] = []
         while (
-            index < len(lines) and len(values) < column_count and _is_split_value_line(lines[index])
+            index < len(lines)
+            and len(values) < column_count
+            and _is_split_value_line(lines[index])
+            and not (
+                values
+                and _is_split_footer_line(
+                    lines[index], first_value=values[0], is_last_line=index == len(lines) - 1
+                )
+            )
         ):
             values.append(lines[index].strip())
             index += 1

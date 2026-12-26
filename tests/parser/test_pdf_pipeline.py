@@ -878,6 +878,11 @@ def test_two_column_positioned_pdf_parses_under_pypdf(
             ["Fiscal year 2024 2023", "Funded ratio", "80.0%", "78.0%", "12"],
             ["Fiscal year 2024 2023", "Funded ratio  80.0%  78.0%", "12"],
         ),
+        # Two year columns but only one value on the row: the page number stays separate.
+        (
+            ["2023", "2024", "Participant count", "21,408", "12"],
+            ["2023  2024", "Participant count  21,408", "12"],
+        ),
     ],
 )
 def test_rejoin_split_rows_never_absorbs_numeric_footer(
