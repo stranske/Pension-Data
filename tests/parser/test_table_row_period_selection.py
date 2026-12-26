@@ -409,6 +409,16 @@ def test_pipe_row_blank_leading_value_cell_does_not_shift_year(tmp_path: Path) -
         if fact.metric_name == "funded_ratio" and fact.extraction_method == "table_lookup"
     ]
     assert table_lookup_2024 == []
+    # #1151 guard: no path (table or collapsed text block such as "Funded ratio | | 77.0%")
+    # may assign the FY2023 value to FY2024.
+    stale_2024 = [
+        (fact.metric_name, fact.extraction_method, fact.normalized_value)
+        for fact in facts_2024
+        if (fact.metric_name == "funded_ratio" and fact.normalized_value == pytest.approx(0.77))
+        or (fact.metric_name == "aal_usd" and fact.normalized_value == pytest.approx(480_000_000.0))
+    ]
+    assert stale_2024 == []
+    assert not any(fact.metric_name == "funded_ratio" for fact in facts_2024)
 
     facts_2023, _ = extract_funded_and_actuarial_metrics(
         plan_id="T",
@@ -425,6 +435,28 @@ def test_pipe_row_blank_leading_value_cell_does_not_shift_year(tmp_path: Path) -
     )
     assert funded_from_table is not None
     assert funded_from_table.normalized_value == pytest.approx(0.77)
+
+
+def test_pipe_row_blank_cell_with_extra_spaces_keeps_position() -> None:
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=[
+            "Fiscal year | 2024 | 2023",
+            "Funded ratio |   | 77.0%",
+        ],
+        target_year="2024",
+    )
+    assert rows == []
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=[
+            "Fiscal year | 2024 | 2023",
+            "Funded ratio |   | 77.0%",
+        ],
+    )
+    assert len(rows) == 1
+    assert rows[0]["2023"] == "77.0%"
+    assert rows[0]["2024"] == ""
 
 
 def test_multiline_header_incomplete_row_does_not_invent_missing_year_and_resets_after_text() -> (
