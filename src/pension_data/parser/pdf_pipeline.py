@@ -134,6 +134,11 @@ _COUNT_METRIC_HINTS: frozenset[str] = frozenset(
     }
 )
 _METRIC_ROW_VALUE_PREFIX_PATTERN = re.compile(r"^(?:[\s:|]|\([^()]*\))*")
+_METRIC_ROW_GLUED_UNIT_SUFFIX_PATTERN = re.compile(
+    r"^(?:million|billion|thousand|mn|bn|mm|m|b|k|percent|pct|usd|cad|eur|gbp)(?![a-zA-Z])",
+    re.IGNORECASE,
+)
+_METRIC_ROW_DATE_OR_RANGE_SUFFIX_PATTERN = re.compile(r"^(?:/\d|-\d)")
 
 
 def _decode_pdf_string_token(token: str) -> str:
@@ -444,6 +449,17 @@ def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
         label = line[hint_index:label_end]
         value = value_match.group(0)
         suffix = tail[value_match.end() :]
+        if (
+            not value.endswith("%")
+            and _METRIC_ROW_DATE_OR_RANGE_SUFFIX_PATTERN.match(suffix) is not None
+        ):
+            continue
+        if (
+            suffix
+            and suffix[0].isalpha()
+            and _METRIC_ROW_GLUED_UNIT_SUFFIX_PATTERN.match(suffix) is None
+        ):
+            continue
         unit_match = re.match(
             r"\s*(million|billion|thousand|mn|bn)\b",
             suffix,
@@ -630,7 +646,7 @@ def _is_first_split_value_footer(
         if not _is_split_footer_line(
             candidate,
             first_value=cur_hint,
-            is_last_line=False,
+            is_last_line=True,
             column_count=column_count,
         ):
             return False

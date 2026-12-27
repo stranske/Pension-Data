@@ -985,6 +985,34 @@ def test_two_column_positioned_pdf_parses_under_pypdf(
             ["Participant count", "12", "AVA: 2024"],
             ["Participant count", "12", "AVA: 2024"],
         ),
+        (
+            ["Participant count", "12", "Funded Ratio 12/31/2024"],
+            ["Participant count", "12", "Funded Ratio 12/31/2024"],
+        ),
+        (
+            ["Participant count", "12", "Funded Ratio: 12/31/2024"],
+            ["Participant count", "12", "Funded Ratio: 12/31/2024"],
+        ),
+        (
+            ["Participant count", "12", "Funded Ratio 06-30-2024"],
+            ["Participant count", "12", "Funded Ratio 06-30-2024"],
+        ),
+        (
+            ["Participant count", "12", "Funded Ratio 12th Annual Report"],
+            ["Participant count", "12", "Funded Ratio 12th Annual Report"],
+        ),
+        (
+            ["2023", "2024", "Participant count", "12", "Cavanaugh Macdonald Consulting"],
+            ["2023  2024", "Participant count", "12", "Cavanaugh Macdonald Consulting"],
+        ),
+        (
+            ["2023", "2024", "Participant count", "12", "Funded Ratio Summary"],
+            ["2023  2024", "Participant count", "12", "Funded Ratio Summary"],
+        ),
+        (
+            ["2023", "2024", "Participant count", "12", "Annual report"],
+            ["2023  2024", "Participant count", "12", "Annual report"],
+        ),
         # Empty split row: page number before prose must not join onto the label (#1181).
         (
             ["Participant count", "12", "Annual report"],
@@ -1413,6 +1441,9 @@ def test_issue_1181_empty_participant_row_footer_before_prose_escalates(
         "AVA 2024",
         "Schedule of AAL | 2024",
         "Actuarial Value of Assets 2024",
+        "Funded Ratio 12/31/2024",
+        "Actuarial Value of Assets 6/30/2024",
+        "Funded Ratio 12th Annual Report",
     ],
 )
 def test_issue_1192_blank_participant_row_with_page_number_and_running_footer_escalates(
