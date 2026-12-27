@@ -628,6 +628,18 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
                     is_last_line=candidate_is_last_line,
                     column_count=column_count,
                 )
+            elif (
+                index + 1 < len(lines)
+                and not _is_split_value_line(lines[index + 1])
+                and _is_split_footer_line(
+                    lines[index],
+                    first_value=first_value_hint,
+                    is_last_line=False,
+                    column_count=column_count,
+                )
+            ):
+                # Empty split-row value with only a page number before non-table prose (#1181).
+                skip_as_footer = True
             if skip_as_footer:
                 break
             values.append(lines[index].strip())

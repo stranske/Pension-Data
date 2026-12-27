@@ -931,6 +931,11 @@ def test_two_column_positioned_pdf_parses_under_pypdf(
             ["Participant count", "12", "12", "   "],
             ["Participant count  12", "12", "   "],
         ),
+        # Empty split row: page number before prose must not join onto the label (#1181).
+        (
+            ["Participant count", "12", "Annual report"],
+            ["Participant count", "12", "Annual report"],
+        ),
         (
             ["2023", "2024", "Participant count", "12"],
             ["2023  2024", "Participant count", "12"],
@@ -1220,6 +1225,22 @@ def test_participant_count_footer_genuine_split_row_still_emits_twelve() -> None
     )
     participant = next(fact for fact in facts if fact.metric_name == "participant_count")
     assert participant.normalized_value == pytest.approx(12)
+
+
+@pytest.mark.parametrize("trailing_prose", [None, "Annual report"])
+def test_issue_1181_empty_participant_row_footer_before_prose_escalates(
+    trailing_prose: str | None,
+) -> None:
+    """Gemini advisory (#1181): missing split-row value must not absorb a page footer before prose."""
+    payload = replace(
+        _base_input(
+            pdf_bytes=_build_pypdf_split_actuarial_pdf(None, trailing_prose=trailing_prose),
+        ),
+        plan_period="FY2024",
+    )
+    parsed = parse_pdf_to_funded_input(payload)
+    assert "participant_count" in parsed.missing_metrics
+    assert parsed.escalation_required is True
 
 
 @pytest.mark.parametrize("empty_cell", ["", "   ", None])
