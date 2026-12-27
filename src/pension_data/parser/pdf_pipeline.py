@@ -41,6 +41,7 @@ _TEXT_ARRAY_PATTERN = re.compile(r"\[(?P<array>(?:\\.|[^\]])*)\]\s*TJ", re.DOTAL
 _STRING_TOKEN_PATTERN = re.compile(r"\((?P<token>(?:\\(?:\r\n|[\r\n]|.)|[^\\)])+)\)")
 _PAGE_MARKER_PATTERN = re.compile(r"(?m)^\s*%%Page:\s*\d+\s+\d+\s*$")
 _PAGE_FOOTER_LINE_PATTERN = re.compile(r"(?i)^page\s+\d{1,4}\s*$")
+_SHARED_BASELINE_TOLERANCE = 1.0
 _TABLE_SPLIT_PATTERN = re.compile(r"\s{2,}|\|")
 _NON_PRINTABLE_PATTERN = re.compile(r"[^\x20-\x7E€£]")
 _VALUE_TOKEN_PATTERN = re.compile(
@@ -561,6 +562,19 @@ def _is_different_visual_row(
     return abs(label_position.row_coord - candidate_position.row_coord) > row_tolerance
 
 
+def _shares_row_baseline(
+    label_position: _LineRowPosition | None,
+    candidate_position: _LineRowPosition | None,
+) -> bool:
+    return (
+        label_position is not None
+        and candidate_position is not None
+        and label_position.row_axis == candidate_position.row_axis
+        and abs(label_position.row_coord - candidate_position.row_coord)
+        <= _SHARED_BASELINE_TOLERANCE
+    )
+
+
 def _extract_pypdf_page_lines_with_positions(
     page: Any,
 ) -> tuple[list[str], list[_LineRowPosition | None] | None]:
@@ -634,12 +648,14 @@ def _extract_pypdf_page_lines_with_positions(
             form_state["depth"] -= 1
             form_state["flush_pending"] = False
 
-    page.extract_text(
-        visitor_operand_before=_before,
-        visitor_operand_after=_after,
-        visitor_text=_visitor,
+    raw_text = (
+        page.extract_text(
+            visitor_operand_before=_before,
+            visitor_operand_after=_after,
+            visitor_text=_visitor,
+        )
+        or ""
     )
-    raw_text = "".join(chunk_texts) if chunk_texts else ""
     lines = raw_text.splitlines()
     if not raw_text or "".join(chunk_texts) != raw_text:
         return lines, None
@@ -963,11 +979,7 @@ def _rejoin_split_label_value_lines(
                 candidate_position,
             )
             first_value = values[0] if values else first_value_hint
-            is_same_row_confirmed = (
-                label_position is not None
-                and candidate_position is not None
-                and not candidate_is_different_row
-            )
+            is_same_row_confirmed = _shares_row_baseline(label_position, candidate_position)
             if values or first_value_hint or candidate_is_last_line or candidate_is_different_row:
                 if is_same_row_confirmed and not first_value_hint:
                     skip_as_footer = False

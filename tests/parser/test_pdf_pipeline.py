@@ -31,6 +31,7 @@ from pension_data.parser.pdf_pipeline import (
     PDFParserInput,
     PDFParserResult,
     _build_doc_lineage_stage,
+    _extract_pypdf_page_lines_with_positions,
     _extract_table_rows,
     _is_split_footer_line,
     _LineRowPosition,
@@ -1171,6 +1172,7 @@ def _build_pypdf_split_actuarial_pdf(
     footer: str | None = "12",
     trailing_prose: str | None = None,
     label_and_footer_in_forms: bool = False,
+    large_label_near_footer: bool = False,
 ) -> bytes:
     """In-memory actuarial table PDF: label at x=60, values at x=330, footer page number below.
 
@@ -1204,6 +1206,10 @@ def _build_pypdf_split_actuarial_pdf(
     elif participant_count_cell == "-":
         # pypdf can merge placeholder dash onto the label line instead of a separate value cell.
         ops.append(f"BT 1 0 0 1 60 {y_coordinate} Tm (Participant count -) Tj T* ET")
+    elif large_label_near_footer:
+        assert participant_count_cell is None
+        ops.append("BT /F1 20 Tf 1 0 0 1 60 64 Tm (Participant count) Tj ET")
+        ops.append("BT /F1 11 Tf 13.2 TL ET")
     else:
         ops.append(f"BT 1 0 0 1 60 {y_coordinate} Tm (Participant count) Tj T* ET")
         if participant_count_cell is not None:
@@ -1262,6 +1268,37 @@ def _parse_split_actuarial_pdf(
         plan_period="FY2024",
     )
     return parse_pdf_to_funded_input(payload)
+
+
+def test_duplicate_form_visitor_text_preserves_extracted_lines_without_positions() -> None:
+    class Page:
+        def extract_text(
+            self, visitor_operand_before=None, visitor_operand_after=None, visitor_text=None
+        ) -> str:
+            matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+            visitor_text("Participant count\n", matrix, matrix, None, 11.0)
+            visitor_operand_before(b"Do")
+            visitor_operand_before(b"Tj")
+            visitor_text("12", matrix, matrix, None, 11.0)
+            visitor_text("12", matrix, matrix, None, 11.0)
+            visitor_operand_after(b"Do")
+            return "Participant count\n12"
+
+    lines, positions = _extract_pypdf_page_lines_with_positions(Page())
+    assert lines == ["Participant count", "12"]
+    assert positions is None
+
+
+def test_footer_near_large_participant_label_is_not_a_count() -> None:
+    payload = replace(
+        _base_input(pdf_bytes=_build_pypdf_split_actuarial_pdf(None, large_label_near_footer=True)),
+        plan_period="FY2024",
+    )
+    parsed = parse_pdf_to_funded_input(payload)
+    assert "participant_count" in parsed.missing_metrics
+    assert parsed.escalation_required is True
+    assert parsed.raw is not None
+    assert not any("participant" in row.get("label", "").lower() for row in parsed.raw.table_rows)
 
 
 def test_unnumbered_page_ending_with_split_participant_count_keeps_twelve() -> None:
