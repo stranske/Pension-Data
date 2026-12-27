@@ -616,16 +616,20 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
         first_value_hint = "-" if _split_label_line_has_blank_value(line) else ""
         values: list[str] = []
         while (
-            index < len(lines)
-            and len(values) < column_count
-            and _is_split_value_line(lines[index])
-            and not _is_split_footer_line(
-                lines[index],
-                first_value=values[0] if values else first_value_hint,
-                is_last_line=index >= last_non_empty_index,
-                column_count=column_count,
-            )
+            index < len(lines) and len(values) < column_count and _is_split_value_line(lines[index])
         ):
+            candidate_is_last_line = index >= last_non_empty_index
+            first_value = values[0] if values else first_value_hint
+            skip_as_footer = False
+            if values or first_value_hint or candidate_is_last_line:
+                skip_as_footer = _is_split_footer_line(
+                    lines[index],
+                    first_value=first_value,
+                    is_last_line=candidate_is_last_line,
+                    column_count=column_count,
+                )
+            if skip_as_footer:
+                break
             values.append(lines[index].strip())
             index += 1
         if any(_looks_like_table_value_cell(value) for value in values):

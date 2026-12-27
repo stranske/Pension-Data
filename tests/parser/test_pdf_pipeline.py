@@ -897,11 +897,10 @@ def test_two_column_positioned_pdf_parses_under_pypdf(
             ["Participant count", "-", "12"],
             ["Participant count", "-", "12"],
         ),
-        # Empty label: first bare integer is not joined when column_count is 1 (#1181); see
-        # ``test_participant_count_footer_genuine_split_row_still_emits_twelve`` for x-positioned 12.
+        # pypdf 6.x split rows: join the real count, keep the page-number footer separate (#1181).
         (
             ["Participant count", "12", "12"],
-            ["Participant count", "12", "12"],
+            ["Participant count  12", "12"],
         ),
         (
             ["Participant count -", "12"],
@@ -930,7 +929,7 @@ def test_two_column_positioned_pdf_parses_under_pypdf(
         ),
         (
             ["Participant count", "12", "12", "   "],
-            ["Participant count", "12", "12", "   "],
+            ["Participant count  12", "12", "   "],
         ),
         (
             ["2023", "2024", "Participant count", "12"],
