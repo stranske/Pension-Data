@@ -226,7 +226,7 @@ def test_workflow_python_pins_follow_standard() -> None:
     for filename, job in (("ci.yml", "python"), ("pr-00-gate.yml", "python-ci")):
         config = workflows[filename]["jobs"][job]
         with_inputs = config["with"]
-        assert json.loads(with_inputs["python-versions"]) == ["3.13", "3.14"]
+        assert json.loads(with_inputs["python-versions"]) == ["3.13", "3.14", "3.15"]
         assert with_inputs.get("coverage-python-version") == "3.14"
         assert with_inputs.get("primary-python-version") == "3.14"
         assert not config.get("continue-on-error", False)
