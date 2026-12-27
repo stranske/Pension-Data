@@ -631,6 +631,8 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
             elif (
                 index + 1 < len(lines)
                 and not _is_split_value_line(lines[index + 1])
+                and _metric_like_row_from_line(lines[index + 1]) is None
+                and not _is_split_label_line(lines[index + 1])
                 and _is_split_footer_line(
                     lines[index],
                     first_value=first_value_hint,

@@ -931,6 +931,15 @@ def test_two_column_positioned_pdf_parses_under_pypdf(
             ["Participant count", "12", "12", "   "],
             ["Participant count  12", "12", "   "],
         ),
+        # Genuine count before a following metric row must not be treated as a footer (#1181).
+        (
+            ["Participant count", "36", "Funded ratio", "80%", "12"],
+            ["Participant count  36", "Funded ratio  80%", "12"],
+        ),
+        (
+            ["Participant count", "36", "Funded ratio  80%", "12"],
+            ["Participant count  36", "Funded ratio  80%", "12"],
+        ),
         # Empty split row: page number before prose must not join onto the label (#1181).
         (
             ["Participant count", "12", "Annual report"],
@@ -1220,6 +1229,78 @@ def test_genuine_split_count_two_twelves_not_dropped() -> None:
         "Participant count  12",
         "12",
     ]
+
+
+def _build_pypdf_split_count_before_metric_pdf(participant_count: str = "36") -> bytes:
+    """Actuarial table with split participant count immediately above a following metric row."""
+    rows = (
+        ("Actuarial accrued liability", "$612,345"),
+        ("Actuarial value of assets", "$489,876"),
+        ("Discount rate", "6.75%"),
+        ("Employer contribution rate", "14.2%"),
+        ("Employee contribution rate", "7.5%"),
+    )
+    ops = [
+        "1 0 0 1 0 0 cm  BT /F1 12 Tf 14.4 TL ET",
+        "BT /F1 11 Tf 13.2 TL ET",
+    ]
+    y_coordinate = 710
+    ops.append(f"BT 1 0 0 1 60 {y_coordinate} Tm (Funded ratio) Tj T* ET")
+    ops.append(f"BT 1 0 0 1 330 {y_coordinate} Tm (80.0%) Tj T* ET")
+    y_coordinate -= 20
+    for label, value in rows:
+        ops.append(f"BT 1 0 0 1 60 {y_coordinate} Tm ({label}) Tj T* ET")
+        ops.append(f"BT 1 0 0 1 330 {y_coordinate} Tm ({value}) Tj T* ET")
+        y_coordinate -= 20
+    ops.append(f"BT 1 0 0 1 60 {y_coordinate} Tm (Participant count) Tj T* ET")
+    ops.append(f"BT 1 0 0 1 330 {y_coordinate} Tm ({participant_count}) Tj T* ET")
+    y_coordinate -= 20
+    ops.append(f"BT 1 0 0 1 60 {y_coordinate} Tm (Funded ratio) Tj T* ET")
+    ops.append(f"BT 1 0 0 1 330 {y_coordinate} Tm (80.0%) Tj T* ET")
+    ops.append("BT 1 0 0 1 300 50 Tm (12) Tj T* ET")
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    page[NameObject("/Resources")] = DictionaryObject(
+        {
+            NameObject("/Font"): DictionaryObject(
+                {
+                    NameObject("/F1"): DictionaryObject(
+                        {
+                            NameObject("/Type"): NameObject("/Font"),
+                            NameObject("/Subtype"): NameObject("/Type1"),
+                            NameObject("/BaseFont"): NameObject("/Helvetica"),
+                            NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
+                        }
+                    )
+                }
+            )
+        }
+    )
+    stream = DecodedStreamObject()
+    stream.set_data("\n".join(ops).encode("latin-1"))
+    page[NameObject("/Contents")] = stream
+    buffer = BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+def test_split_count_before_metric_row_preserves_genuine_count() -> None:
+    """Regression (#1181): a split count before the next metric row must survive rejoin."""
+    payload = replace(
+        _base_input(pdf_bytes=_build_pypdf_split_count_before_metric_pdf("36")),
+        plan_period="FY2024",
+    )
+    parsed = parse_pdf_to_funded_input(payload)
+    assert parsed.missing_metrics == ()
+    assert parsed.escalation_required is False
+    assert parsed.raw is not None
+    facts, _diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="split-count-before-metric",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    participant = next(fact for fact in facts if fact.metric_name == "participant_count")
+    assert participant.normalized_value == pytest.approx(36)
 
 
 def test_participant_count_footer_genuine_split_row_still_emits_twelve() -> None:
