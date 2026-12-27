@@ -719,7 +719,7 @@ def _is_split_footer_line(
     cell = line.strip()
     if re.fullmatch(r"\d{1,4}", cell) is None:
         return False
-    if not first_value.strip() or _looks_like_table_placeholder_cell(first_value):
+    if _looks_like_table_placeholder_cell(first_value):
         return column_count <= 1 or is_last_line or is_different_row
     if is_last_line or is_different_row or re.search(r"[$%]", first_value) is not None:
         return True
@@ -809,6 +809,9 @@ def _is_first_split_value_footer(
             or _is_complete_metric_row_line(next_line)
             or _looks_like_page_footer_line(next_line)
         ):
+            return False
+        # Bare integers with three or more digits before non-table lines are metrics (#1188).
+        if not cur_hint and re.fullmatch(r"\d{1,2}", candidate.strip()) is None:
             return False
         if not _is_split_footer_line(
             candidate,
