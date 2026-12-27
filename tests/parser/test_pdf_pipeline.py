@@ -1203,6 +1203,24 @@ def test_prose_heading_with_two_years_is_not_a_year_header(heading: str) -> None
     ]
 
 
+@pytest.mark.parametrize("header", ["2024 | 2023", "Fiscal year | 2024 | 2023"])
+def test_pipe_delimited_year_header_keeps_split_row_columns(header: str) -> None:
+    """Regression (#1179 review): a pipe-delimited year header still sets two columns."""
+    rejoined = _rejoin_split_label_value_lines(
+        [header, "Funded ratio", "80.0%", "78.0%", "Participant count", "21,408", "20,950"]
+    )
+    assert rejoined == [
+        header,
+        "Funded ratio  80.0%  78.0%",
+        "Participant count  21,408  20,950",
+    ]
+    rows = _extract_table_rows(page_number=1, lines=rejoined, target_year="2023")
+    assert [(row["label"], row["value"]) for row in rows] == [
+        ("Funded ratio", "78.0%"),
+        ("Participant count", "20,950"),
+    ]
+
+
 @pytest.mark.parametrize(
     ("lines", "expected"),
     [

@@ -523,7 +523,8 @@ def _is_split_footer_line(
 
 def _year_header_column_count(line: str) -> int | None:
     """Return the year-column count of a header line such as ``Fiscal year  2024  2023``."""
-    tokens = re.sub(r"(?i)\bfy\s+", "FY", line).split()
+    # Pipe-delimited headers ("2024 | 2023") separate columns with "|", not just spaces.
+    tokens = re.sub(r"(?i)\bfy\s+", "FY", line.replace("|", " ")).split()
     is_year = [_parse_year_header_token(token) is not None for token in tokens]
     if not any(is_year):
         return None
