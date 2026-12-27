@@ -1172,12 +1172,15 @@ def _build_pypdf_split_actuarial_pdf(
     footer: str | None = "12",
     trailing_prose: str | None = None,
     label_and_footer_in_forms: bool = False,
+    label_footer_and_metric_in_one_form: bool = False,
     large_label_near_footer: bool = False,
 ) -> bytes:
     """In-memory actuarial table PDF: label at x=60, values at x=330, footer page number below.
 
     ``label_and_footer_in_forms`` draws the participant label and the footer in two Form
     XObjects at the same form-local y, placed on the page by their ``/Matrix``.
+    ``label_footer_and_metric_in_one_form`` draws the label (y=590), the footer (y=50) and a
+    following complete metric row (y=710) inside a single Form XObject.
     """
     rows = (
         ("Funded ratio", "80.0%"),
@@ -1196,13 +1199,27 @@ def _build_pypdf_split_actuarial_pdf(
         ops.append(f"BT 1 0 0 1 60 {y_coordinate} Tm ({label}) Tj T* ET")
         ops.append(f"BT 1 0 0 1 330 {y_coordinate} Tm ({value}) Tj T* ET")
         y_coordinate -= 20
-    forms: dict[str, tuple[str, int]] = {}
+    forms: dict[str, tuple[str, int, tuple[int, int]]] = {}
     if label_and_footer_in_forms:
         assert participant_count_cell is None and footer is not None
-        forms["/FmLabel"] = ("BT /F1 11 Tf 1 0 0 1 60 0 Tm (Participant count) Tj ET", y_coordinate)
-        forms["/FmFooter"] = (f"BT /F1 11 Tf 1 0 0 1 300 0 Tm ({footer}) Tj ET", 50)
+        forms["/FmLabel"] = (
+            "BT /F1 11 Tf 1 0 0 1 60 0 Tm (Participant count) Tj ET",
+            y_coordinate,
+            (-20, 20),
+        )
+        forms["/FmFooter"] = (f"BT /F1 11 Tf 1 0 0 1 300 0 Tm ({footer}) Tj ET", 50, (-20, 20))
         ops.append("/FmLabel Do")
         ops.append("/FmFooter Do")
+    elif label_footer_and_metric_in_one_form:
+        assert participant_count_cell is None and footer is not None
+        forms["/FmTable"] = (
+            "BT /F1 11 Tf 1 0 0 1 60 590 Tm (Participant count) Tj ET\n"
+            f"BT /F1 11 Tf 1 0 0 1 300 50 Tm ({footer}) Tj ET\n"
+            "BT /F1 11 Tf 1 0 0 1 60 710 Tm (Funded ratio  80.0%) Tj ET",
+            0,
+            (0, 792),
+        )
+        ops.append("/FmTable Do")
     elif participant_count_cell == "-":
         # pypdf can merge placeholder dash onto the label line instead of a separate value cell.
         ops.append(f"BT 1 0 0 1 60 {y_coordinate} Tm (Participant count -) Tj T* ET")
@@ -1214,7 +1231,9 @@ def _build_pypdf_split_actuarial_pdf(
         ops.append(f"BT 1 0 0 1 60 {y_coordinate} Tm (Participant count) Tj T* ET")
         if participant_count_cell is not None:
             ops.append(f"BT 1 0 0 1 330 {y_coordinate} Tm ({participant_count_cell}) Tj T* ET")
-    if footer is not None and not label_and_footer_in_forms:
+    if footer is not None and not (
+        label_and_footer_in_forms or label_footer_and_metric_in_one_form
+    ):
         ops.append(f"BT 1 0 0 1 300 50 Tm ({footer}) Tj T* ET")
     if trailing_prose is not None:
         ops.append(f"BT 1 0 0 1 60 40 Tm ({trailing_prose}) Tj T* ET")
@@ -1235,13 +1254,18 @@ def _build_pypdf_split_actuarial_pdf(
     resources = DictionaryObject({NameObject("/Font"): font_resources})
     if forms:
         xobjects = DictionaryObject()
-        for name, (content, y_offset) in forms.items():
+        for name, (content, y_offset, (bbox_low, bbox_high)) in forms.items():
             form = DecodedStreamObject()
             form.set_data(content.encode("latin-1"))
             form[NameObject("/Type")] = NameObject("/XObject")
             form[NameObject("/Subtype")] = NameObject("/Form")
             form[NameObject("/BBox")] = ArrayObject(
-                [NumberObject(0), NumberObject(-20), NumberObject(612), NumberObject(20)]
+                [
+                    NumberObject(0),
+                    NumberObject(bbox_low),
+                    NumberObject(612),
+                    NumberObject(bbox_high),
+                ]
             )
             form[NameObject("/Matrix")] = ArrayObject(
                 [NumberObject(value) for value in (1, 0, 0, 1, 0, y_offset)]
@@ -1270,7 +1294,9 @@ def _parse_split_actuarial_pdf(
     return parse_pdf_to_funded_input(payload)
 
 
-def test_duplicate_form_visitor_text_preserves_extracted_lines_without_positions() -> None:
+def test_duplicate_form_visitor_text_is_dropped_and_form_position_keeps_its_space() -> None:
+    """pypdf re-emits a Form's whole text after its fragments; that echo is not new text."""
+
     class Page:
         def extract_text(
             self, visitor_operand_before=None, visitor_operand_after=None, visitor_text=None
@@ -1286,7 +1312,8 @@ def test_duplicate_form_visitor_text_preserves_extracted_lines_without_positions
 
     lines, positions = _extract_pypdf_page_lines_with_positions(Page())
     assert lines == ["Participant count", "12"]
-    assert positions is None
+    assert positions is not None
+    assert [position.space_id if position else None for position in positions] == [0, 1]
 
 
 def test_footer_near_large_participant_label_is_not_a_count() -> None:
@@ -1336,6 +1363,31 @@ def test_footer_in_separate_form_with_same_local_baseline_is_not_a_count() -> No
     payload = replace(
         _base_input(
             pdf_bytes=_build_pypdf_split_actuarial_pdf(None, label_and_footer_in_forms=True)
+        ),
+        plan_period="FY2024",
+    )
+    parsed = parse_pdf_to_funded_input(payload)
+    assert "participant_count" in parsed.missing_metrics
+    assert parsed.escalation_required is True
+    assert parsed.raw is not None
+    participant_rows = [
+        row for row in parsed.raw.table_rows if "participant" in row.get("label", "").lower()
+    ]
+    assert participant_rows == []
+
+
+def test_footer_inside_same_form_as_label_is_not_a_count() -> None:
+    """Review (#1186): positions within one Form invocation stay comparable.
+
+    One Form draws ``Participant count`` (local y=590), page-number footer ``12`` (y=50) and a
+    following complete metric row (y=710). The footer is on a different row in the same
+    coordinate space, so it must not be absorbed as the participant count.
+    """
+    payload = replace(
+        _base_input(
+            pdf_bytes=_build_pypdf_split_actuarial_pdf(
+                None, label_footer_and_metric_in_one_form=True
+            )
         ),
         plan_period="FY2024",
     )

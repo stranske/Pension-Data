@@ -544,6 +544,8 @@ class _LineRowPosition:
     row_coord: float
     font_height: float
     row_axis: Literal["x", "y"] = "y"
+    # Coordinate space: 0 is the page stream, each Form XObject invocation gets its own id.
+    space_id: int = 0
 
 
 def _is_different_visual_row(
@@ -552,6 +554,8 @@ def _is_different_visual_row(
 ) -> bool:
     """Whether two extracted PDF lines sit on distinct visual rows (e.g. table row vs footer)."""
     if label_position is None or candidate_position is None:
+        return False
+    if label_position.space_id != candidate_position.space_id:
         return False
     if label_position.row_axis != candidate_position.row_axis:
         return True
@@ -569,6 +573,7 @@ def _shares_row_baseline(
     return (
         label_position is not None
         and candidate_position is not None
+        and label_position.space_id == candidate_position.space_id
         and label_position.row_axis == candidate_position.row_axis
         and abs(label_position.row_coord - candidate_position.row_coord)
         <= _SHARED_BASELINE_TOLERANCE
@@ -581,14 +586,19 @@ def _extract_pypdf_page_lines_with_positions(
     """Extract plain text lines and per-line visual row positions in one pypdf pass.
 
     Text inside a Form XObject is reported in the form's local space (pypdf does not apply
-    the enclosing ``cm`` or the form ``/Matrix``), so such fragments get no position.
+    the enclosing ``cm`` or the form ``/Matrix``), so each Form invocation gets its own
+    ``space_id`` and positions are only comparable within one coordinate space.
     """
     chunks: list[tuple[int, int, _LineRowPosition | None]] = []
     chunk_texts: list[str] = []
     offset = 0
-    # Form nesting depth; ``Do`` first flushes the caller's pending text, so that one flush
-    # still belongs to the enclosing level.
-    form_state = {"depth": 0, "flush_pending": False}
+    # Coordinate-space stack (0 = page stream). ``Do`` first flushes the caller's pending
+    # text, so that one flush still belongs to the enclosing space.
+    # After a Form's own fragments pypdf re-emits the Form's whole text once more in the
+    # caller's context; ``form_text`` accumulates each invocation's text to drop that echo.
+    space_stack = [0]
+    space_state = {"next_space_id": 0, "flush_pending": False}
+    form_text: dict[int, str] = {}
 
     def _visitor(
         text: str,
@@ -600,14 +610,18 @@ def _extract_pypdf_page_lines_with_positions(
         nonlocal offset
         if not text:
             return
+        flush_pending = bool(space_state["flush_pending"]) and len(space_stack) >= 2
+        if not flush_pending and len(space_stack) >= 2 and text == form_text[space_stack[-1]]:
+            form_text[space_stack[-1]] = ""
+            return
+        active_depth = len(space_stack) - 1 - int(flush_pending)
+        active_space_id = space_stack[active_depth]
+        for space_id in space_stack[1 : active_depth + 1]:
+            form_text[space_id] += text
         start = offset
         offset += len(text)
         chunk_texts.append(text)
         position: _LineRowPosition | None = None
-        # Skip text inside Form XObjects - their coordinates are in form-local space
-        if form_state["depth"] - int(form_state["flush_pending"]) > 0:
-            chunks.append((start, offset, None))
-            return
         if cm is not None and tm is not None and len(cm) >= 6 and len(tm) >= 6:
             try:
                 cm0, cm1, cm2, cm3, cm4, cm5 = (float(cm[idx]) for idx in range(6))
@@ -631,6 +645,7 @@ def _extract_pypdf_page_lines_with_positions(
                         row_coord=row_coord,
                         font_height=font_height,
                         row_axis=row_axis,
+                        space_id=active_space_id,
                     )
             except (TypeError, ValueError):
                 position = None
@@ -638,15 +653,18 @@ def _extract_pypdf_page_lines_with_positions(
 
     def _before(operator: bytes, *_args: object) -> None:
         if operator == b"Do":
-            form_state["depth"] += 1
-            form_state["flush_pending"] = True
+            space_state["next_space_id"] += 1
+            space_stack.append(space_state["next_space_id"])
+            form_text[space_state["next_space_id"]] = ""
+            space_state["flush_pending"] = True
         else:
-            form_state["flush_pending"] = False
+            space_state["flush_pending"] = False
 
     def _after(operator: bytes, *_args: object) -> None:
         if operator == b"Do":
-            form_state["depth"] -= 1
-            form_state["flush_pending"] = False
+            if len(space_stack) > 1:
+                space_stack.pop()
+            space_state["flush_pending"] = False
 
     raw_text = (
         page.extract_text(
