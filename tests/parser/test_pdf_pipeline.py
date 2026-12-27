@@ -22,6 +22,7 @@ from pension_data.parser.hybrid_backend import (
 from pension_data.parser.pdf_pipeline import (
     ParserStageOutput,
     PDFParserInput,
+    PDFParserResult,
     _build_doc_lineage_stage,
     _extract_table_rows,
     _rejoin_split_label_value_lines,
@@ -903,6 +904,43 @@ def test_two_column_positioned_pdf_parses_under_pypdf(
             ["Participant count -", "12"],
             ["Participant count -", "12"],
         ),
+        (
+            ["Participant count -", "12", "Annual report"],
+            ["Participant count -", "12", "Annual report"],
+        ),
+        # Empty cell without a placeholder must not absorb a trailing page number.
+        (
+            ["Participant count", "12"],
+            ["Participant count", "12"],
+        ),
+        (
+            ["Participant count ", "12"],
+            ["Participant count ", "12"],
+        ),
+        (
+            ["Participant count", "12", ""],
+            ["Participant count", "12", ""],
+        ),
+        (
+            ["Participant count", "12", "   "],
+            ["Participant count", "12", "   "],
+        ),
+        (
+            ["Participant count", "12", "12", "   "],
+            ["Participant count  12", "12", "   "],
+        ),
+        (
+            ["2023", "2024", "Participant count", "12"],
+            ["2023  2024", "Participant count", "12"],
+        ),
+        (
+            ["2023", "2024", "Participant count", "12", "   "],
+            ["2023  2024", "Participant count", "12", "   "],
+        ),
+        (
+            ["2023", "2024", "Participant count", "-", "12", "   "],
+            ["2023  2024", "Participant count", "-", "12", "   "],
+        ),
         # Placeholder in the first year column must not block a later year's count.
         (
             ["2023", "2024", "Participant count", "-", "120", "12"],
@@ -993,7 +1031,9 @@ def test_single_space_metric_row_with_bare_year_not_rewritten() -> None:
     assert [(row["label"], row["value"]) for row in rows] == [("Participant count", "2024")]
 
 
-def _build_pypdf_split_actuarial_pdf(participant_count_cell: str, *, footer: str = "12") -> bytes:
+def _build_pypdf_split_actuarial_pdf(
+    participant_count_cell: str | None, *, footer: str = "12"
+) -> bytes:
     """In-memory actuarial table PDF: label at x=60, values at x=330, footer page number below."""
     rows = (
         ("Funded ratio", "80.0%"),
@@ -1017,7 +1057,8 @@ def _build_pypdf_split_actuarial_pdf(participant_count_cell: str, *, footer: str
         ops.append(f"BT 1 0 0 1 60 {y_coordinate} Tm (Participant count -) Tj T* ET")
     else:
         ops.append(f"BT 1 0 0 1 60 {y_coordinate} Tm (Participant count) Tj T* ET")
-        ops.append(f"BT 1 0 0 1 330 {y_coordinate} Tm ({participant_count_cell}) Tj T* ET")
+        if participant_count_cell is not None:
+            ops.append(f"BT 1 0 0 1 330 {y_coordinate} Tm ({participant_count_cell}) Tj T* ET")
     ops.append(f"BT 1 0 0 1 300 50 Tm ({footer}) Tj T* ET")
     writer = PdfWriter()
     page = writer.add_blank_page(width=612, height=792)
@@ -1045,7 +1086,7 @@ def _build_pypdf_split_actuarial_pdf(participant_count_cell: str, *, footer: str
     return buffer.getvalue()
 
 
-def _parse_split_actuarial_pdf(participant_count_cell: str) -> ParserStageOutput:
+def _parse_split_actuarial_pdf(participant_count_cell: str | None) -> PDFParserResult:
     payload = replace(
         _base_input(pdf_bytes=_build_pypdf_split_actuarial_pdf(participant_count_cell)),
         plan_period="FY2024",
@@ -1078,6 +1119,7 @@ def test_participant_count_footer_genuine_split_row_still_emits_twelve() -> None
     parsed = _parse_split_actuarial_pdf("12")
     assert parsed.missing_metrics == ()
     assert parsed.escalation_required is False
+    assert parsed.raw is not None
     facts, _diagnostics = extract_funded_and_actuarial_metrics(
         plan_id="split-actuarial",
         plan_period="FY2024",
@@ -1085,6 +1127,25 @@ def test_participant_count_footer_genuine_split_row_still_emits_twelve() -> None
     )
     participant = next(fact for fact in facts if fact.metric_name == "participant_count")
     assert participant.normalized_value == pytest.approx(12)
+
+
+@pytest.mark.parametrize("empty_cell", ["", "   ", None])
+def test_empty_participant_count_with_numeric_footer(empty_cell: str | None) -> None:
+    """Regression (#1180): an empty participant count cell without a placeholder must not absorb footer 12."""
+    parsed = _parse_split_actuarial_pdf(empty_cell)
+    assert parsed.missing_metrics == ("participant_count",)
+    assert parsed.escalation_required is True
+    assert parsed.raw is not None
+    participant_rows = [
+        row for row in parsed.raw.table_rows if "participant" in row.get("label", "").lower()
+    ]
+    assert participant_rows == []
+    facts, _diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="split-actuarial",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    assert [fact for fact in facts if fact.metric_name == "participant_count"] == []
 
 
 def _build_two_year_split_pdf_with_non_metric_row() -> bytes:
