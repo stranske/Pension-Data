@@ -11,7 +11,13 @@ from unittest.mock import patch
 
 import pytest
 from pypdf import PdfWriter
-from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+from pypdf.generic import (
+    ArrayObject,
+    DecodedStreamObject,
+    DictionaryObject,
+    NameObject,
+    NumberObject,
+)
 
 from pension_data.extract.actuarial.metrics import extract_funded_and_actuarial_metrics
 from pension_data.parser.hybrid_backend import (
@@ -1052,8 +1058,13 @@ def _build_pypdf_split_actuarial_pdf(
     *,
     footer: str | None = "12",
     trailing_prose: str | None = None,
+    label_and_footer_in_forms: bool = False,
 ) -> bytes:
-    """In-memory actuarial table PDF: label at x=60, values at x=330, footer page number below."""
+    """In-memory actuarial table PDF: label at x=60, values at x=330, footer page number below.
+
+    ``label_and_footer_in_forms`` draws the participant label and the footer in two Form
+    XObjects at the same form-local y, placed on the page by their ``/Matrix``.
+    """
     rows = (
         ("Funded ratio", "80.0%"),
         ("Actuarial accrued liability", "$612,345"),
@@ -1071,35 +1082,56 @@ def _build_pypdf_split_actuarial_pdf(
         ops.append(f"BT 1 0 0 1 60 {y_coordinate} Tm ({label}) Tj T* ET")
         ops.append(f"BT 1 0 0 1 330 {y_coordinate} Tm ({value}) Tj T* ET")
         y_coordinate -= 20
-    if participant_count_cell == "-":
+    forms: dict[str, tuple[str, int]] = {}
+    if label_and_footer_in_forms:
+        assert participant_count_cell is None and footer is not None
+        forms["/FmLabel"] = ("BT /F1 11 Tf 1 0 0 1 60 0 Tm (Participant count) Tj ET", y_coordinate)
+        forms["/FmFooter"] = (f"BT /F1 11 Tf 1 0 0 1 300 0 Tm ({footer}) Tj ET", 50)
+        ops.append("/FmLabel Do")
+        ops.append("/FmFooter Do")
+    elif participant_count_cell == "-":
         # pypdf can merge placeholder dash onto the label line instead of a separate value cell.
         ops.append(f"BT 1 0 0 1 60 {y_coordinate} Tm (Participant count -) Tj T* ET")
     else:
         ops.append(f"BT 1 0 0 1 60 {y_coordinate} Tm (Participant count) Tj T* ET")
         if participant_count_cell is not None:
             ops.append(f"BT 1 0 0 1 330 {y_coordinate} Tm ({participant_count_cell}) Tj T* ET")
-    if footer is not None:
+    if footer is not None and not label_and_footer_in_forms:
         ops.append(f"BT 1 0 0 1 300 50 Tm ({footer}) Tj T* ET")
     if trailing_prose is not None:
         ops.append(f"BT 1 0 0 1 60 40 Tm ({trailing_prose}) Tj T* ET")
     writer = PdfWriter()
     page = writer.add_blank_page(width=612, height=792)
-    page[NameObject("/Resources")] = DictionaryObject(
+    font_resources = DictionaryObject(
         {
-            NameObject("/Font"): DictionaryObject(
+            NameObject("/F1"): DictionaryObject(
                 {
-                    NameObject("/F1"): DictionaryObject(
-                        {
-                            NameObject("/Type"): NameObject("/Font"),
-                            NameObject("/Subtype"): NameObject("/Type1"),
-                            NameObject("/BaseFont"): NameObject("/Helvetica"),
-                            NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
-                        }
-                    )
+                    NameObject("/Type"): NameObject("/Font"),
+                    NameObject("/Subtype"): NameObject("/Type1"),
+                    NameObject("/BaseFont"): NameObject("/Helvetica"),
+                    NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
                 }
             )
         }
     )
+    resources = DictionaryObject({NameObject("/Font"): font_resources})
+    if forms:
+        xobjects = DictionaryObject()
+        for name, (content, y_offset) in forms.items():
+            form = DecodedStreamObject()
+            form.set_data(content.encode("latin-1"))
+            form[NameObject("/Type")] = NameObject("/XObject")
+            form[NameObject("/Subtype")] = NameObject("/Form")
+            form[NameObject("/BBox")] = ArrayObject(
+                [NumberObject(0), NumberObject(-20), NumberObject(612), NumberObject(20)]
+            )
+            form[NameObject("/Matrix")] = ArrayObject(
+                [NumberObject(value) for value in (1, 0, 0, 1, 0, y_offset)]
+            )
+            form[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): font_resources})
+            xobjects[NameObject(name)] = writer._add_object(form)
+        resources[NameObject("/XObject")] = xobjects
+    page[NameObject("/Resources")] = resources
     stream = DecodedStreamObject()
     stream.set_data("\n".join(ops).encode("latin-1"))
     page[NameObject("/Contents")] = stream
@@ -1143,6 +1175,29 @@ def test_unnumbered_page_ending_with_split_participant_count_keeps_twelve() -> N
     )
     participant = next(fact for fact in facts if fact.metric_name == "participant_count")
     assert participant.normalized_value == pytest.approx(12)
+
+
+def test_footer_in_separate_form_with_same_local_baseline_is_not_a_count() -> None:
+    """Review (#1186): Form XObject text reports form-local y, not page y.
+
+    The label and the page-number footer are drawn in two Forms at the same local y but at
+    page y 590 and 50. Their local baselines must not count as a shared row baseline, so the
+    footer guard keeps ``12`` out of ``participant_count`` and the row escalates.
+    """
+    payload = replace(
+        _base_input(
+            pdf_bytes=_build_pypdf_split_actuarial_pdf(None, label_and_footer_in_forms=True)
+        ),
+        plan_period="FY2024",
+    )
+    parsed = parse_pdf_to_funded_input(payload)
+    assert "participant_count" in parsed.missing_metrics
+    assert parsed.escalation_required is True
+    assert parsed.raw is not None
+    participant_rows = [
+        row for row in parsed.raw.table_rows if "participant" in row.get("label", "").lower()
+    ]
+    assert participant_rows == []
 
 
 def test_participant_count_footer_blank_placeholder_skips_page_number() -> None:

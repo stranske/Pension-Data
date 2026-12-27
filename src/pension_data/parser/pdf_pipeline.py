@@ -998,8 +998,26 @@ def _rejoined_pypdf_page_text(page: PageObject) -> str:
     pypdf reports each text fragment's position; whether the last nonblank line sits on the
     previous line's baseline separates a genuine last-row value (``Participant count``
     and ``12`` at the same y) from a standalone page number below the table (#1185).
+
+    Text inside a Form XObject is reported in the form's local space (pypdf does not apply
+    the enclosing ``cm`` or the form ``/Matrix``), so such fragments get no baseline.
     """
-    fragments: list[tuple[str, float]] = []
+    fragments: list[tuple[str, float | None]] = []
+    # Form nesting depth; ``Do`` first flushes the caller's pending text, so that one flush
+    # still belongs to the enclosing level.
+    form_state = {"depth": 0, "flush_pending": False}
+
+    def _before(operator: bytes, *_args: object) -> None:
+        if operator == b"Do":
+            form_state["depth"] += 1
+            form_state["flush_pending"] = True
+        else:
+            form_state["flush_pending"] = False
+
+    def _after(operator: bytes, *_args: object) -> None:
+        if operator == b"Do":
+            form_state["depth"] -= 1
+            form_state["flush_pending"] = False
 
     def _visit(
         text: str,
@@ -1009,10 +1027,20 @@ def _rejoined_pypdf_page_text(page: PageObject) -> str:
         _font_size: object,
     ) -> None:
         stripped = text.strip()
-        if stripped:
-            fragments.append((stripped, tm[4] * cm[1] + tm[5] * cm[3] + cm[5]))
+        if not stripped:
+            return
+        in_form = form_state["depth"] - int(form_state["flush_pending"]) > 0
+        baseline = None if in_form else tm[4] * cm[1] + tm[5] * cm[3] + cm[5]
+        fragments.append((stripped, baseline))
 
-    lines = (page.extract_text(visitor_text=_visit) or "").splitlines()
+    lines = (
+        page.extract_text(
+            visitor_operand_before=_before,
+            visitor_operand_after=_after,
+            visitor_text=_visit,
+        )
+        or ""
+    ).splitlines()
     return "\n".join(
         _rejoin_split_label_value_lines(
             lines,
@@ -1022,13 +1050,14 @@ def _rejoined_pypdf_page_text(page: PageObject) -> str:
 
 
 def _last_line_shares_baseline(
-    lines: Sequence[str], fragments: Sequence[tuple[str, float]]
+    lines: Sequence[str], fragments: Sequence[tuple[str, float | None]]
 ) -> bool | None:
     """Whether the page's last nonblank line shares a baseline with the line before it.
 
     A split row's cells (``Participant count`` / ``12``) share a baseline; a page number
     printed below the table does not. Returns ``None`` when either line cannot be matched to
-    a located fragment, so the caller keeps the text-only default.
+    a located fragment or either baseline is unknown, so the caller keeps the text-only
+    default.
     """
     nonblank = [line.strip() for line in lines if line.strip()]
     if len(nonblank) < 2:
@@ -1043,7 +1072,10 @@ def _last_line_shares_baseline(
     ]
     if not previous:
         return None
-    return abs(previous[-1] - fragments[match_index][1]) <= _SAME_BASELINE_TOLERANCE
+    previous_baseline, last_baseline = previous[-1], fragments[match_index][1]
+    if previous_baseline is None or last_baseline is None:
+        return None
+    return abs(previous_baseline - last_baseline) <= _SAME_BASELINE_TOLERANCE
 
 
 def _build_text_stage(input_payload: PDFParserInput) -> ParserStageOutput:
