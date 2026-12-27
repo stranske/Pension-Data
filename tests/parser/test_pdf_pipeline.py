@@ -1163,6 +1163,7 @@ def _build_pypdf_split_actuarial_pdf(
     participant_count_cell: str | None,
     *,
     footer: str = "12",
+    include_footer: bool = True,
     trailing_prose: str | None = None,
 ) -> bytes:
     """In-memory actuarial table PDF: label at x=60, values at x=330, footer page number below."""
@@ -1190,7 +1191,8 @@ def _build_pypdf_split_actuarial_pdf(
         ops.append(f"BT 1 0 0 1 60 {y_coordinate} Tm (Participant count) Tj T* ET")
         if participant_count_cell is not None:
             ops.append(f"BT 1 0 0 1 330 {y_coordinate} Tm ({participant_count_cell}) Tj T* ET")
-    ops.append(f"BT 1 0 0 1 300 50 Tm ({footer}) Tj T* ET")
+    if include_footer:
+        ops.append(f"BT 1 0 0 1 300 50 Tm ({footer}) Tj T* ET")
     if trailing_prose is not None:
         ops.append(f"BT 1 0 0 1 60 40 Tm ({trailing_prose}) Tj T* ET")
     writer = PdfWriter()
@@ -1738,6 +1740,30 @@ def test_participant_count_footer_genuine_split_row_still_emits_twelve() -> None
     assert parsed.raw is not None
     facts, _diagnostics = extract_funded_and_actuarial_metrics(
         plan_id="split-actuarial",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    participant = next(fact for fact in facts if fact.metric_name == "participant_count")
+    assert participant.normalized_value == pytest.approx(12)
+
+
+def test_issue_1185_unnumbered_page_split_participant_count_twelve() -> None:
+    """Regression (#1185): last-line split count 12 without a page footer must not be dropped."""
+    payload = replace(
+        _base_input(
+            pdf_bytes=_build_pypdf_split_actuarial_pdf(
+                "12",
+                include_footer=False,
+            ),
+        ),
+        plan_period="FY2024",
+    )
+    parsed = parse_pdf_to_funded_input(payload)
+    assert parsed.missing_metrics == ()
+    assert parsed.escalation_required is False
+    assert parsed.raw is not None
+    facts, _diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="split-actuarial-unnumbered",
         plan_period="FY2024",
         raw=parsed.raw,
     )
