@@ -127,15 +127,10 @@ _METRIC_HINT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     (hint, re.compile(rf"(?<![a-zA-Z]){re.escape(hint)}(?![a-zA-Z])", re.IGNORECASE))
     for hint in sorted(_METRIC_HINTS, key=len, reverse=True)
 )
-_RATIO_METRIC_HINTS: frozenset[str] = frozenset(
+_COUNT_METRIC_HINTS: frozenset[str] = frozenset(
     {
-        "funded ratio",
-        "funding ratio",
-        "discount rate",
-        "assumed return",
-        "employer contribution rate",
-        "adc rate",
-        "employee contribution rate",
+        "participant count",
+        "active participants",
     }
 )
 _METRIC_ROW_VALUE_PREFIX_PATTERN = re.compile(r"^(?:[\s:|]|\([^()]*\))*")
@@ -459,7 +454,7 @@ def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
             value += f" {unit.strip()}"
         if "%" in tail[value_match.start() : value_match.end() + 4] and not value.endswith("%"):
             value += "%"
-        if hint in _RATIO_METRIC_HINTS and _parse_year_header_token(value) is not None:
+        if hint not in _COUNT_METRIC_HINTS and _parse_year_header_token(value) is not None:
             continue
         return (label, value)
     return None
@@ -566,30 +561,31 @@ def _year_header_column_count(line: str) -> int | None:
     return len(tokens) - first_year
 
 
-def _matches_only_ratio_metric_hints(label: str) -> bool:
-    matched = [hint for hint, pattern in _METRIC_HINT_PATTERNS if pattern.search(label) is not None]
-    return bool(matched) and all(hint in _RATIO_METRIC_HINTS for hint in matched)
+def _matches_count_metric_hint(label: str) -> bool:
+    return any(
+        hint in _COUNT_METRIC_HINTS and pattern.search(label) is not None
+        for hint, pattern in _METRIC_HINT_PATTERNS
+    )
 
 
 def _is_complete_metric_row_line(line: str) -> bool:
     """Whether ``line`` is a complete single-line metric row, not a running footer."""
-    if _metric_like_row_from_line(line) is not None:
-        return True
     stripped = line.strip()
     if not stripped or _looks_like_prose_line(stripped):
         return False
     columns = [cell.strip() for cell in _TABLE_SPLIT_PATTERN.split(stripped) if cell.strip()]
-    if (
-        len(columns) >= 2
-        and _looks_like_metric_label(columns[0])
-        and not _looks_like_prose_table_label(columns[0], check_word_limit=False)
-        and _has_valid_table_value_cells(columns[1:])
-    ):
-        value_cells = [cell for cell in columns[1:] if _looks_like_table_value_cell(cell)]
-        return not (
-            _matches_only_ratio_metric_hints(columns[0])
-            and all(_parse_year_header_token(cell) is not None for cell in value_cells)
-        )
+    if len(columns) >= 2:
+        if (
+            _looks_like_metric_label(columns[0])
+            and not _looks_like_prose_table_label(columns[0], check_word_limit=False)
+            and _has_valid_table_value_cells(columns[1:])
+        ):
+            value_cells = [cell for cell in columns[1:] if _looks_like_table_value_cell(cell)]
+            # Without active multi-year headers, _extract_table_rows treats leading bare-year
+            # cells as inline year headers and drops rows with no remaining value cells.
+            return not all(_parse_year_header_token(cell) is not None for cell in value_cells)
+        if all(_parse_year_header_token(cell) is not None for cell in columns[1:]):
+            return False
     if ":" in stripped:
         left, right = stripped.split(":", 1)
         if (
@@ -598,35 +594,57 @@ def _is_complete_metric_row_line(line: str) -> bool:
             and _looks_like_table_value_cell(right)
         ):
             return not (
-                _matches_only_ratio_metric_hints(left)
-                and _parse_year_header_token(right) is not None
+                _parse_year_header_token(right) is not None and not _matches_count_metric_hint(left)
             )
-    return False
+    return _metric_like_row_from_line(stripped) is not None
 
 
-def _is_following_split_metric_row(
+def _is_first_split_value_footer(
     lines: Sequence[str],
-    row_index: int,
+    value_index: int,
     *,
+    first_value_hint: str,
     last_non_empty_index: int,
     column_count: int,
 ) -> bool:
-    """Whether ``lines[row_index]`` starts a real split metric row followed by a value line."""
-    if row_index + 1 >= len(lines) or not _is_split_label_line(lines[row_index]):
-        return False
-    next_value = lines[row_index + 1]
-    if not _is_split_value_line(next_value):
-        return False
-    next_first_hint = "-" if _split_label_line_has_blank_value(lines[row_index]) else ""
-    next_is_last = row_index + 1 >= last_non_empty_index
-    if next_first_hint or next_is_last:
-        return not _is_split_footer_line(
-            next_value,
-            first_value=next_first_hint,
-            is_last_line=next_is_last,
+    """Whether ``lines[value_index]`` (first candidate value of a split row) is a page footer."""
+    cur_index = value_index
+    cur_hint = first_value_hint
+    while True:
+        candidate = lines[cur_index]
+        is_last_line = cur_index >= last_non_empty_index
+        if cur_hint or is_last_line:
+            return _is_split_footer_line(
+                candidate,
+                first_value=cur_hint,
+                is_last_line=is_last_line,
+                column_count=column_count,
+            )
+        next_line = lines[cur_index + 1]
+        if (
+            _is_split_value_line(next_line)
+            or _is_complete_metric_row_line(next_line)
+            or _looks_like_page_footer_line(next_line)
+        ):
+            return False
+        if not _is_split_footer_line(
+            candidate,
+            first_value=cur_hint,
+            is_last_line=False,
             column_count=column_count,
-        )
-    return True
+        ):
+            return False
+        # Empty split-row value with only a page number before non-table text (#1181, #1192).
+        # If the next line starts another split metric row, keep the candidate only when that
+        # following row has a real (non-footer) value of its own.
+        if (
+            cur_index + 2 >= len(lines)
+            or not _is_split_label_line(next_line)
+            or not _is_split_value_line(lines[cur_index + 2])
+        ):
+            return True
+        cur_hint = "-" if _split_label_line_has_blank_value(next_line) else ""
+        cur_index += 2
 
 
 def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
@@ -706,36 +724,21 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
         while (
             index < len(lines) and len(values) < column_count and _is_split_value_line(lines[index])
         ):
-            candidate_is_last_line = index >= last_non_empty_index
-            first_value = values[0] if values else first_value_hint
-            skip_as_footer = False
-            if values or first_value_hint or candidate_is_last_line:
+            if values:
                 skip_as_footer = _is_split_footer_line(
                     lines[index],
-                    first_value=first_value,
-                    is_last_line=candidate_is_last_line,
+                    first_value=values[0],
+                    is_last_line=index >= last_non_empty_index,
                     column_count=column_count,
                 )
-            elif (
-                index + 1 < len(lines)
-                and not _is_split_value_line(lines[index + 1])
-                and not _is_complete_metric_row_line(lines[index + 1])
-                and not _is_following_split_metric_row(
+            else:
+                skip_as_footer = _is_first_split_value_footer(
                     lines,
-                    index + 1,
+                    index,
+                    first_value_hint=first_value_hint,
                     last_non_empty_index=last_non_empty_index,
                     column_count=column_count,
                 )
-                and not _looks_like_page_footer_line(lines[index + 1])
-                and _is_split_footer_line(
-                    lines[index],
-                    first_value=first_value_hint,
-                    is_last_line=False,
-                    column_count=column_count,
-                )
-            ):
-                # Empty split-row value with only a page number before non-table prose (#1181).
-                skip_as_footer = True
             if skip_as_footer:
                 break
             values.append(lines[index].strip())
