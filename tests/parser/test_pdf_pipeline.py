@@ -937,8 +937,33 @@ def test_two_column_positioned_pdf_parses_under_pypdf(
             ["Participant count  36", "Funded ratio  80%", "12"],
         ),
         (
+            ["Participant count", "36", "Funded ratio", "80%"],
+            ["Participant count  36", "Funded ratio  80%"],
+        ),
+        (
             ["Participant count", "36", "Funded ratio  80%", "12"],
             ["Participant count  36", "Funded ratio  80%", "12"],
+        ),
+        (
+            ["Participant count", "36", "Funded ratio - actuarial  80.0%", "12"],
+            ["Participant count  36", "Funded ratio - actuarial  80.0%", "12"],
+        ),
+        # Blank row before page number and running footer matching metric hints (#1192).
+        (
+            ["Participant count", "12", "Funded Ratio Summary", "Confidential"],
+            ["Participant count", "12", "Funded Ratio Summary", "Confidential"],
+        ),
+        (
+            ["Participant count", "12", "Funded Ratio Summary", "12"],
+            ["Participant count", "12", "Funded Ratio Summary", "12"],
+        ),
+        (
+            ["Participant count", "12", "Funded Ratio | 2024"],
+            ["Participant count", "12", "Funded Ratio | 2024"],
+        ),
+        (
+            ["Participant count", "12", "Funded Ratio: 2024"],
+            ["Participant count", "12", "Funded Ratio: 2024"],
         ),
         # Empty split row: page number before prose must not join onto the label (#1181).
         (
@@ -1353,6 +1378,57 @@ def test_issue_1181_empty_participant_row_footer_before_prose_escalates(
     parsed = parse_pdf_to_funded_input(payload)
     assert "participant_count" in parsed.missing_metrics
     assert parsed.escalation_required is True
+
+
+@pytest.mark.parametrize(
+    "running_footer",
+    [
+        "Cavanaugh Macdonald Consulting",
+        "Report available online",
+        "Funded Ratio Summary",
+        "Funded Ratio Report 2024",
+        "Funded Ratio - Page 12",
+        "Funded Ratio 2024",
+    ],
+)
+def test_issue_1192_blank_participant_row_with_page_number_and_running_footer_escalates(
+    running_footer: str,
+) -> None:
+    """Regression (#1192): running footers must not cause blank participant rows to absorb page 12.
+
+    Substrings like ``ava`` (``Cavanaugh``, ``available``) and report footers mentioning
+    ``Funded Ratio`` (with or without a year) must not bypass footer detection in
+    ``_rejoin_split_label_value_lines``.
+    """
+    assert _rejoin_split_label_value_lines(["Participant count", "12", running_footer]) == [
+        "Participant count",
+        "12",
+        running_footer,
+    ]
+    payload = replace(
+        _base_input(
+            pdf_bytes=_build_pypdf_split_actuarial_pdf(
+                None,
+                footer="12",
+                trailing_prose=running_footer,
+            ),
+        ),
+        plan_period="FY2024",
+    )
+    parsed = parse_pdf_to_funded_input(payload)
+    assert "participant_count" in parsed.missing_metrics
+    assert parsed.escalation_required is True
+    assert parsed.raw is not None
+    participant_rows = [
+        row for row in parsed.raw.table_rows if "participant" in row.get("label", "").lower()
+    ]
+    assert participant_rows == []
+    facts, _diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="split-actuarial-running-footer",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    assert [fact for fact in facts if fact.metric_name == "participant_count"] == []
 
 
 @pytest.mark.parametrize("empty_cell", ["", "   ", None])
