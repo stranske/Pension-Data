@@ -124,6 +124,23 @@ _METRIC_HINTS: tuple[str, ...] = (
     "participant count",
     "active participants",
 )
+_METRIC_HINT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (hint, re.compile(rf"(?<![a-zA-Z]){re.escape(hint)}(?![a-zA-Z])", re.IGNORECASE))
+    for hint in sorted(_METRIC_HINTS, key=len, reverse=True)
+)
+_COUNT_METRIC_HINTS: frozenset[str] = frozenset(
+    {
+        "participant count",
+        "active participants",
+    }
+)
+_METRIC_ROW_VALUE_PREFIX_PATTERN = re.compile(r"^(?:[\s:|]|\([^()]*\))*")
+_METRIC_ROW_LABEL_QUALIFIER_PATTERN = re.compile(r"\s+-\s+actuarial\b", re.IGNORECASE)
+_METRIC_ROW_GLUED_UNIT_SUFFIX_PATTERN = re.compile(
+    r"^(?:million|billion|thousand|mn|bn|mm|m|b|k|percent|pct|usd|cad|eur|gbp)(?![a-zA-Z])",
+    re.IGNORECASE,
+)
+_METRIC_ROW_DATE_OR_RANGE_SUFFIX_PATTERN = re.compile(r"^(?:/\d|-\d)")
 
 
 def _decode_pdf_string_token(token: str) -> str:
@@ -340,8 +357,7 @@ def _extract_page_lines(
 
 
 def _looks_like_metric_label(label: str) -> bool:
-    lowered = label.lower()
-    return any(hint in lowered for hint in _METRIC_HINTS)
+    return any(pattern.search(label) is not None for _, pattern in _METRIC_HINT_PATTERNS)
 
 
 def _leading_money_unit_annotation(text: str) -> str:
@@ -416,23 +432,39 @@ def _has_valid_table_value_cells(cells: Sequence[str]) -> bool:
 def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
     if _looks_like_prose_line(line):
         return None
-    lowered = line.lower()
 
-    for hint in sorted(_METRIC_HINTS, key=len, reverse=True):
-        hint_index = lowered.find(hint)
-        if hint_index == -1:
+    for hint, pattern in _METRIC_HINT_PATTERNS:
+        hint_match = pattern.search(line)
+        if hint_match is None:
             continue
-        label_end = hint_index + len(hint)
+        hint_index = hint_match.start()
+        label_end = hint_match.end()
+        qualifier_match = _METRIC_ROW_LABEL_QUALIFIER_PATTERN.match(line, label_end)
+        if qualifier_match is not None:
+            label_end = qualifier_match.end()
         # A label can carry its own unit. Skip the annotation when locating the value
         # so digits in declarations such as "($000)" and "in 000s" stay out of the value.
         label_end += len(_leading_money_unit_annotation(line[label_end:]))
         tail = line[label_end:]
-        value_match = _VALUE_TOKEN_PATTERN.search(tail)
+        prefix_match = _METRIC_ROW_VALUE_PREFIX_PATTERN.match(tail)
+        value_offset = prefix_match.end() if prefix_match is not None else 0
+        value_match = _VALUE_TOKEN_PATTERN.match(tail, value_offset)
         if value_match is None:
             continue
         label = line[hint_index:label_end]
         value = value_match.group(0)
         suffix = tail[value_match.end() :]
+        if (
+            not value.endswith("%")
+            and _METRIC_ROW_DATE_OR_RANGE_SUFFIX_PATTERN.match(suffix) is not None
+        ):
+            continue
+        if (
+            suffix
+            and suffix[0].isalpha()
+            and _METRIC_ROW_GLUED_UNIT_SUFFIX_PATTERN.match(suffix) is None
+        ):
+            continue
         unit_match = re.match(
             r"\s*(million|billion|thousand|mn|bn)\b",
             suffix,
@@ -443,6 +475,8 @@ def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
             value += f" {unit.strip()}"
         if "%" in tail[value_match.start() : value_match.end() + 4] and not value.endswith("%"):
             value += "%"
+        if hint not in _COUNT_METRIC_HINTS and _parse_year_header_token(value) is not None:
+            continue
         return (label, value)
     return None
 
@@ -710,6 +744,94 @@ def _year_header_column_count(line: str) -> int | None:
     return len(tokens) - first_year
 
 
+def _matches_count_metric_hint(label: str) -> bool:
+    return any(
+        hint in _COUNT_METRIC_HINTS and pattern.search(label) is not None
+        for hint, pattern in _METRIC_HINT_PATTERNS
+    )
+
+
+def _is_complete_metric_row_line(line: str) -> bool:
+    """Whether ``line`` is a complete single-line metric row, not a running footer."""
+    stripped = line.strip()
+    if not stripped or _looks_like_prose_line(stripped):
+        return False
+    columns = [cell.strip() for cell in _TABLE_SPLIT_PATTERN.split(stripped) if cell.strip()]
+    if len(columns) >= 2:
+        if (
+            _looks_like_metric_label(columns[0])
+            and not _looks_like_prose_table_label(columns[0], check_word_limit=False)
+            and _has_valid_table_value_cells(columns[1:])
+        ):
+            value_cells = [cell for cell in columns[1:] if _looks_like_table_value_cell(cell)]
+            # Without active multi-year headers, _extract_table_rows treats leading bare-year
+            # cells as inline year headers and drops rows with no remaining value cells.
+            return not all(_parse_year_header_token(cell) is not None for cell in value_cells)
+        if all(_parse_year_header_token(cell) is not None for cell in columns[1:]):
+            return False
+    if ":" in stripped:
+        left, right = stripped.split(":", 1)
+        if (
+            _looks_like_metric_label(left)
+            and not _looks_like_prose_table_label(left)
+            and _looks_like_table_value_cell(right)
+        ):
+            return not (
+                _parse_year_header_token(right) is not None and not _matches_count_metric_hint(left)
+            )
+    return _metric_like_row_from_line(stripped) is not None
+
+
+def _is_first_split_value_footer(
+    lines: Sequence[str],
+    value_index: int,
+    *,
+    first_value_hint: str,
+    last_non_empty_index: int,
+    column_count: int,
+) -> bool:
+    """Whether ``lines[value_index]`` (first candidate value of a split row) is a page footer."""
+    cur_index = value_index
+    cur_hint = first_value_hint
+    while True:
+        candidate = lines[cur_index]
+        is_last_line = cur_index >= last_non_empty_index
+        if cur_hint or is_last_line:
+            return _is_split_footer_line(
+                candidate,
+                first_value=cur_hint,
+                is_last_line=is_last_line,
+                column_count=column_count,
+            )
+        next_line = lines[cur_index + 1]
+        if (
+            _is_split_value_line(next_line)
+            or _is_complete_metric_row_line(next_line)
+            or _looks_like_page_footer_line(next_line)
+        ):
+            return False
+        if not _is_split_footer_line(
+            candidate,
+            first_value=cur_hint,
+            is_last_line=True,
+            column_count=column_count,
+        ):
+            return False
+        # Empty split-row value with only a page number before non-table text (#1181, #1192).
+        # A split-looking footer can repeat the page number. Only follow the chain if
+        # the next candidate repeats this number, so a later footer can't discard a count.
+        if (
+            cur_index + 2 >= len(lines)
+            or not _is_split_label_line(next_line)
+            or not _is_split_value_line(lines[cur_index + 2])
+        ):
+            return True
+        if lines[cur_index + 2].strip() != candidate.strip():
+            return False
+        cur_hint = "-" if _split_label_line_has_blank_value(next_line) else ""
+        cur_index += 2
+
+
 def _rejoin_split_label_value_lines(
     lines: Sequence[str],
     *,
@@ -762,7 +884,7 @@ def _rejoin_split_label_value_lines(
                 orphan_split_label = False
                 continue
             column_count = header_columns
-            if "|" not in line:
+            if header_columns >= 2 and "|" not in line:
                 tokens = re.sub(r"(?i)\bfy\s+", "FY", line).split()
                 label_tokens = [
                     token for token in tokens if _parse_year_header_token(token) is None
@@ -810,7 +932,6 @@ def _rejoin_split_label_value_lines(
                 candidate_position,
             )
             first_value = values[0] if values else first_value_hint
-            skip_as_footer = False
             if values or first_value_hint or candidate_is_last_line or candidate_is_different_row:
                 skip_as_footer = _is_split_footer_line(
                     lines[index],
@@ -819,21 +940,14 @@ def _rejoin_split_label_value_lines(
                     column_count=column_count,
                     is_different_row=candidate_is_different_row,
                 )
-            elif (
-                index + 1 < len(lines)
-                and not _is_split_value_line(lines[index + 1])
-                and _metric_like_row_from_line(lines[index + 1]) is None
-                and not _is_split_label_line(lines[index + 1])
-                and not _looks_like_page_footer_line(lines[index + 1])
-                and _is_split_footer_line(
-                    lines[index],
-                    first_value=first_value_hint,
-                    is_last_line=False,
+            else:
+                skip_as_footer = _is_first_split_value_footer(
+                    lines,
+                    index,
+                    first_value_hint=first_value_hint,
+                    last_non_empty_index=last_non_empty_index,
                     column_count=column_count,
                 )
-            ):
-                # Empty split-row value with only a page number before non-table prose (#1181).
-                skip_as_footer = True
             if skip_as_footer:
                 break
             values.append(lines[index].strip())

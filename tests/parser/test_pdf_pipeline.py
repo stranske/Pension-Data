@@ -939,8 +939,81 @@ def test_two_column_positioned_pdf_parses_under_pypdf(
             ["Participant count  36", "Funded ratio  80%", "12"],
         ),
         (
+            ["Participant count", "36", "Funded ratio", "80%"],
+            ["Participant count  36", "Funded ratio  80%"],
+        ),
+        (
             ["Participant count", "36", "Funded ratio  80%", "12"],
             ["Participant count  36", "Funded ratio  80%", "12"],
+        ),
+        (
+            ["Participant count", "36", "Funded ratio - actuarial  80.0%", "12"],
+            ["Participant count  36", "Funded ratio - actuarial  80.0%", "12"],
+        ),
+        (
+            ["Participant count", "36", "Active participants", "12", "Funded ratio", "80.0%"],
+            ["Participant count  36", "Active participants  12", "Funded ratio  80.0%"],
+        ),
+        # Blank row before page number and running footer matching metric hints (#1192).
+        (
+            ["Participant count", "12", "Funded Ratio Summary", "Confidential"],
+            ["Participant count", "12", "Funded Ratio Summary", "Confidential"],
+        ),
+        (
+            ["Participant count", "12", "Funded Ratio Summary", "12"],
+            ["Participant count", "12", "Funded Ratio Summary", "12"],
+        ),
+        (
+            ["Participant count", "12", "Funded Ratio Summary", "12", "Confidential"],
+            ["Participant count", "12", "Funded Ratio Summary", "12", "Confidential"],
+        ),
+        (
+            ["Participant count", "12", "Funded Ratio | 2024"],
+            ["Participant count", "12", "Funded Ratio | 2024"],
+        ),
+        (
+            ["Participant count", "12", "Funded Ratio: 2024"],
+            ["Participant count", "12", "Funded Ratio: 2024"],
+        ),
+        (
+            ["Participant count", "12", "AAL 2024"],
+            ["Participant count", "12", "AAL 2024"],
+        ),
+        (
+            ["Participant count", "12", "Schedule of AAL | 2024"],
+            ["Participant count", "12", "Schedule of AAL | 2024"],
+        ),
+        (
+            ["Participant count", "12", "AVA: 2024"],
+            ["Participant count", "12", "AVA: 2024"],
+        ),
+        (
+            ["Participant count", "12", "Funded Ratio 12/31/2024"],
+            ["Participant count", "12", "Funded Ratio 12/31/2024"],
+        ),
+        (
+            ["Participant count", "12", "Funded Ratio: 12/31/2024"],
+            ["Participant count", "12", "Funded Ratio: 12/31/2024"],
+        ),
+        (
+            ["Participant count", "12", "Funded Ratio 06-30-2024"],
+            ["Participant count", "12", "Funded Ratio 06-30-2024"],
+        ),
+        (
+            ["Participant count", "12", "Funded Ratio 12th Annual Report"],
+            ["Participant count", "12", "Funded Ratio 12th Annual Report"],
+        ),
+        (
+            ["2023", "2024", "Participant count", "12", "Cavanaugh Macdonald Consulting"],
+            ["2023  2024", "Participant count", "12", "Cavanaugh Macdonald Consulting"],
+        ),
+        (
+            ["2023", "2024", "Participant count", "12", "Funded Ratio Summary"],
+            ["2023  2024", "Participant count", "12", "Funded Ratio Summary"],
+        ),
+        (
+            ["2023", "2024", "Participant count", "12", "Annual report"],
+            ["2023  2024", "Participant count", "12", "Annual report"],
         ),
         # Empty split row: page number before prose must not join onto the label (#1181).
         (
@@ -986,6 +1059,20 @@ def test_single_space_metric_row_not_rejoined_with_following_line() -> None:
         lines=_rejoin_split_label_value_lines(["Participant count 21,408", "12", "Annual report"]),
     )
     assert [(row["label"], row["value"]) for row in rows] == [("Participant count", "21,408")]
+
+
+def test_issue_1192_single_space_qualified_metric_row() -> None:
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=["Funded ratio - actuarial 80.0%", "Funded Ratio - Page 12"],
+    )
+    assert [(row["label"], row["value"]) for row in rows] == [("Funded ratio - actuarial", "80.0%")]
+
+
+def test_issue_1192_earlier_count_before_ambiguous_final_value() -> None:
+    assert _rejoin_split_label_value_lines(
+        ["Participant count", "36", "Active participants", "12"]
+    ) == ["Participant count  36", "Active participants", "12"]
 
 
 def test_inline_fiscal_year_header_selects_target_year_value() -> None:
@@ -1641,6 +1728,64 @@ def test_issue_1181_empty_participant_row_footer_before_prose_escalates(
     parsed = parse_pdf_to_funded_input(payload)
     assert "participant_count" in parsed.missing_metrics
     assert parsed.escalation_required is True
+
+
+@pytest.mark.parametrize(
+    "running_footer",
+    [
+        "Cavanaugh Macdonald Consulting",
+        "Report available online",
+        "Funded Ratio Summary",
+        "Funded Ratio Report 2024",
+        "Funded Ratio - Page 12",
+        "Funded Ratio 2024",
+        "AAL 2024",
+        "AVA 2024",
+        "Schedule of AAL | 2024",
+        "Actuarial Value of Assets 2024",
+        "Funded Ratio 12/31/2024",
+        "Actuarial Value of Assets 6/30/2024",
+        "Funded Ratio 12th Annual Report",
+    ],
+)
+def test_issue_1192_blank_participant_row_with_page_number_and_running_footer_escalates(
+    running_footer: str,
+) -> None:
+    """Regression (#1192): running footers must not cause blank participant rows to absorb page 12.
+
+    Substrings like ``ava`` (``Cavanaugh``, ``available``) and report footers mentioning
+    ``Funded Ratio`` (with or without a year) must not bypass footer detection in
+    ``_rejoin_split_label_value_lines``.
+    """
+    assert _rejoin_split_label_value_lines(["Participant count", "12", running_footer]) == [
+        "Participant count",
+        "12",
+        running_footer,
+    ]
+    payload = replace(
+        _base_input(
+            pdf_bytes=_build_pypdf_split_actuarial_pdf(
+                None,
+                footer="12",
+                trailing_prose=running_footer,
+            ),
+        ),
+        plan_period="FY2024",
+    )
+    parsed = parse_pdf_to_funded_input(payload)
+    assert "participant_count" in parsed.missing_metrics
+    assert parsed.escalation_required is True
+    assert parsed.raw is not None
+    participant_rows = [
+        row for row in parsed.raw.table_rows if "participant" in row.get("label", "").lower()
+    ]
+    assert participant_rows == []
+    facts, _diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="split-actuarial-running-footer",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    assert [fact for fact in facts if fact.metric_name == "participant_count"] == []
 
 
 @pytest.mark.parametrize("empty_cell", ["", "   ", None])
