@@ -1559,6 +1559,15 @@ def test_issue_1191_line_positions_distinguish_footer_from_same_row_count() -> N
     ]
 
 
+def test_issue_1185_same_row_last_line_requires_both_positions() -> None:
+    """Missing row coordinates must not bypass last-line footer detection (#1185)."""
+    lines = ["Participant count", "12"]
+    assert _rejoin_split_label_value_lines(
+        lines,
+        line_positions=[_LineRowPosition(row_coord=590.0, font_height=11.0), None],
+    ) == ["Participant count", "12"]
+
+
 def test_issue_1191_doc_lineage_stage_aligns_pypdf_row_positions() -> None:
     """Regression (#1191): doc_lineage stage also avoids absorbing footer ``12`` before Funded ratio."""
     pdf_bytes = _build_pypdf_blank_participant_footer_before_funded_ratio_pdf(None)

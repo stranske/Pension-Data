@@ -943,7 +943,8 @@ def _rejoin_split_label_value_lines(
                 and not values
                 and candidate_is_last_line
                 and not candidate_is_different_row
-                and line_positions is not None
+                and label_position is not None
+                and candidate_position is not None
             )
             if same_row_last_line_value:
                 skip_as_footer = False
