@@ -1090,25 +1090,6 @@ def test_issue_1181_blank_participant_with_footer_missing_metric_requires_escala
     assert any(flag.startswith("missing_required_metrics:") for flag in parsed.actionable_flags)
 
 
-def _pre_1178_rejoin_absorbing_participant_footer(lines: list[str]) -> list[str]:
-    """Pre-#1178 rejoin that appended a page footer onto ``Participant count -``."""
-    rejoined: list[str] = []
-    index = 0
-    while index < len(lines):
-        line = lines[index]
-        if (
-            line == "Participant count -"
-            and index + 1 < len(lines)
-            and lines[index + 1].strip() == "12"
-        ):
-            rejoined.append("Participant count -  12")
-            index += 2
-            continue
-        rejoined.append(line)
-        index += 1
-    return rejoined
-
-
 def test_issue_1181_footer_rejoin_regression_avoids_silent_false_complete() -> None:
     """Regression: footer absorption must not clear missing participant_count without escalation.
 
@@ -1118,8 +1099,8 @@ def test_issue_1181_footer_rejoin_regression_avoids_silent_false_complete() -> N
     placeholder row separate from the footer (see ``_split_label_line_has_blank_value``).
     """
     with patch(
-        "pension_data.parser.pdf_pipeline._rejoin_split_label_value_lines",
-        side_effect=_pre_1178_rejoin_absorbing_participant_footer,
+        "pension_data.parser.pdf_pipeline._is_split_footer_line",
+        return_value=False,
     ):
         regressed = _parse_split_actuarial_pdf("-")
     assert regressed.missing_metrics == ()
