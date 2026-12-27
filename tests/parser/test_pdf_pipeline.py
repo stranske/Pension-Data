@@ -1050,7 +1050,7 @@ def test_single_space_metric_row_with_bare_year_not_rewritten() -> None:
 def _build_pypdf_split_actuarial_pdf(
     participant_count_cell: str | None,
     *,
-    footer: str = "12",
+    footer: str | None = "12",
     trailing_prose: str | None = None,
 ) -> bytes:
     """In-memory actuarial table PDF: label at x=60, values at x=330, footer page number below."""
@@ -1078,7 +1078,8 @@ def _build_pypdf_split_actuarial_pdf(
         ops.append(f"BT 1 0 0 1 60 {y_coordinate} Tm (Participant count) Tj T* ET")
         if participant_count_cell is not None:
             ops.append(f"BT 1 0 0 1 330 {y_coordinate} Tm ({participant_count_cell}) Tj T* ET")
-    ops.append(f"BT 1 0 0 1 300 50 Tm ({footer}) Tj T* ET")
+    if footer is not None:
+        ops.append(f"BT 1 0 0 1 300 50 Tm ({footer}) Tj T* ET")
     if trailing_prose is not None:
         ops.append(f"BT 1 0 0 1 60 40 Tm ({trailing_prose}) Tj T* ET")
     writer = PdfWriter()
@@ -1107,12 +1108,41 @@ def _build_pypdf_split_actuarial_pdf(
     return buffer.getvalue()
 
 
-def _parse_split_actuarial_pdf(participant_count_cell: str | None) -> PDFParserResult:
+def _parse_split_actuarial_pdf(
+    participant_count_cell: str | None, *, footer: str | None = "12"
+) -> PDFParserResult:
     payload = replace(
-        _base_input(pdf_bytes=_build_pypdf_split_actuarial_pdf(participant_count_cell)),
+        _base_input(
+            pdf_bytes=_build_pypdf_split_actuarial_pdf(participant_count_cell, footer=footer)
+        ),
         plan_period="FY2024",
     )
     return parse_pdf_to_funded_input(payload)
+
+
+def test_unnumbered_page_ending_with_split_participant_count_keeps_twelve() -> None:
+    """Regression (#1185): a genuine last-row count of 12 with no page footer is not a footer.
+
+    Without a footer the plain text ends ``Participant count`` / ``12`` exactly as an empty
+    cell followed by page number 12 does; the shared baseline tells the two apart.
+    """
+    parsed = _parse_split_actuarial_pdf("12", footer=None)
+    assert parsed.missing_metrics == ()
+    assert parsed.escalation_required is False
+    assert parsed.raw is not None
+    participant_rows = [
+        row for row in parsed.raw.table_rows if "participant" in row.get("label", "").lower()
+    ]
+    assert [(row["label"], row["value"]) for row in participant_rows] == [
+        ("Participant count", "12")
+    ]
+    facts, _diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="split-actuarial",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    participant = next(fact for fact in facts if fact.metric_name == "participant_count")
+    assert participant.normalized_value == pytest.approx(12)
 
 
 def test_participant_count_footer_blank_placeholder_skips_page_number() -> None:

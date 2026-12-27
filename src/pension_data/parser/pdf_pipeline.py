@@ -9,7 +9,7 @@ from importlib.util import find_spec
 from io import BytesIO
 from typing import Literal
 
-from pypdf import PdfReader
+from pypdf import PageObject, PdfReader
 from stranske_pdf_extract.contract import EscalationEvent, ParserAttempt
 from stranske_pdf_extract.orchestration import ParserStage, run_fallback_chain
 
@@ -541,7 +541,11 @@ def _year_header_column_count(line: str) -> int | None:
     return len(tokens) - first_year
 
 
-def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
+def _rejoin_split_label_value_lines(
+    lines: Sequence[str],
+    *,
+    last_line_shares_baseline: bool | None = None,
+) -> list[str]:
     """Rejoin table rows that pypdf 6.x+ plain extraction splits into one cell per line.
 
     Same-row cells at distant x positions (label at x=60, value at x=330) come back as
@@ -551,6 +555,11 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
     cannot be recovered from split lines. A row takes at most one value per active year
     column (one value without year headers), so a trailing numeric footer or page number
     is never appended to the last row.
+
+    Plain text cannot tell a genuine last-row value from an empty cell followed by a page
+    number, so a bare integer on the last nonblank line is a footer by default. When the
+    caller knows from glyph positions that the last line shares a baseline with the line before
+    it (``last_line_shares_baseline=True``), it is a table cell, not a footer (#1185).
     """
     rejoined: list[str] = []
     column_count = 1
@@ -618,7 +627,9 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
         while (
             index < len(lines) and len(values) < column_count and _is_split_value_line(lines[index])
         ):
-            candidate_is_last_line = index >= last_non_empty_index
+            candidate_is_last_line = (
+                index >= last_non_empty_index and last_line_shares_baseline is not True
+            )
             first_value = values[0] if values else first_value_hint
             skip_as_footer = False
             if values or first_value_hint or candidate_is_last_line:
@@ -978,14 +989,68 @@ def _best_partial(stage_candidates: dict[str, _StageCandidate]) -> _StageCandida
     return ranked[0]
 
 
+_SAME_BASELINE_TOLERANCE = 1.0
+
+
+def _rejoined_pypdf_page_text(page: PageObject) -> str:
+    """Extract a page's plain text and rejoin split table rows, using glyph baselines.
+
+    pypdf reports each text fragment's position; whether the last nonblank line sits on the
+    previous line's baseline separates a genuine last-row value (``Participant count``
+    and ``12`` at the same y) from a standalone page number below the table (#1185).
+    """
+    fragments: list[tuple[str, float]] = []
+
+    def _visit(
+        text: str,
+        cm: Sequence[float],
+        tm: Sequence[float],
+        _font_dict: object,
+        _font_size: object,
+    ) -> None:
+        stripped = text.strip()
+        if stripped:
+            fragments.append((stripped, tm[4] * cm[1] + tm[5] * cm[3] + cm[5]))
+
+    lines = (page.extract_text(visitor_text=_visit) or "").splitlines()
+    return "\n".join(
+        _rejoin_split_label_value_lines(
+            lines,
+            last_line_shares_baseline=_last_line_shares_baseline(lines, fragments),
+        )
+    )
+
+
+def _last_line_shares_baseline(
+    lines: Sequence[str], fragments: Sequence[tuple[str, float]]
+) -> bool | None:
+    """Whether the page's last nonblank line shares a baseline with the line before it.
+
+    A split row's cells (``Participant count`` / ``12``) share a baseline; a page number
+    printed below the table does not. Returns ``None`` when either line cannot be matched to
+    a located fragment, so the caller keeps the text-only default.
+    """
+    nonblank = [line.strip() for line in lines if line.strip()]
+    if len(nonblank) < 2:
+        return None
+    previous_line, last_line = nonblank[-2], nonblank[-1]
+    matches = [index for index, (text, _y) in enumerate(fragments) if text == last_line]
+    if not matches:
+        return None
+    match_index = matches[-1]
+    previous = [
+        y for index, (text, y) in enumerate(fragments[:match_index]) if text == previous_line
+    ]
+    if not previous:
+        return None
+    return abs(previous[-1] - fragments[match_index][1]) <= _SAME_BASELINE_TOLERANCE
+
+
 def _build_text_stage(input_payload: PDFParserInput) -> ParserStageOutput:
     page_texts: tuple[str, ...] = ()
     try:
         reader = PdfReader(BytesIO(input_payload.pdf_bytes), strict=False)
-        page_texts = tuple(
-            "\n".join(_rejoin_split_label_value_lines((page.extract_text() or "").splitlines()))
-            for page in reader.pages
-        )
+        page_texts = tuple(_rejoined_pypdf_page_text(page) for page in reader.pages)
     except Exception:  # noqa: BLE001 - decoding/parsing errors should fall through to fallback path
         page_texts = ()
 
