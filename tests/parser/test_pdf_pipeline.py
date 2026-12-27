@@ -25,6 +25,7 @@ from pension_data.parser.pdf_pipeline import (
     PDFParserResult,
     _build_doc_lineage_stage,
     _extract_table_rows,
+    _is_split_footer_line,
     _rejoin_split_label_value_lines,
     parse_pdf_to_funded_input,
 )
@@ -896,6 +897,7 @@ def test_two_column_positioned_pdf_parses_under_pypdf(
             ["Participant count", "-", "12"],
             ["Participant count", "-", "12"],
         ),
+        # pypdf 6.x split rows: join the real count, keep the page-number footer separate (#1181).
         (
             ["Participant count", "12", "12"],
             ["Participant count  12", "12"],
@@ -928,6 +930,11 @@ def test_two_column_positioned_pdf_parses_under_pypdf(
         (
             ["Participant count", "12", "12", "   "],
             ["Participant count  12", "12", "   "],
+        ),
+        # Empty split row: page number before prose must not join onto the label (#1181).
+        (
+            ["Participant count", "12", "Annual report"],
+            ["Participant count", "12", "Annual report"],
         ),
         (
             ["2023", "2024", "Participant count", "12"],
@@ -1032,7 +1039,10 @@ def test_single_space_metric_row_with_bare_year_not_rewritten() -> None:
 
 
 def _build_pypdf_split_actuarial_pdf(
-    participant_count_cell: str | None, *, footer: str = "12"
+    participant_count_cell: str | None,
+    *,
+    footer: str = "12",
+    trailing_prose: str | None = None,
 ) -> bytes:
     """In-memory actuarial table PDF: label at x=60, values at x=330, footer page number below."""
     rows = (
@@ -1060,6 +1070,8 @@ def _build_pypdf_split_actuarial_pdf(
         if participant_count_cell is not None:
             ops.append(f"BT 1 0 0 1 330 {y_coordinate} Tm ({participant_count_cell}) Tj T* ET")
     ops.append(f"BT 1 0 0 1 300 50 Tm ({footer}) Tj T* ET")
+    if trailing_prose is not None:
+        ops.append(f"BT 1 0 0 1 60 40 Tm ({trailing_prose}) Tj T* ET")
     writer = PdfWriter()
     page = writer.add_blank_page(width=612, height=792)
     page[NameObject("/Resources")] = DictionaryObject(
@@ -1114,6 +1126,102 @@ def test_participant_count_footer_blank_placeholder_skips_page_number() -> None:
     assert without_rejoin.escalation_required is True
 
 
+@pytest.mark.parametrize(
+    ("footer", "first_value", "column_count", "is_last_line", "expected_footer"),
+    [
+        # Gemini advisory (#1181): blank participant row must not absorb a trailing page number.
+        ("12", "", 1, True, True),
+        ("12", "", 1, False, True),
+        ("12", "-", 1, True, True),
+        # Genuine small counts stay values when not on the page's last line.
+        ("12", "12", 1, False, False),
+    ],
+)
+def test_issue_1181_split_footer_line_classifies_page_number(
+    footer: str,
+    first_value: str,
+    column_count: int,
+    is_last_line: bool,
+    expected_footer: bool,
+) -> None:
+    assert (
+        _is_split_footer_line(
+            footer,
+            first_value=first_value,
+            is_last_line=is_last_line,
+            column_count=column_count,
+        )
+        is expected_footer
+    )
+
+
+@pytest.mark.parametrize("participant_count_cell", ("-", "", None, "   "))
+@pytest.mark.parametrize("trailing_prose", [None, "Annual report"])
+def test_issue_1181_reported_cases_blank_participant_footer_escalates(
+    participant_count_cell: str | None,
+    trailing_prose: str | None,
+) -> None:
+    """Gemini advisory (#1181) on #1178 merge ``ffdadb9``: reported cases must escalate.
+
+    A blank or placeholder participant count plus a page-number footer must not parse as
+    ``participant_count``=12 without escalation, including when page-level prose follows
+    the footer (so the footer line is not the last extracted line).
+    """
+    payload = replace(
+        _base_input(
+            pdf_bytes=_build_pypdf_split_actuarial_pdf(
+                participant_count_cell,
+                trailing_prose=trailing_prose,
+            )
+        ),
+        plan_period="FY2024",
+    )
+    parsed = parse_pdf_to_funded_input(payload)
+    assert "participant_count" in parsed.missing_metrics
+    assert parsed.escalation_required is True
+    assert parsed.escalation is not None
+    assert parsed.escalation.reason == "parser_fallback_exhaustion"
+    assert any(flag.startswith("missing_required_metrics:") for flag in parsed.actionable_flags)
+
+
+def test_issue_1181_blank_placeholder_footer_before_prose_not_absorbed() -> None:
+    """Regression (#1181): prose below the page number must not disable footer detection."""
+    assert _rejoin_split_label_value_lines(["Participant count -", "12", "Annual report"]) == [
+        "Participant count -",
+        "12",
+        "Annual report",
+    ]
+
+
+def test_issue_1181_footer_rejoin_regression_avoids_silent_false_complete() -> None:
+    """Regression: footer absorption must not clear missing participant_count without escalation.
+
+    Before #1178, rejoin turned ``Participant count -`` plus a trailing ``12`` footer into a
+    single row that still mapped to ``participant_count``=12, so the fallback ladder completed
+    with ``escalation_required`` false. Current ``_rejoin_split_label_value_lines`` keeps the
+    placeholder row separate from the footer (see ``_split_label_line_has_blank_value``).
+    """
+    with patch(
+        "pension_data.parser.pdf_pipeline._is_split_footer_line",
+        return_value=False,
+    ):
+        regressed = _parse_split_actuarial_pdf("-")
+    assert regressed.missing_metrics == ()
+    assert regressed.escalation_required is False
+
+    parsed = _parse_split_actuarial_pdf("-")
+    assert "participant_count" in parsed.missing_metrics
+    assert parsed.escalation_required is True
+
+
+def test_genuine_split_count_two_twelves_not_dropped() -> None:
+    # The elif in the rejoin loop preserves the first 12 when the next line is also numeric.
+    assert _rejoin_split_label_value_lines(["Participant count", "12", "12"]) == [
+        "Participant count  12",
+        "12",
+    ]
+
+
 def test_participant_count_footer_genuine_split_row_still_emits_twelve() -> None:
     """Regression: a real split-row count of 12 must survive when the footer is also 12."""
     parsed = _parse_split_actuarial_pdf("12")
@@ -1127,6 +1235,22 @@ def test_participant_count_footer_genuine_split_row_still_emits_twelve() -> None
     )
     participant = next(fact for fact in facts if fact.metric_name == "participant_count")
     assert participant.normalized_value == pytest.approx(12)
+
+
+@pytest.mark.parametrize("trailing_prose", [None, "Annual report"])
+def test_issue_1181_empty_participant_row_footer_before_prose_escalates(
+    trailing_prose: str | None,
+) -> None:
+    """Gemini advisory (#1181): missing split-row value must not absorb a page footer before prose."""
+    payload = replace(
+        _base_input(
+            pdf_bytes=_build_pypdf_split_actuarial_pdf(None, trailing_prose=trailing_prose),
+        ),
+        plan_period="FY2024",
+    )
+    parsed = parse_pdf_to_funded_input(payload)
+    assert "participant_count" in parsed.missing_metrics
+    assert parsed.escalation_required is True
 
 
 @pytest.mark.parametrize("empty_cell", ["", "   ", None])
