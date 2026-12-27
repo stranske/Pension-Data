@@ -516,7 +516,7 @@ def _is_split_footer_line(
     cell = line.strip()
     if re.fullmatch(r"\d{1,4}", cell) is None:
         return False
-    if not first_value.strip() or _looks_like_table_placeholder_cell(first_value):
+    if _looks_like_table_placeholder_cell(first_value):
         return column_count <= 1 or is_last_line
     if is_last_line or re.search(r"[$%]", first_value) is not None:
         return True
@@ -633,15 +633,18 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
                 and not _is_split_value_line(lines[index + 1])
                 and _metric_like_row_from_line(lines[index + 1]) is None
                 and not _is_split_label_line(lines[index + 1])
-                and _is_split_footer_line(
-                    lines[index],
-                    first_value=first_value_hint,
-                    is_last_line=False,
-                    column_count=column_count,
-                )
             ):
                 # Empty split-row value with only a page number before non-table prose (#1181).
-                skip_as_footer = True
+                # Longer bare integers before prose or "Page N" lines are metric values (#1188).
+                if first_value_hint:
+                    skip_as_footer = _is_split_footer_line(
+                        lines[index],
+                        first_value=first_value_hint,
+                        is_last_line=False,
+                        column_count=column_count,
+                    )
+                elif len(lines[index].strip()) <= 2:
+                    skip_as_footer = True
             if skip_as_footer:
                 break
             values.append(lines[index].strip())

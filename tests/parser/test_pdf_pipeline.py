@@ -936,6 +936,29 @@ def test_two_column_positioned_pdf_parses_under_pypdf(
             ["Participant count", "36", "Funded ratio", "80%", "12"],
             ["Participant count  36", "Funded ratio  80%", "12"],
         ),
+        # Advisory #1188: bare 3+ digit values before prose or page labels are metrics, not footers.
+        (
+            ["Participant count", "450", "Annual report"],
+            ["Participant count  450", "Annual report"],
+        ),
+        (
+            ["Participant count", "450", "Page 12"],
+            ["Participant count  450", "Page 12"],
+        ),
+        (
+            [
+                "Actuarial accrued liability ($ millions)",
+                "612",
+                "Actuarial value of assets ($ millions)",
+                "489",
+                "12",
+            ],
+            [
+                "Actuarial accrued liability ($ millions)  612",
+                "Actuarial value of assets ($ millions)  489",
+                "12",
+            ],
+        ),
         (
             ["Participant count", "36", "Funded ratio  80%", "12"],
             ["Participant count  36", "Funded ratio  80%", "12"],
