@@ -1,1 +1,21 @@
 <!-- bootstrap for cursor on issue #1181 run:52064872177-1 -->
+
+## Issue #1181 closing comment (Gemini advisory on #1178)
+
+**Verdict:** The reported behavior does **not** reproduce on current `main` (including merge commit `ffdadb9` from #1178). No further parser change is required beyond that fix.
+
+**Evidence**
+
+1. **End-to-end:** `test_issue_1181_blank_participant_with_footer_missing_metric_requires_escalation` parses a split-actuarial PDF with `Participant count -` and a trailing `12` page footer. `participant_count` stays in `missing_metrics`, `escalation_required` is true, and `escalation.reason == "parser_fallback_exhaustion"`.
+
+2. **Regression guard:** `test_issue_1181_footer_rejoin_regression_avoids_silent_false_complete` patches `_is_split_footer_line` to simulate pre-#1178 rejoin behavior (footer absorbed as metric value `12` with `escalation_required` false). With the real implementation, the same PDF escalates.
+
+3. **Parser path:** `_rejoin_split_label_value_lines` skips trailing integers when `_is_split_footer_line` applies, including for blank placeholder rows via `_split_label_line_has_blank_value` (`src/pension_data/parser/pdf_pipeline.py`). `test_issue_1181_split_footer_line_classifies_page_number` locks that classification.
+
+**Tests run**
+
+```bash
+pytest tests/parser/test_pdf_pipeline.py -k "issue_1181 or participant_count_footer" -m "not slow"
+```
+
+Deliberate break: patching `_is_split_footer_line` to always return `False` restores the silent false-complete path (see regression test above).

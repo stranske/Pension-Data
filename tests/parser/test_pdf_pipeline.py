@@ -24,6 +24,7 @@ from pension_data.parser.pdf_pipeline import (
     PDFParserInput,
     _build_doc_lineage_stage,
     _extract_table_rows,
+    _is_split_footer_line,
     _rejoin_split_label_value_lines,
     parse_pdf_to_funded_input,
 )
@@ -1071,6 +1072,34 @@ def test_participant_count_footer_blank_placeholder_skips_page_number() -> None:
         without_rejoin = _parse_split_actuarial_pdf("-")
     assert "participant_count" in without_rejoin.missing_metrics
     assert without_rejoin.escalation_required is True
+
+
+@pytest.mark.parametrize(
+    ("footer", "first_value", "column_count", "is_last_line", "expected_footer"),
+    [
+        # Gemini advisory (#1181): blank participant row must not absorb a trailing page number.
+        ("12", "", 1, True, True),
+        ("12", "-", 1, True, True),
+        # Genuine small counts stay values when not on the page's last line.
+        ("12", "12", 1, False, False),
+    ],
+)
+def test_issue_1181_split_footer_line_classifies_page_number(
+    footer: str,
+    first_value: str,
+    column_count: int,
+    is_last_line: bool,
+    expected_footer: bool,
+) -> None:
+    assert (
+        _is_split_footer_line(
+            footer,
+            first_value=first_value,
+            is_last_line=is_last_line,
+            column_count=column_count,
+        )
+        is expected_footer
+    )
 
 
 def test_issue_1181_blank_participant_with_footer_missing_metric_requires_escalation() -> None:
