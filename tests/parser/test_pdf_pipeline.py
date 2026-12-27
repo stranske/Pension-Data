@@ -1155,20 +1155,22 @@ def test_issue_1181_split_footer_line_classifies_page_number(
     )
 
 
+@pytest.mark.parametrize("participant_count_cell", ("-", "", None, "   "))
 @pytest.mark.parametrize("trailing_prose", [None, "Annual report"])
 def test_issue_1181_reported_cases_blank_participant_footer_escalates(
+    participant_count_cell: str | None,
     trailing_prose: str | None,
 ) -> None:
     """Gemini advisory (#1181) on #1178 merge ``ffdadb9``: reported cases must escalate.
 
-    Blank ``Participant count -`` plus a page-number footer must not parse as
+    A blank or placeholder participant count plus a page-number footer must not parse as
     ``participant_count``=12 without escalation, including when page-level prose follows
     the footer (so the footer line is not the last extracted line).
     """
     payload = replace(
         _base_input(
             pdf_bytes=_build_pypdf_split_actuarial_pdf(
-                "-",
+                participant_count_cell,
                 trailing_prose=trailing_prose,
             )
         ),
@@ -1210,6 +1212,14 @@ def test_issue_1181_footer_rejoin_regression_avoids_silent_false_complete() -> N
     parsed = _parse_split_actuarial_pdf("-")
     assert "participant_count" in parsed.missing_metrics
     assert parsed.escalation_required is True
+
+
+def test_genuine_split_count_two_twelves_not_dropped() -> None:
+    # The elif in the rejoin loop preserves the first 12 when the next line is also numeric.
+    assert _rejoin_split_label_value_lines(["Participant count", "12", "12"]) == [
+        "Participant count  12",
+        "12",
+    ]
 
 
 def test_participant_count_footer_genuine_split_row_still_emits_twelve() -> None:
