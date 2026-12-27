@@ -1073,6 +1073,23 @@ def test_participant_count_footer_blank_placeholder_skips_page_number() -> None:
     assert without_rejoin.escalation_required is True
 
 
+def test_issue_1181_blank_participant_with_footer_missing_metric_requires_escalation() -> None:
+    """Re-check Gemini advisory (#1181) on merged #1178: missing count must escalate.
+
+    Advisory claimed a page footer could leave ``participant_count`` missing without
+    triggering escalation. On current main the split-actuarial blank-placeholder PDF still
+    skips the footer in ``_rejoin_split_label_value_lines`` (see
+    ``test_participant_count_footer_blank_placeholder_skips_page_number``) and fallback
+    exhaustion sets ``escalation_required``.
+    """
+    parsed = _parse_split_actuarial_pdf("-")
+    assert "participant_count" in parsed.missing_metrics
+    assert parsed.escalation_required is True
+    assert parsed.escalation is not None
+    assert parsed.escalation.reason == "parser_fallback_exhaustion"
+    assert any(flag.startswith("missing_required_metrics:") for flag in parsed.actionable_flags)
+
+
 def test_participant_count_footer_genuine_split_row_still_emits_twelve() -> None:
     """Regression: a real split-row count of 12 must survive when the footer is also 12."""
     parsed = _parse_split_actuarial_pdf("12")
