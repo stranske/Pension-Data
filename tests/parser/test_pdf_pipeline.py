@@ -933,6 +933,14 @@ def test_two_column_positioned_pdf_parses_under_pypdf(
             ["2023", "2024", "Participant count", "12"],
             ["2023  2024", "Participant count", "12"],
         ),
+        (
+            ["2023", "2024", "Participant count", "12", "   "],
+            ["2023  2024", "Participant count", "12", "   "],
+        ),
+        (
+            ["2023", "2024", "Participant count", "-", "12", "   "],
+            ["2023  2024", "Participant count", "-", "12", "   "],
+        ),
         # Placeholder in the first year column must not block a later year's count.
         (
             ["2023", "2024", "Participant count", "-", "120", "12"],
@@ -1111,6 +1119,7 @@ def test_participant_count_footer_genuine_split_row_still_emits_twelve() -> None
     parsed = _parse_split_actuarial_pdf("12")
     assert parsed.missing_metrics == ()
     assert parsed.escalation_required is False
+    assert parsed.raw is not None
     facts, _diagnostics = extract_funded_and_actuarial_metrics(
         plan_id="split-actuarial",
         plan_period="FY2024",
