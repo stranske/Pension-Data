@@ -56,6 +56,7 @@ _MONEY_CONTEXT_LINE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _YEAR_HEADER_PATTERN = re.compile(r"^(?:fy\s*)?(?P<year>(?:19|20)\d{2})$", re.IGNORECASE)
+_TABLE_NUMBER_HEADING_PATTERN = re.compile(r"(?i)^table\s+\d+\b")
 _PROSE_INDICATOR_PATTERN = re.compile(
     r"\b(?:was|were|is|are|remained|remains|increased|decreased|improved|declined|"
     r"rose|fell|stood|reached|totaled|equaled|equals|exceeded|exceeds|dropped|grew)\b"
@@ -978,14 +979,28 @@ def _rejoin_split_label_value_lines(
     return rejoined
 
 
+def _looks_like_money_unit_section_heading_line(line: str) -> bool:
+    """Section titles that declare a unit but are not metric data rows."""
+    stripped = line.strip()
+    if _TABLE_NUMBER_HEADING_PATTERN.match(stripped):
+        return True
+    without_parens = _PARENTHETICAL_SEGMENT_PATTERN.sub("", stripped).strip()
+    if not without_parens:
+        return False
+    last_token = without_parens.rsplit(maxsplit=1)[-1]
+    return _YEAR_HEADER_PATTERN.fullmatch(last_token) is not None
+
+
 def _has_metric_value(line: str) -> bool:
+    if _looks_like_money_unit_section_heading_line(line):
+        return False
     columns = _TABLE_SPLIT_PATTERN.split(line)
     if len(columns) == 1:
         columns = line.split(":", maxsplit=1)
     if len(columns) == 1:
         return _metric_like_row_from_line(line) is not None
-    label, *values = columns
-    return _looks_like_metric_label(label) and any(
+    _label, *values = columns
+    return any(
         _VALUE_TOKEN_PATTERN.match(
             value.removeprefix(_leading_money_unit_annotation(value)).lstrip()
         )
