@@ -1163,7 +1163,7 @@ def test_participant_count_footer_blank_placeholder_skips_page_number() -> None:
     [
         # Gemini advisory (#1181): blank participant row must not absorb a trailing page number.
         ("12", "", 1, True, True),
-        ("12", "", 1, False, True),
+        ("12", "", 1, False, False),
         ("12", "-", 1, True, True),
         # Genuine small counts stay values when not on the page's last line.
         ("12", "12", 1, False, False),
@@ -1244,6 +1244,14 @@ def test_issue_1181_footer_rejoin_regression_avoids_silent_false_complete() -> N
     parsed = _parse_split_actuarial_pdf("-")
     assert "participant_count" in parsed.missing_metrics
     assert parsed.escalation_required is True
+
+
+def test_split_short_formatted_value_before_prose_rejoins() -> None:
+    """Regression: percent/currency values must not be misclassified as footers via length heuristics."""
+    assert _rejoin_split_label_value_lines(["Discount rate", "8%", "Annual report"]) == [
+        "Discount rate  8%",
+        "Annual report",
+    ]
 
 
 def test_genuine_split_count_two_twelves_not_dropped() -> None:

@@ -643,7 +643,7 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
                         is_last_line=False,
                         column_count=column_count,
                     )
-                elif len(lines[index].strip()) <= 2:
+                elif re.fullmatch(r"\d{1,2}", lines[index].strip()) is not None:
                     skip_as_footer = True
             if skip_as_footer:
                 break
