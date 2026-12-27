@@ -1211,13 +1211,23 @@ def test_participant_count_footer_blank_placeholder_skips_page_number() -> None:
     ]
     assert participant_rows == []
 
+    # Verify that the patched comparison still receives native PDF lines (from pypdf extraction)
+    received_args: list[tuple] = []
+
+    def capture_native_lines(lines: list[str], **kwargs: object) -> list[str]:
+        received_args.append((lines, kwargs))
+        return list(lines)
+
     with patch(
         "pension_data.parser.pdf_pipeline._rejoin_split_label_value_lines",
-        side_effect=lambda lines: list(lines),
+        side_effect=capture_native_lines,
     ):
         without_rejoin = _parse_split_actuarial_pdf("-")
     assert "participant_count" in without_rejoin.missing_metrics
     assert without_rejoin.escalation_required is True
+    # Assert that the patched function received native PDF lines (from pypdf extraction)
+    assert len(received_args) > 0
+    assert "Participant count" in received_args[0][0] or "Participant count -" in received_args[0][0]
 
 
 @pytest.mark.parametrize(
