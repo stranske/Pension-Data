@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from importlib.util import find_spec
 from io import BytesIO
-from math import hypot
+from math import hypot, isfinite
 from typing import Any, Literal
 
 from pypdf import PdfReader
@@ -508,6 +508,7 @@ class _LineRowPosition:
 
     row_coord: float
     font_height: float
+    row_axis: Literal["x", "y"] = "y"
 
 
 def _is_different_visual_row(
@@ -517,6 +518,8 @@ def _is_different_visual_row(
     """Whether two extracted PDF lines sit on distinct visual rows (e.g. table row vs footer)."""
     if label_position is None or candidate_position is None:
         return False
+    if label_position.row_axis != candidate_position.row_axis:
+        return True
     row_tolerance = max(
         6.0,
         0.75 * max(label_position.font_height, candidate_position.font_height),
@@ -554,7 +557,9 @@ def _extract_pypdf_page_lines_with_positions(
                 y = cm1 * tm4 + cm3 * tm5 + cm5
                 baseline_dx = cm0 * tm0 + cm2 * tm1
                 baseline_dy = cm1 * tm0 + cm3 * tm1
-                row_coord = x if abs(baseline_dy) > abs(baseline_dx) else y
+                is_vertical_text = abs(baseline_dy) > abs(baseline_dx)
+                row_axis: Literal["x", "y"] = "x" if is_vertical_text else "y"
+                row_coord = x if is_vertical_text else y
                 up_dx = cm0 * tm2 + cm2 * tm3
                 up_dy = cm1 * tm2 + cm3 * tm3
                 scale = hypot(up_dx, up_dy)
@@ -562,7 +567,12 @@ def _extract_pypdf_page_lines_with_positions(
                 font_height = scale * raw_font_size if scale > 0 else raw_font_size
                 if font_height <= 0:
                     font_height = 11.0
-                position = _LineRowPosition(row_coord=row_coord, font_height=font_height)
+                if isfinite(row_coord) and isfinite(font_height):
+                    position = _LineRowPosition(
+                        row_coord=row_coord,
+                        font_height=font_height,
+                        row_axis=row_axis,
+                    )
             except (TypeError, ValueError):
                 position = None
         chunks.append((start, offset, position))
@@ -612,6 +622,44 @@ def _extract_pypdf_line_positions_by_page(
     except Exception:  # noqa: BLE001 - non-PDF or OCR-only inputs simply omit row coordinates
         return {}
     return positions_by_page
+
+
+def _align_line_positions_to_source_lines(
+    source_lines: Sequence[str],
+    pypdf_lines: Sequence[str],
+    pypdf_positions: Sequence[_LineRowPosition | None],
+) -> list[_LineRowPosition | None] | None:
+    """Align pypdf line row positions to doc_lineage lines even when blank lines are dropped."""
+    if len(pypdf_lines) == len(source_lines) and all(
+        pypdf_line.strip() == source_line.strip()
+        for pypdf_line, source_line in zip(pypdf_lines, source_lines, strict=True)
+    ):
+        return list(pypdf_positions)
+
+    source_non_empty = [
+        (idx, " ".join(line.split())) for idx, line in enumerate(source_lines) if line.strip()
+    ]
+    pypdf_non_empty = [
+        (" ".join(line.split()), pos)
+        for line, pos in zip(pypdf_lines, pypdf_positions, strict=True)
+        if line.strip()
+    ]
+    if len(source_non_empty) != len(pypdf_non_empty):
+        return None
+    if any(
+        source_text != pypdf_text
+        for (_idx, source_text), (pypdf_text, _pos) in zip(
+            source_non_empty, pypdf_non_empty, strict=True
+        )
+    ):
+        return None
+
+    aligned: list[_LineRowPosition | None] = [None] * len(source_lines)
+    for (idx, _source_text), (_pypdf_text, pos) in zip(
+        source_non_empty, pypdf_non_empty, strict=True
+    ):
+        aligned[idx] = pos
+    return aligned
 
 
 def _is_split_footer_line(
@@ -1180,11 +1228,11 @@ def _build_doc_lineage_stage(input_payload: PDFParserInput) -> tuple[ParserStage
         pypdf_page = positions_by_page.get(page_number)
         if pypdf_page is not None:
             pypdf_lines, candidate_positions = pypdf_page
-            if len(pypdf_lines) == len(source_lines) and all(
-                pypdf_line.strip() == source_line.strip()
-                for pypdf_line, source_line in zip(pypdf_lines, source_lines, strict=True)
-            ):
-                page_positions = candidate_positions
+            page_positions = _align_line_positions_to_source_lines(
+                source_lines,
+                pypdf_lines,
+                candidate_positions,
+            )
         lines = _normalize_candidate_lines(
             _rejoin_split_label_value_lines(source_lines, line_positions=page_positions),
             preserve_column_spaces=True,
