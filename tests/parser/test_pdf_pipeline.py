@@ -994,7 +994,12 @@ def test_single_space_metric_row_with_bare_year_not_rewritten() -> None:
     assert [(row["label"], row["value"]) for row in rows] == [("Participant count", "2024")]
 
 
-def _build_pypdf_split_actuarial_pdf(participant_count_cell: str, *, footer: str = "12") -> bytes:
+def _build_pypdf_split_actuarial_pdf(
+    participant_count_cell: str,
+    *,
+    footer: str = "12",
+    trailing_prose: str | None = None,
+) -> bytes:
     """In-memory actuarial table PDF: label at x=60, values at x=330, footer page number below."""
     rows = (
         ("Funded ratio", "80.0%"),
@@ -1020,6 +1025,8 @@ def _build_pypdf_split_actuarial_pdf(participant_count_cell: str, *, footer: str
         ops.append(f"BT 1 0 0 1 60 {y_coordinate} Tm (Participant count) Tj T* ET")
         ops.append(f"BT 1 0 0 1 330 {y_coordinate} Tm ({participant_count_cell}) Tj T* ET")
     ops.append(f"BT 1 0 0 1 300 50 Tm ({footer}) Tj T* ET")
+    if trailing_prose is not None:
+        ops.append(f"BT 1 0 0 1 60 40 Tm ({trailing_prose}) Tj T* ET")
     writer = PdfWriter()
     page = writer.add_blank_page(width=612, height=792)
     page[NameObject("/Resources")] = DictionaryObject(
@@ -1079,6 +1086,7 @@ def test_participant_count_footer_blank_placeholder_skips_page_number() -> None:
     [
         # Gemini advisory (#1181): blank participant row must not absorb a trailing page number.
         ("12", "", 1, True, True),
+        ("12", "", 1, False, True),
         ("12", "-", 1, True, True),
         # Genuine small counts stay values when not on the page's last line.
         ("12", "12", 1, False, False),
@@ -1117,6 +1125,25 @@ def test_issue_1181_blank_participant_with_footer_missing_metric_requires_escala
     assert parsed.escalation is not None
     assert parsed.escalation.reason == "parser_fallback_exhaustion"
     assert any(flag.startswith("missing_required_metrics:") for flag in parsed.actionable_flags)
+
+
+def test_issue_1181_blank_placeholder_footer_before_prose_not_absorbed() -> None:
+    """Regression (#1181): prose below the page number must not disable footer detection."""
+    assert _rejoin_split_label_value_lines(["Participant count -", "12", "Annual report"]) == [
+        "Participant count -",
+        "12",
+        "Annual report",
+    ]
+    parsed = parse_pdf_to_funded_input(
+        replace(
+            _base_input(
+                pdf_bytes=_build_pypdf_split_actuarial_pdf("-", trailing_prose="Annual report")
+            ),
+            plan_period="FY2024",
+        )
+    )
+    assert "participant_count" in parsed.missing_metrics
+    assert parsed.escalation_required is True
 
 
 def test_issue_1181_footer_rejoin_regression_avoids_silent_false_complete() -> None:

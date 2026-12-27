@@ -514,7 +514,7 @@ def _is_split_footer_line(
     cell = line.strip()
     if re.fullmatch(r"\d{1,4}", cell) is None:
         return False
-    if _looks_like_table_placeholder_cell(first_value):
+    if not first_value.strip() or _looks_like_table_placeholder_cell(first_value):
         return column_count <= 1 or is_last_line
     if is_last_line or re.search(r"[$%]", first_value) is not None:
         return True
