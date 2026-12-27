@@ -479,20 +479,27 @@ def _split_label_line_has_blank_value(line: str) -> bool:
     return _looks_like_table_placeholder_cell(trailing_token[1])
 
 
-def _is_split_footer_line(line: str, *, first_value: str, is_last_line: bool) -> bool:
+def _is_split_footer_line(
+    line: str,
+    *,
+    first_value: str,
+    is_last_line: bool,
+    column_count: int,
+) -> bool:
     """Whether a bare integer after a row's first value is a page number or footer.
 
     Applies only once a multi-year row has a value: a bare small integer on the page's last
     line is a page number, and a bare integer is not a second year-column value when the first
     value is currency or a percent (``$1.2``, ``80.0%``), or is comma-grouped (``21,408``)
     while the integer has four digits and so would have been grouped too. A placeholder first
-    value (``-``, ``N/A``) is never followed by a second real metric cell on the same row.
+    value (``-``, ``N/A``) followed only by a trailing page number is still a footer, but in a
+    multi-column year layout a later column may hold a real count after an earlier blank.
     """
     cell = line.strip()
     if re.fullmatch(r"\d{1,4}", cell) is None:
         return False
     if _looks_like_table_placeholder_cell(first_value):
-        return True
+        return column_count <= 1 or is_last_line
     if is_last_line or re.search(r"[$%]", first_value) is not None:
         return True
     return "," in first_value and len(cell) == 4
@@ -585,6 +592,7 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
                         lines[index],
                         first_value=values[0],
                         is_last_line=index == len(lines) - 1,
+                        column_count=column_count,
                     )
                 )
                 or (
@@ -594,6 +602,7 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
                         lines[index],
                         first_value="",
                         is_last_line=index == len(lines) - 1,
+                        column_count=column_count,
                     )
                 )
             )

@@ -903,6 +903,11 @@ def test_two_column_positioned_pdf_parses_under_pypdf(
             ["Participant count -", "12"],
             ["Participant count -", "12"],
         ),
+        # Placeholder in the first year column must not block a later year's count.
+        (
+            ["2023", "2024", "Participant count", "-", "120", "12"],
+            ["2023  2024", "Participant count  -  120", "12"],
+        ),
     ],
 )
 def test_rejoin_split_rows_never_absorbs_numeric_footer(
