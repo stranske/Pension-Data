@@ -1090,6 +1090,46 @@ def test_issue_1181_blank_participant_with_footer_missing_metric_requires_escala
     assert any(flag.startswith("missing_required_metrics:") for flag in parsed.actionable_flags)
 
 
+def _pre_1178_rejoin_absorbing_participant_footer(lines: list[str]) -> list[str]:
+    """Pre-#1178 rejoin that appended a page footer onto ``Participant count -``."""
+    rejoined: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if (
+            line == "Participant count -"
+            and index + 1 < len(lines)
+            and lines[index + 1].strip() == "12"
+        ):
+            rejoined.append("Participant count -  12")
+            index += 2
+            continue
+        rejoined.append(line)
+        index += 1
+    return rejoined
+
+
+def test_issue_1181_footer_rejoin_regression_avoids_silent_false_complete() -> None:
+    """Regression: footer absorption must not clear missing participant_count without escalation.
+
+    Before #1178, rejoin turned ``Participant count -`` plus a trailing ``12`` footer into a
+    single row that still mapped to ``participant_count``=12, so the fallback ladder completed
+    with ``escalation_required`` false. Current ``_rejoin_split_label_value_lines`` keeps the
+    placeholder row separate from the footer (see ``_split_label_line_has_blank_value``).
+    """
+    with patch(
+        "pension_data.parser.pdf_pipeline._rejoin_split_label_value_lines",
+        side_effect=_pre_1178_rejoin_absorbing_participant_footer,
+    ):
+        regressed = _parse_split_actuarial_pdf("-")
+    assert regressed.missing_metrics == ()
+    assert regressed.escalation_required is False
+
+    parsed = _parse_split_actuarial_pdf("-")
+    assert "participant_count" in parsed.missing_metrics
+    assert parsed.escalation_required is True
+
+
 def test_participant_count_footer_genuine_split_row_still_emits_twelve() -> None:
     """Regression: a real split-row count of 12 must survive when the footer is also 12."""
     parsed = _parse_split_actuarial_pdf("12")
