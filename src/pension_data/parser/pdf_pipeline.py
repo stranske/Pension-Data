@@ -468,17 +468,31 @@ def _is_split_label_line(line: str) -> bool:
     )
 
 
+def _split_label_line_has_blank_value(line: str) -> bool:
+    """Whether a split label line marks the metric value as blank (placeholder only)."""
+    stripped = line.strip()
+    if not _is_split_label_line(stripped):
+        return False
+    trailing_token = stripped.rsplit(maxsplit=1)
+    if len(trailing_token) != 2:
+        return False
+    return _looks_like_table_placeholder_cell(trailing_token[1])
+
+
 def _is_split_footer_line(line: str, *, first_value: str, is_last_line: bool) -> bool:
     """Whether a bare integer after a row's first value is a page number or footer.
 
     Applies only once a multi-year row has a value: a bare small integer on the page's last
     line is a page number, and a bare integer is not a second year-column value when the first
     value is currency or a percent (``$1.2``, ``80.0%``), or is comma-grouped (``21,408``)
-    while the integer has four digits and so would have been grouped too.
+    while the integer has four digits and so would have been grouped too. A placeholder first
+    value (``-``, ``N/A``) is never followed by a second real metric cell on the same row.
     """
     cell = line.strip()
     if re.fullmatch(r"\d{1,4}", cell) is None:
         return False
+    if _looks_like_table_placeholder_cell(first_value):
+        return True
     if is_last_line or re.search(r"[$%]", first_value) is not None:
         return True
     return "," in first_value and len(cell) == 4
@@ -565,9 +579,22 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
             and len(values) < column_count
             and _is_split_value_line(lines[index])
             and not (
-                values
-                and _is_split_footer_line(
-                    lines[index], first_value=values[0], is_last_line=index == len(lines) - 1
+                (
+                    values
+                    and _is_split_footer_line(
+                        lines[index],
+                        first_value=values[0],
+                        is_last_line=index == len(lines) - 1,
+                    )
+                )
+                or (
+                    not values
+                    and _split_label_line_has_blank_value(line)
+                    and _is_split_footer_line(
+                        lines[index],
+                        first_value="",
+                        is_last_line=index == len(lines) - 1,
+                    )
                 )
             )
         ):
