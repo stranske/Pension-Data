@@ -601,6 +601,30 @@ def test_unknown_label_row_money_unit_does_not_replace_page_heading() -> None:
     assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
 
 
+def test_year_column_header_money_unit_applies_to_following_rows() -> None:
+    pdf = _units_pdf(
+        b"Amounts in thousands | 2024",
+        b"AAL | 425,000",
+        b"AVA | 510,000",
+    )
+
+    parser_result = parse_pdf_to_funded_input(_base_input(pdf_bytes=pdf))
+    assert parser_result.stage_name == "table_primary"
+    assert parser_result.raw is not None
+    assert _table_value(parser_result.raw.table_rows, "AAL")["money_unit_scale"] == "thousand_usd"
+    assert _table_value(parser_result.raw.table_rows, "AVA")["money_unit_scale"] == "thousand_usd"
+
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p", plan_period="FY2024", raw=parser_result.raw
+    )
+    metrics = {item.metric_name: item for item in facts}
+    assert metrics["aal_usd"].as_reported_unit == "thousand_usd"
+    assert metrics["aal_usd"].normalized_value == 425_000_000.0
+    assert metrics["ava_usd"].as_reported_unit == "thousand_usd"
+    assert metrics["ava_usd"].normalized_value == 510_000_000.0
+    assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
+
+
 def test_year_shaped_metric_value_does_not_replace_page_heading() -> None:
     pdf = _units_pdf(
         b"(in thousands)",
