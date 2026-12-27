@@ -1110,16 +1110,26 @@ def test_issue_1181_split_footer_line_classifies_page_number(
     )
 
 
-def test_issue_1181_blank_participant_with_footer_missing_metric_requires_escalation() -> None:
-    """Re-check Gemini advisory (#1181) on merged #1178: missing count must escalate.
+@pytest.mark.parametrize("trailing_prose", [None, "Annual report"])
+def test_issue_1181_reported_cases_blank_participant_footer_escalates(
+    trailing_prose: str | None,
+) -> None:
+    """Gemini advisory (#1181) on #1178 merge ``ffdadb9``: reported cases must escalate.
 
-    Advisory claimed a page footer could leave ``participant_count`` missing without
-    triggering escalation. On current main the split-actuarial blank-placeholder PDF still
-    skips the footer in ``_rejoin_split_label_value_lines`` (see
-    ``test_participant_count_footer_blank_placeholder_skips_page_number``) and fallback
-    exhaustion sets ``escalation_required``.
+    Blank ``Participant count -`` plus a page-number footer must not parse as
+    ``participant_count``=12 without escalation, including when page-level prose follows
+    the footer (so the footer line is not the last extracted line).
     """
-    parsed = _parse_split_actuarial_pdf("-")
+    payload = replace(
+        _base_input(
+            pdf_bytes=_build_pypdf_split_actuarial_pdf(
+                "-",
+                trailing_prose=trailing_prose,
+            )
+        ),
+        plan_period="FY2024",
+    )
+    parsed = parse_pdf_to_funded_input(payload)
     assert "participant_count" in parsed.missing_metrics
     assert parsed.escalation_required is True
     assert parsed.escalation is not None
@@ -1134,16 +1144,6 @@ def test_issue_1181_blank_placeholder_footer_before_prose_not_absorbed() -> None
         "12",
         "Annual report",
     ]
-    parsed = parse_pdf_to_funded_input(
-        replace(
-            _base_input(
-                pdf_bytes=_build_pypdf_split_actuarial_pdf("-", trailing_prose="Annual report")
-            ),
-            plan_period="FY2024",
-        )
-    )
-    assert "participant_count" in parsed.missing_metrics
-    assert parsed.escalation_required is True
 
 
 def test_issue_1181_footer_rejoin_regression_avoids_silent_false_complete() -> None:

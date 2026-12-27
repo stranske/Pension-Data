@@ -6,7 +6,7 @@
 
 **Evidence**
 
-1. **End-to-end:** `test_issue_1181_blank_participant_with_footer_missing_metric_requires_escalation` parses a split-actuarial PDF with `Participant count -` and a trailing `12` page footer. `participant_count` stays in `missing_metrics`, `escalation_required` is true, and `escalation.reason == "parser_fallback_exhaustion"`.
+1. **End-to-end:** `test_issue_1181_reported_cases_blank_participant_footer_escalates` (footer only and footer + trailing prose) parses split-actuarial PDFs with `Participant count -` and page footer `12`. `participant_count` stays in `missing_metrics`, `escalation_required` is true, and `escalation.reason == "parser_fallback_exhaustion"`.
 
 2. **Regression guard:** `test_issue_1181_footer_rejoin_regression_avoids_silent_false_complete` patches `_is_split_footer_line` to simulate pre-#1178 rejoin behavior (footer absorbed as metric value `12` with `escalation_required` false). With the real implementation, the same PDF escalates.
 
