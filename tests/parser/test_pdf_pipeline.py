@@ -1085,3 +1085,163 @@ def test_participant_count_footer_genuine_split_row_still_emits_twelve() -> None
     )
     participant = next(fact for fact in facts if fact.metric_name == "participant_count")
     assert participant.normalized_value == pytest.approx(12)
+
+
+def _build_two_year_split_pdf_with_non_metric_row() -> bytes:
+    """Descending ``2024 | 2023`` table (label x=40, FY2024 x=400, FY2023 x=500).
+
+    Modeled on ``multi_column_wide_spacing.pdf`` with one non-metric ``Covered payroll`` row
+    above the remaining metric rows; pypdf 6.x plain extraction splits every cell onto its
+    own line.
+    """
+    rows = (
+        ("Funded ratio", "80.0%", "78.0%"),
+        ("Covered payroll", "$100,000", "$95,000"),
+        ("Actuarial accrued liability", "$612,345", "$600,100"),
+        ("Actuarial value of assets", "$489,876", "$470,200"),
+        ("Discount rate", "6.75%", "7.00%"),
+        ("Employer contribution rate", "14.2%", "13.9%"),
+        ("Employee contribution rate", "7.5%", "7.25%"),
+        ("Participant count", "21,408", "20,950"),
+    )
+    ops = ["BT /F1 11 Tf 13.2 TL ET"]
+    ops.append("BT 1 0 0 1 400 730 Tm (2024) Tj T* ET")
+    ops.append("BT 1 0 0 1 500 730 Tm (2023) Tj T* ET")
+    y_coordinate = 710
+    for label, fy2024, fy2023 in rows:
+        ops.append(f"BT 1 0 0 1 40 {y_coordinate} Tm ({label}) Tj T* ET")
+        ops.append(f"BT 1 0 0 1 400 {y_coordinate} Tm ({fy2024}) Tj T* ET")
+        ops.append(f"BT 1 0 0 1 500 {y_coordinate} Tm ({fy2023}) Tj T* ET")
+        y_coordinate -= 20
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    page[NameObject("/Resources")] = DictionaryObject(
+        {
+            NameObject("/Font"): DictionaryObject(
+                {
+                    NameObject("/F1"): DictionaryObject(
+                        {
+                            NameObject("/Type"): NameObject("/Font"),
+                            NameObject("/Subtype"): NameObject("/Type1"),
+                            NameObject("/BaseFont"): NameObject("/Helvetica"),
+                            NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
+                        }
+                    )
+                }
+            )
+        }
+    )
+    stream = DecodedStreamObject()
+    stream.set_data("\n".join(ops).encode("latin-1"))
+    page[NameObject("/Contents")] = stream
+    buffer = BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(
+    "parser_backend",
+    [
+        "legacy",
+        pytest.param(
+            "doc-lineage",
+            marks=pytest.mark.skipif(not _DOC_LINEAGE_INSTALLED, reason="doc_lineage extra"),
+        ),
+    ],
+)
+def test_split_non_metric_row_keeps_descending_year_headers(
+    parser_backend: Literal["doc-lineage", "legacy"],
+) -> None:
+    """Regression (#1177): a split non-metric row must not drop the year headers.
+
+    Before the fix, ``Covered payroll`` stayed split, the year headers were cleared, and every
+    metric row below it took the rightmost (FY2023) value as FY2024 with no escalation.
+    """
+    payload = replace(
+        _base_input(pdf_bytes=_build_two_year_split_pdf_with_non_metric_row()),
+        default_money_unit_scale="thousand_usd",
+        parser_backend=parser_backend,
+        plan_period="FY2024",
+    )
+    parsed = parse_pdf_to_funded_input(payload)
+    assert parsed.missing_metrics == ()
+    assert parsed.escalation_required is False
+    assert parsed.raw is not None
+    facts, _diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="split-two-year",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    by_metric = {fact.metric_name: fact.normalized_value for fact in facts}
+    assert by_metric["funded_ratio"] == pytest.approx(0.80)
+    assert by_metric["aal_usd"] == pytest.approx(612_345_000)
+    assert by_metric["ava_usd"] == pytest.approx(489_876_000)
+    assert by_metric["discount_rate"] == pytest.approx(0.0675)
+    assert by_metric["employer_contribution_rate"] == pytest.approx(0.142)
+    assert by_metric["employee_contribution_rate"] == pytest.approx(0.075)
+    assert by_metric["participant_count"] == pytest.approx(21_408)
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "Comparison of 2023 and 2024",
+        "For the years ended 2023 and 2024",
+        "2023 Annual Report 2024",
+    ],
+)
+def test_prose_heading_with_two_years_is_not_a_year_header(heading: str) -> None:
+    """Regression (#1177): prose mentioning two years must not become a column header."""
+    rejoined = _rejoin_split_label_value_lines(
+        [heading, "Funded ratio", "80.0%", "Participant count", "21,408"]
+    )
+    assert rejoined == [heading, "Funded ratio  80.0%", "Participant count  21,408"]
+    rows = _extract_table_rows(page_number=1, lines=rejoined, target_year="2024")
+    assert [(row["label"], row["value"]) for row in rows] == [
+        ("Funded ratio", "80.0%"),
+        ("Participant count", "21,408"),
+    ]
+
+
+@pytest.mark.parametrize("header", ["2024 | 2023", "Fiscal year | 2024 | 2023"])
+def test_pipe_delimited_year_header_keeps_split_row_columns(header: str) -> None:
+    """Regression (#1179 review): a pipe-delimited year header still sets two columns."""
+    rejoined = _rejoin_split_label_value_lines(
+        [header, "Funded ratio", "80.0%", "78.0%", "Participant count", "21,408", "20,950"]
+    )
+    assert rejoined == [
+        header,
+        "Funded ratio  80.0%  78.0%",
+        "Participant count  21,408  20,950",
+    ]
+    rows = _extract_table_rows(page_number=1, lines=rejoined, target_year="2023")
+    assert [(row["label"], row["value"]) for row in rows] == [
+        ("Funded ratio", "78.0%"),
+        ("Participant count", "20,950"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        # A small second-year count in the middle of the page is a value, not a footer.
+        (
+            ["2024", "2023", "Participant count", "980", "975", "Funded ratio", "80.0%", "78.0%"],
+            ["2024  2023", "Participant count  980  975", "Funded ratio  80.0%  78.0%"],
+        ),
+        # The rejoined non-metric row does not take a trailing page number.
+        (
+            ["2024", "2023", "Covered payroll", "$100,000", "12"],
+            ["2024  2023", "Covered payroll  $100,000", "12"],
+        ),
+        # Without multi-year headers a non-metric label is left as it was.
+        (
+            ["Covered payroll", "$100,000"],
+            ["Covered payroll", "$100,000"],
+        ),
+    ],
+)
+def test_split_rows_keep_small_values_and_skip_footers(
+    lines: list[str], expected: list[str]
+) -> None:
+    assert _rejoin_split_label_value_lines(lines) == expected

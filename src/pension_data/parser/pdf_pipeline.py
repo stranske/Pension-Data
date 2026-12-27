@@ -468,6 +468,22 @@ def _is_split_label_line(line: str) -> bool:
     )
 
 
+def _is_split_non_metric_label_line(line: str) -> bool:
+    """Whether a line is the label cell of a split non-metric table row (``Covered payroll``).
+
+    Rejoining these rows under multi-year headers keeps the row in the table, so the year
+    headers stay active for the metric rows below it.
+    """
+    label = line.strip()
+    if not label or not any(ch.isalpha() for ch in label):
+        return False
+    if _looks_like_metric_label(label) or _is_split_value_line(label):
+        return False
+    if len(_TABLE_SPLIT_PATTERN.split(label)) > 1 or ":" in label:
+        return False
+    return not _looks_like_prose_table_label(label)
+
+
 def _split_label_line_has_blank_value(line: str) -> bool:
     """Whether a split label line marks the metric value as blank (placeholder only)."""
     stripped = line.strip()
@@ -507,14 +523,20 @@ def _is_split_footer_line(
 
 def _year_header_column_count(line: str) -> int | None:
     """Return the year-column count of a header line such as ``Fiscal year  2024  2023``."""
-    tokens = re.sub(r"(?i)\bfy\s+", "FY", line).split()
-    years = [token for token in tokens if _parse_year_header_token(token) is not None]
-    if years and all(
-        _parse_year_header_token(token) is not None or not any(ch.isdigit() for ch in token)
-        for token in tokens
-    ):
-        return len(years)
-    return None
+    # Pipe-delimited headers ("2024 | 2023") separate columns with "|", not just spaces.
+    tokens = re.sub(r"(?i)\bfy\s+", "FY", line.replace("|", " ")).split()
+    is_year = [_parse_year_header_token(token) is not None for token in tokens]
+    if not any(is_year):
+        return None
+    first_year = is_year.index(True)
+    # Years must be the trailing run after an optional label ("Fiscal year  2024  2023");
+    # prose or headings that mention years ("Comparison of 2024 and 2023",
+    # "2024 Annual Report") are not column headers.
+    if not all(is_year[first_year:]):
+        return None
+    if any(any(ch.isdigit() for ch in token) for token in tokens[:first_year]):
+        return None
+    return len(tokens) - first_year
 
 
 def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
@@ -574,7 +596,12 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
                 rejoined.append(line)
             orphan_split_label = False
             continue
-        if not _is_split_label_line(line):
+        if not _is_split_label_line(line) and not (
+            column_count > 1
+            and index < len(lines)
+            and _is_split_value_line(lines[index])
+            and _is_split_non_metric_label_line(line)
+        ):
             if _looks_like_prose_line(line):
                 column_count = 1
             rejoined.append(line)
