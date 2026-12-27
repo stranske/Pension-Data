@@ -1303,6 +1303,27 @@ def test_split_count_before_metric_row_preserves_genuine_count() -> None:
     assert participant.normalized_value == pytest.approx(36)
 
 
+def test_issue_1187_participant_count_twelve_before_page_twelve_footer() -> None:
+    """Regression (#1187): genuine split count before a ``Page N`` footer must not be dropped."""
+    payload = replace(
+        _base_input(
+            pdf_bytes=_build_pypdf_split_actuarial_pdf("12", footer="Page 12"),
+        ),
+        plan_period="FY2024",
+    )
+    parsed = parse_pdf_to_funded_input(payload)
+    assert parsed.missing_metrics == ()
+    assert parsed.escalation_required is False
+    assert parsed.raw is not None
+    facts, _diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="split-actuarial-page-footer",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    participant = next(fact for fact in facts if fact.metric_name == "participant_count")
+    assert participant.normalized_value == pytest.approx(12)
+
+
 def test_participant_count_footer_genuine_split_row_still_emits_twelve() -> None:
     """Regression: a real split-row count of 12 must survive when the footer is also 12."""
     parsed = _parse_split_actuarial_pdf("12")

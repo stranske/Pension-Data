@@ -39,6 +39,7 @@ _TEXT_TOKEN_PATTERN = re.compile(r"\((?P<token>(?:\\(?:\r\n|[\r\n]|.)|[^\\)])+)\
 _TEXT_ARRAY_PATTERN = re.compile(r"\[(?P<array>(?:\\.|[^\]])*)\]\s*TJ", re.DOTALL)
 _STRING_TOKEN_PATTERN = re.compile(r"\((?P<token>(?:\\(?:\r\n|[\r\n]|.)|[^\\)])+)\)")
 _PAGE_MARKER_PATTERN = re.compile(r"(?m)^\s*%%Page:\s*\d+\s+\d+\s*$")
+_PAGE_FOOTER_LINE_PATTERN = re.compile(r"(?i)^page\s+\d{1,4}\s*$")
 _TABLE_SPLIT_PATTERN = re.compile(r"\s{2,}|\|")
 _NON_PRINTABLE_PATTERN = re.compile(r"[^\x20-\x7E€£]")
 _VALUE_TOKEN_PATTERN = re.compile(
@@ -484,6 +485,11 @@ def _is_split_non_metric_label_line(line: str) -> bool:
     return not _looks_like_prose_table_label(label)
 
 
+def _looks_like_page_footer_line(line: str) -> bool:
+    """Whether an extracted line is a ``Page N`` footer, not a table cell."""
+    return _PAGE_FOOTER_LINE_PATTERN.fullmatch(line.strip()) is not None
+
+
 def _split_label_line_has_blank_value(line: str) -> bool:
     """Whether a split label line marks the metric value as blank (placeholder only)."""
     stripped = line.strip()
@@ -633,6 +639,7 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
                 and not _is_split_value_line(lines[index + 1])
                 and _metric_like_row_from_line(lines[index + 1]) is None
                 and not _is_split_label_line(lines[index + 1])
+                and not _looks_like_page_footer_line(lines[index + 1])
                 and _is_split_footer_line(
                     lines[index],
                     first_value=first_value_hint,
