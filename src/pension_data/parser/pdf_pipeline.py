@@ -935,7 +935,20 @@ def _rejoin_split_label_value_lines(
                 candidate_position,
             )
             first_value = values[0] if values else first_value_hint
-            if values or first_value_hint or candidate_is_last_line or candidate_is_different_row:
+            # With row coordinates, a last-line bare integer on the same row as the split label is
+            # a table value (#1185), not a page footer; without positions keep the last-line heuristic.
+            same_row_last_line_value = (
+                not first_value
+                and not first_value_hint
+                and not values
+                and candidate_is_last_line
+                and not candidate_is_different_row
+                and label_position is not None
+                and candidate_position is not None
+            )
+            if same_row_last_line_value:
+                skip_as_footer = False
+            elif values or first_value_hint or candidate_is_last_line or candidate_is_different_row:
                 skip_as_footer = _is_split_footer_line(
                     lines[index],
                     first_value=first_value,
