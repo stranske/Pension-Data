@@ -1059,6 +1059,20 @@ def test_single_space_metric_row_not_rejoined_with_following_line() -> None:
     assert [(row["label"], row["value"]) for row in rows] == [("Participant count", "21,408")]
 
 
+def test_issue_1192_single_space_qualified_metric_row() -> None:
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=["Funded ratio - actuarial 80.0%", "Funded Ratio - Page 12"],
+    )
+    assert [(row["label"], row["value"]) for row in rows] == [("Funded ratio - actuarial", "80.0%")]
+
+
+def test_issue_1192_earlier_count_before_ambiguous_final_value() -> None:
+    assert _rejoin_split_label_value_lines(
+        ["Participant count", "36", "Active participants", "12"]
+    ) == ["Participant count  36", "Active participants", "12"]
+
+
 def test_inline_fiscal_year_header_selects_target_year_value() -> None:
     rows = _extract_table_rows(
         page_number=1,

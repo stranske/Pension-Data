@@ -134,6 +134,7 @@ _COUNT_METRIC_HINTS: frozenset[str] = frozenset(
     }
 )
 _METRIC_ROW_VALUE_PREFIX_PATTERN = re.compile(r"^(?:[\s:|]|\([^()]*\))*")
+_METRIC_ROW_LABEL_QUALIFIER_PATTERN = re.compile(r"\s+-\s+actuarial\b", re.IGNORECASE)
 _METRIC_ROW_GLUED_UNIT_SUFFIX_PATTERN = re.compile(
     r"^(?:million|billion|thousand|mn|bn|mm|m|b|k|percent|pct|usd|cad|eur|gbp)(?![a-zA-Z])",
     re.IGNORECASE,
@@ -437,6 +438,9 @@ def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
             continue
         hint_index = hint_match.start()
         label_end = hint_match.end()
+        qualifier_match = _METRIC_ROW_LABEL_QUALIFIER_PATTERN.match(line, label_end)
+        if qualifier_match is not None:
+            label_end = qualifier_match.end()
         # A label can carry its own unit. Skip the annotation when locating the value
         # so digits in declarations such as "($000)" and "in 000s" stay out of the value.
         label_end += len(_leading_money_unit_annotation(line[label_end:]))
@@ -651,14 +655,16 @@ def _is_first_split_value_footer(
         ):
             return False
         # Empty split-row value with only a page number before non-table text (#1181, #1192).
-        # If the next line starts another split metric row, keep the candidate only when that
-        # following row has a real (non-footer) value of its own.
+        # A split-looking footer can repeat the page number. Only follow the chain if
+        # the next candidate repeats this number, so a later footer can't discard a count.
         if (
             cur_index + 2 >= len(lines)
             or not _is_split_label_line(next_line)
             or not _is_split_value_line(lines[cur_index + 2])
         ):
             return True
+        if lines[cur_index + 2].strip() != candidate.strip():
+            return False
         cur_hint = "-" if _split_label_line_has_blank_value(next_line) else ""
         cur_index += 2
 
