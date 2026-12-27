@@ -988,7 +988,20 @@ def _looks_like_money_unit_section_heading_line(line: str) -> bool:
     if not without_parens:
         return False
     last_token = without_parens.rsplit(maxsplit=1)[-1]
-    return _YEAR_HEADER_PATTERN.fullmatch(last_token) is not None
+    if _YEAR_HEADER_PATTERN.fullmatch(last_token) is None:
+        return False
+    columns = _TABLE_SPLIT_PATTERN.split(stripped)
+    if len(columns) >= 2:
+        label = columns[0].strip()
+        if _looks_like_metric_label(label):
+            return False
+        trailing_values = [column.strip() for column in columns[1:]]
+        if (
+            len(trailing_values) == 1
+            and _YEAR_HEADER_PATTERN.fullmatch(trailing_values[0]) is not None
+        ):
+            return False
+    return True
 
 
 def _has_metric_value(line: str) -> bool:
