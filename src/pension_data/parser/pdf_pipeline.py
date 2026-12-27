@@ -7,7 +7,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from importlib.util import find_spec
 from io import BytesIO
-from typing import Literal
+from math import hypot, isfinite
+from typing import Any, Literal
 
 from pypdf import PdfReader
 from stranske_pdf_extract.contract import EscalationEvent, ParserAttempt
@@ -535,30 +536,192 @@ def _split_label_line_has_blank_value(line: str) -> bool:
     return _looks_like_table_placeholder_cell(trailing_token[1])
 
 
+@dataclass(frozen=True, slots=True)
+class _LineRowPosition:
+    """Page-space row coordinate and rendered font height for one extracted PDF line."""
+
+    row_coord: float
+    font_height: float
+    row_axis: Literal["x", "y"] = "y"
+
+
+def _is_different_visual_row(
+    label_position: _LineRowPosition | None,
+    candidate_position: _LineRowPosition | None,
+) -> bool:
+    """Whether two extracted PDF lines sit on distinct visual rows (e.g. table row vs footer)."""
+    if label_position is None or candidate_position is None:
+        return False
+    if label_position.row_axis != candidate_position.row_axis:
+        return True
+    row_tolerance = max(
+        6.0,
+        0.75 * max(label_position.font_height, candidate_position.font_height),
+    )
+    return abs(label_position.row_coord - candidate_position.row_coord) > row_tolerance
+
+
+def _extract_pypdf_page_lines_with_positions(
+    page: Any,
+) -> tuple[list[str], list[_LineRowPosition | None] | None]:
+    """Extract plain text lines and per-line visual row positions in one pypdf pass."""
+    chunks: list[tuple[int, int, _LineRowPosition | None]] = []
+    chunk_texts: list[str] = []
+    offset = 0
+
+    def _visitor(
+        text: str,
+        cm: Sequence[float] | None,
+        tm: Sequence[float] | None,
+        _font_dict: object,
+        font_size: float | None,
+    ) -> None:
+        nonlocal offset
+        if not text:
+            return
+        start = offset
+        offset += len(text)
+        chunk_texts.append(text)
+        position: _LineRowPosition | None = None
+        if cm is not None and tm is not None and len(cm) >= 6 and len(tm) >= 6:
+            try:
+                cm0, cm1, cm2, cm3, cm4, cm5 = (float(cm[idx]) for idx in range(6))
+                tm0, tm1, tm2, tm3, tm4, tm5 = (float(tm[idx]) for idx in range(6))
+                x = cm0 * tm4 + cm2 * tm5 + cm4
+                y = cm1 * tm4 + cm3 * tm5 + cm5
+                baseline_dx = cm0 * tm0 + cm2 * tm1
+                baseline_dy = cm1 * tm0 + cm3 * tm1
+                is_vertical_text = abs(baseline_dy) > abs(baseline_dx)
+                row_axis: Literal["x", "y"] = "x" if is_vertical_text else "y"
+                row_coord = x if is_vertical_text else y
+                up_dx = cm0 * tm2 + cm2 * tm3
+                up_dy = cm1 * tm2 + cm3 * tm3
+                scale = hypot(up_dx, up_dy)
+                raw_font_size = abs(float(font_size)) if font_size else 11.0
+                font_height = scale * raw_font_size if scale > 0 else raw_font_size
+                if font_height <= 0:
+                    font_height = 11.0
+                if isfinite(row_coord) and isfinite(font_height):
+                    position = _LineRowPosition(
+                        row_coord=row_coord,
+                        font_height=font_height,
+                        row_axis=row_axis,
+                    )
+            except (TypeError, ValueError):
+                position = None
+        chunks.append((start, offset, position))
+
+    raw_text = page.extract_text(visitor_text=_visitor) or ""
+    lines = raw_text.splitlines()
+    if not raw_text or "".join(chunk_texts) != raw_text:
+        return lines, None
+
+    raw_lines_with_ends = raw_text.splitlines(keepends=True)
+    if len(raw_lines_with_ends) != len(lines):
+        return lines, None
+
+    positions: list[_LineRowPosition | None] = []
+    line_offset = 0
+    chunk_index = 0
+    for raw_line in raw_lines_with_ends:
+        stripped_leading = raw_line.lstrip()
+        if not stripped_leading:
+            positions.append(None)
+        else:
+            target_offset = line_offset + (len(raw_line) - len(stripped_leading))
+            while chunk_index < len(chunks) and chunks[chunk_index][1] <= target_offset:
+                chunk_index += 1
+            if (
+                chunk_index < len(chunks)
+                and chunks[chunk_index][0] <= target_offset < chunks[chunk_index][1]
+            ):
+                positions.append(chunks[chunk_index][2])
+            else:
+                positions.append(None)
+        line_offset += len(raw_line)
+    return lines, positions
+
+
+def _extract_pypdf_line_positions_by_page(
+    pdf_bytes: bytes,
+) -> dict[int, tuple[tuple[str, ...], list[_LineRowPosition | None]]]:
+    """Return 1-indexed page text lines and visual row positions when pypdf can read the PDF."""
+    positions_by_page: dict[int, tuple[tuple[str, ...], list[_LineRowPosition | None]]] = {}
+    try:
+        reader = PdfReader(BytesIO(pdf_bytes), strict=False)
+        for page_number, page in enumerate(reader.pages, start=1):
+            lines, positions = _extract_pypdf_page_lines_with_positions(page)
+            if positions is not None:
+                positions_by_page[page_number] = (tuple(lines), positions)
+    except Exception:  # noqa: BLE001 - non-PDF or OCR-only inputs simply omit row coordinates
+        return {}
+    return positions_by_page
+
+
+def _align_line_positions_to_source_lines(
+    source_lines: Sequence[str],
+    pypdf_lines: Sequence[str],
+    pypdf_positions: Sequence[_LineRowPosition | None],
+) -> list[_LineRowPosition | None] | None:
+    """Align pypdf line row positions to doc_lineage lines even when blank lines are dropped."""
+    if len(pypdf_lines) == len(source_lines) and all(
+        pypdf_line.strip() == source_line.strip()
+        for pypdf_line, source_line in zip(pypdf_lines, source_lines, strict=True)
+    ):
+        return list(pypdf_positions)
+
+    source_non_empty = [
+        (idx, " ".join(line.split())) for idx, line in enumerate(source_lines) if line.strip()
+    ]
+    pypdf_non_empty = [
+        (" ".join(line.split()), pos)
+        for line, pos in zip(pypdf_lines, pypdf_positions, strict=True)
+        if line.strip()
+    ]
+    if len(source_non_empty) != len(pypdf_non_empty):
+        return None
+    if any(
+        source_text != pypdf_text
+        for (_idx, source_text), (pypdf_text, _pos) in zip(
+            source_non_empty, pypdf_non_empty, strict=True
+        )
+    ):
+        return None
+
+    aligned: list[_LineRowPosition | None] = [None] * len(source_lines)
+    for (idx, _source_text), (_pypdf_text, pos) in zip(
+        source_non_empty, pypdf_non_empty, strict=True
+    ):
+        aligned[idx] = pos
+    return aligned
+
+
 def _is_split_footer_line(
     line: str,
     *,
     first_value: str,
     is_last_line: bool,
     column_count: int,
+    is_different_row: bool = False,
 ) -> bool:
     """Whether a bare integer following a split row label or first value is a page footer.
 
-    A bare small integer on the page's last line is treated as a page number even when no
-    value has been collected yet, so an empty final metric row without a placeholder never
-    absorbs the page footer. A placeholder first value (``-``, ``N/A``) followed by a bare
-    integer is a footer for single-column rows or on the page's last line, while a multi-year
-    row may still rejoin a later column's real count. Once a row has a non-placeholder first
-    value, a bare integer is also a footer when the first value is currency or a percent
-    (``$1.2``, ``80.0%``), or is comma-grouped (``21,408``) while the integer has four digits
-    and so would have been grouped too.
+    A bare small integer on the page's last line or on a distinct visual row from the split
+    label is treated as a page number even when no value has been collected yet, so an empty
+    metric row never absorbs the page footer (including when later metrics are serialized after
+    the footer in PDF content-stream order). A placeholder first value (``-``, ``N/A``)
+    followed by a bare integer is a footer for single-column rows or on the page's last line,
+    while a multi-year row may still rejoin a later column's real count. Once a row has a
+    non-placeholder first value, a bare integer is also a footer when the first value is
+    currency or a percent (``$1.2``, ``80.0%``), or is comma-grouped (``21,408``) while the
+    integer has four digits and so would have been grouped too.
     """
     cell = line.strip()
     if re.fullmatch(r"\d{1,4}", cell) is None:
         return False
     if not first_value.strip() or _looks_like_table_placeholder_cell(first_value):
-        return column_count <= 1 or is_last_line
-    if is_last_line or re.search(r"[$%]", first_value) is not None:
+        return column_count <= 1 or is_last_line or is_different_row
+    if is_last_line or is_different_row or re.search(r"[$%]", first_value) is not None:
         return True
     return "," in first_value and len(cell) == 4
 
@@ -669,7 +832,11 @@ def _is_first_split_value_footer(
         cur_index += 2
 
 
-def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
+def _rejoin_split_label_value_lines(
+    lines: Sequence[str],
+    *,
+    line_positions: Sequence[_LineRowPosition | None] | None = None,
+) -> list[str]:
     """Rejoin table rows that pypdf 6.x+ plain extraction splits into one cell per line.
 
     Same-row cells at distant x positions (label at x=60, value at x=330) come back as
@@ -678,7 +845,9 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
     1900–2099 integer is treated as a year header, so a participant count in that range
     cannot be recovered from split lines. A row takes at most one value per active year
     column (one value without year headers), so a trailing numeric footer or page number
-    is never appended to the last row.
+    is never appended to the last row. When ``line_positions`` is supplied from pypdf, a bare
+    integer on a different visual row than the split label is also treated as a footer rather
+    than a same-row value, even when another metric row is serialized after the footer.
     """
     rejoined: list[str] = []
     column_count = 1
@@ -689,6 +858,7 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
     )
     index = 0
     while index < len(lines):
+        label_index = index
         line = lines[index]
         index += 1
         if _parse_year_header_token(line) is not None:
@@ -741,17 +911,34 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
             rejoined.append(line)
             orphan_split_label = False
             continue
+        label_position = (
+            line_positions[label_index]
+            if line_positions is not None and label_index < len(line_positions)
+            else None
+        )
         first_value_hint = "-" if _split_label_line_has_blank_value(line) else ""
         values: list[str] = []
         while (
             index < len(lines) and len(values) < column_count and _is_split_value_line(lines[index])
         ):
-            if values:
+            candidate_is_last_line = index >= last_non_empty_index
+            candidate_position = (
+                line_positions[index]
+                if line_positions is not None and index < len(line_positions)
+                else None
+            )
+            candidate_is_different_row = _is_different_visual_row(
+                label_position,
+                candidate_position,
+            )
+            first_value = values[0] if values else first_value_hint
+            if values or first_value_hint or candidate_is_last_line or candidate_is_different_row:
                 skip_as_footer = _is_split_footer_line(
                     lines[index],
-                    first_value=values[0],
-                    is_last_line=index >= last_non_empty_index,
+                    first_value=first_value,
+                    is_last_line=candidate_is_last_line,
                     column_count=column_count,
+                    is_different_row=candidate_is_different_row,
                 )
             else:
                 skip_as_footer = _is_first_split_value_footer(
@@ -1101,10 +1288,13 @@ def _build_text_stage(input_payload: PDFParserInput) -> ParserStageOutput:
     page_texts: tuple[str, ...] = ()
     try:
         reader = PdfReader(BytesIO(input_payload.pdf_bytes), strict=False)
-        page_texts = tuple(
-            "\n".join(_rejoin_split_label_value_lines((page.extract_text() or "").splitlines()))
-            for page in reader.pages
-        )
+        rejoined_pages: list[str] = []
+        for page in reader.pages:
+            raw_lines, line_positions = _extract_pypdf_page_lines_with_positions(page)
+            rejoined_pages.append(
+                "\n".join(_rejoin_split_label_value_lines(raw_lines, line_positions=line_positions))
+            )
+        page_texts = tuple(rejoined_pages)
     except Exception:  # noqa: BLE001 - decoding/parsing errors should fall through to fallback path
         page_texts = ()
 
@@ -1146,9 +1336,20 @@ def _build_doc_lineage_stage(input_payload: PDFParserInput) -> tuple[ParserStage
     refs: list[str] = []
     scales: list[UnitScale | None] = []
     table_rows: list[dict[str, str]] = []
+    positions_by_page = _extract_pypdf_line_positions_by_page(input_payload.pdf_bytes)
     for page_number, source_lines in document.page_lines:
+        page_positions: list[_LineRowPosition | None] | None = None
+        pypdf_page = positions_by_page.get(page_number)
+        if pypdf_page is not None:
+            pypdf_lines, candidate_positions = pypdf_page
+            page_positions = _align_line_positions_to_source_lines(
+                source_lines,
+                pypdf_lines,
+                candidate_positions,
+            )
         lines = _normalize_candidate_lines(
-            _rejoin_split_label_value_lines(source_lines), preserve_column_spaces=True
+            _rejoin_split_label_value_lines(source_lines, line_positions=page_positions),
+            preserve_column_spaces=True,
         )
         line_scales = _page_line_money_scales(lines)
         text_blocks.extend(_coerce_printable(line) for line in lines)
