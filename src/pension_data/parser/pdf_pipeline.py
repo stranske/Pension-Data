@@ -555,6 +555,10 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
     rejoined: list[str] = []
     column_count = 1
     orphan_split_label = False
+    last_non_empty_index = max(
+        (idx for idx, candidate in enumerate(lines) if candidate.strip()),
+        default=-1,
+    )
     index = 0
     while index < len(lines):
         line = lines[index]
@@ -618,7 +622,7 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
             and not _is_split_footer_line(
                 lines[index],
                 first_value=values[0] if values else first_value_hint,
-                is_last_line=index == len(lines) - 1,
+                is_last_line=index >= last_non_empty_index,
                 column_count=column_count,
             )
         ):
