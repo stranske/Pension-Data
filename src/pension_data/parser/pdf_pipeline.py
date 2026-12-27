@@ -502,14 +502,16 @@ def _is_split_footer_line(
     is_last_line: bool,
     column_count: int,
 ) -> bool:
-    """Whether a bare integer after a row's first value is a page number or footer.
+    """Whether a bare integer following a split row label or first value is a page footer.
 
-    Applies only once a multi-year row has a value: a bare small integer on the page's last
-    line is a page number, and a bare integer is not a second year-column value when the first
-    value is currency or a percent (``$1.2``, ``80.0%``), or is comma-grouped (``21,408``)
-    while the integer has four digits and so would have been grouped too. A placeholder first
-    value (``-``, ``N/A``) followed only by a trailing page number is still a footer, but in a
-    multi-column year layout a later column may hold a real count after an earlier blank.
+    A bare small integer on the page's last line is treated as a page number even when no
+    value has been collected yet, so an empty final metric row without a placeholder never
+    absorbs the page footer. A placeholder first value (``-``, ``N/A``) followed by a bare
+    integer is a footer for single-column rows or on the page's last line, while a multi-year
+    row may still rejoin a later column's real count. Once a row has a non-placeholder first
+    value, a bare integer is also a footer when the first value is currency or a percent
+    (``$1.2``, ``80.0%``), or is comma-grouped (``21,408``) while the integer has four digits
+    and so would have been grouped too.
     """
     cell = line.strip()
     if re.fullmatch(r"\d{1,4}", cell) is None:
@@ -607,31 +609,17 @@ def _rejoin_split_label_value_lines(lines: Sequence[str]) -> list[str]:
             rejoined.append(line)
             orphan_split_label = False
             continue
+        first_value_hint = "-" if _split_label_line_has_blank_value(line) else ""
         values: list[str] = []
         while (
             index < len(lines)
             and len(values) < column_count
             and _is_split_value_line(lines[index])
-            and not (
-                (
-                    values
-                    and _is_split_footer_line(
-                        lines[index],
-                        first_value=values[0],
-                        is_last_line=index == len(lines) - 1,
-                        column_count=column_count,
-                    )
-                )
-                or (
-                    not values
-                    and _split_label_line_has_blank_value(line)
-                    and _is_split_footer_line(
-                        lines[index],
-                        first_value="",
-                        is_last_line=index == len(lines) - 1,
-                        column_count=column_count,
-                    )
-                )
+            and not _is_split_footer_line(
+                lines[index],
+                first_value=values[0] if values else first_value_hint,
+                is_last_line=index == len(lines) - 1,
+                column_count=column_count,
             )
         ):
             values.append(lines[index].strip())

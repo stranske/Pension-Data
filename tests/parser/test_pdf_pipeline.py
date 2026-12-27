@@ -903,6 +903,23 @@ def test_two_column_positioned_pdf_parses_under_pypdf(
             ["Participant count -", "12"],
             ["Participant count -", "12"],
         ),
+        (
+            ["Participant count -", "12", "Annual report"],
+            ["Participant count -", "12", "Annual report"],
+        ),
+        # Empty cell without a placeholder must not absorb a trailing page number.
+        (
+            ["Participant count", "12"],
+            ["Participant count", "12"],
+        ),
+        (
+            ["Participant count ", "12"],
+            ["Participant count ", "12"],
+        ),
+        (
+            ["2023", "2024", "Participant count", "12"],
+            ["2023  2024", "Participant count", "12"],
+        ),
         # Placeholder in the first year column must not block a later year's count.
         (
             ["2023", "2024", "Participant count", "-", "120", "12"],
@@ -1085,6 +1102,24 @@ def test_participant_count_footer_genuine_split_row_still_emits_twelve() -> None
     )
     participant = next(fact for fact in facts if fact.metric_name == "participant_count")
     assert participant.normalized_value == pytest.approx(12)
+
+
+def test_empty_participant_count_with_numeric_footer() -> None:
+    """Regression (#1180): an empty participant count cell without a placeholder must not absorb footer 12."""
+    parsed = _parse_split_actuarial_pdf("")
+    assert "participant_count" in parsed.missing_metrics
+    assert parsed.escalation_required is True
+    assert parsed.raw is not None
+    participant_rows = [
+        row for row in parsed.raw.table_rows if "participant" in row.get("label", "").lower()
+    ]
+    assert participant_rows == []
+    facts, _diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="split-actuarial",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    assert [fact for fact in facts if fact.metric_name == "participant_count"] == []
 
 
 def _build_two_year_split_pdf_with_non_metric_row() -> bytes:
