@@ -1120,11 +1120,11 @@ def test_participant_count_footer_genuine_split_row_still_emits_twelve() -> None
     assert participant.normalized_value == pytest.approx(12)
 
 
-@pytest.mark.parametrize("empty_cell", ["", None])
+@pytest.mark.parametrize("empty_cell", ["", "   ", None])
 def test_empty_participant_count_with_numeric_footer(empty_cell: str | None) -> None:
     """Regression (#1180): an empty participant count cell without a placeholder must not absorb footer 12."""
     parsed = _parse_split_actuarial_pdf(empty_cell)
-    assert "participant_count" in parsed.missing_metrics
+    assert parsed.missing_metrics == ("participant_count",)
     assert parsed.escalation_required is True
     assert parsed.raw is not None
     participant_rows = [
