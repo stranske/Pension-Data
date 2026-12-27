@@ -10,7 +10,7 @@ from io import BytesIO
 from math import hypot, isfinite
 from typing import Any, Literal
 
-from pypdf import PageObject, PdfReader
+from pypdf import PdfReader
 from stranske_pdf_extract.contract import EscalationEvent, ParserAttempt
 from stranske_pdf_extract.orchestration import ParserStage, run_fallback_chain
 
@@ -134,6 +134,13 @@ _COUNT_METRIC_HINTS: frozenset[str] = frozenset(
         "active participants",
     }
 )
+_METRIC_ROW_VALUE_PREFIX_PATTERN = re.compile(r"^(?:[\s:|]|\([^()]*\))*")
+_METRIC_ROW_LABEL_QUALIFIER_PATTERN = re.compile(r"\s+-\s+actuarial\b", re.IGNORECASE)
+_METRIC_ROW_GLUED_UNIT_SUFFIX_PATTERN = re.compile(
+    r"^(?:million|billion|thousand|mn|bn|mm|m|b|k|percent|pct|usd|cad|eur|gbp)(?![a-zA-Z])",
+    re.IGNORECASE,
+)
+_METRIC_ROW_DATE_OR_RANGE_SUFFIX_PATTERN = re.compile(r"^(?:/\d|-\d)")
 
 
 def _decode_pdf_string_token(token: str) -> str:
@@ -350,8 +357,7 @@ def _extract_page_lines(
 
 
 def _looks_like_metric_label(label: str) -> bool:
-    lowered = label.lower()
-    return any(hint in lowered for hint in _METRIC_HINTS)
+    return any(pattern.search(label) is not None for _, pattern in _METRIC_HINT_PATTERNS)
 
 
 def _leading_money_unit_annotation(text: str) -> str:
@@ -412,11 +418,6 @@ def _looks_like_table_placeholder_cell(cell: str) -> bool:
     return _TABLE_PLACEHOLDER_CELL_PATTERN.fullmatch(cell) is not None
 
 
-def _looks_like_page_footer_line(line: str) -> bool:
-    """Whether an extracted line is a ``Page N`` footer, not a table cell."""
-    return _PAGE_FOOTER_LINE_PATTERN.fullmatch(line.strip()) is not None
-
-
 def _has_valid_table_value_cells(cells: Sequence[str]) -> bool:
     return (
         bool(cells)
@@ -431,23 +432,39 @@ def _has_valid_table_value_cells(cells: Sequence[str]) -> bool:
 def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
     if _looks_like_prose_line(line):
         return None
-    lowered = line.lower()
 
-    for hint in sorted(_METRIC_HINTS, key=len, reverse=True):
-        hint_index = lowered.find(hint)
-        if hint_index == -1:
+    for hint, pattern in _METRIC_HINT_PATTERNS:
+        hint_match = pattern.search(line)
+        if hint_match is None:
             continue
-        label_end = hint_index + len(hint)
+        hint_index = hint_match.start()
+        label_end = hint_match.end()
+        qualifier_match = _METRIC_ROW_LABEL_QUALIFIER_PATTERN.match(line, label_end)
+        if qualifier_match is not None:
+            label_end = qualifier_match.end()
         # A label can carry its own unit. Skip the annotation when locating the value
         # so digits in declarations such as "($000)" and "in 000s" stay out of the value.
         label_end += len(_leading_money_unit_annotation(line[label_end:]))
         tail = line[label_end:]
-        value_match = _VALUE_TOKEN_PATTERN.search(tail)
+        prefix_match = _METRIC_ROW_VALUE_PREFIX_PATTERN.match(tail)
+        value_offset = prefix_match.end() if prefix_match is not None else 0
+        value_match = _VALUE_TOKEN_PATTERN.match(tail, value_offset)
         if value_match is None:
             continue
         label = line[hint_index:label_end]
         value = value_match.group(0)
         suffix = tail[value_match.end() :]
+        if (
+            not value.endswith("%")
+            and _METRIC_ROW_DATE_OR_RANGE_SUFFIX_PATTERN.match(suffix) is not None
+        ):
+            continue
+        if (
+            suffix
+            and suffix[0].isalpha()
+            and _METRIC_ROW_GLUED_UNIT_SUFFIX_PATTERN.match(suffix) is None
+        ):
+            continue
         unit_match = re.match(
             r"\s*(million|billion|thousand|mn|bn)\b",
             suffix,
@@ -458,6 +475,8 @@ def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
             value += f" {unit.strip()}"
         if "%" in tail[value_match.start() : value_match.end() + 4] and not value.endswith("%"):
             value += "%"
+        if hint not in _COUNT_METRIC_HINTS and _parse_year_header_token(value) is not None:
+            continue
         return (label, value)
     return None
 
@@ -501,6 +520,11 @@ def _is_split_non_metric_label_line(line: str) -> bool:
     return not _looks_like_prose_table_label(label)
 
 
+def _looks_like_page_footer_line(line: str) -> bool:
+    """Whether an extracted line is a ``Page N`` footer, not a table cell."""
+    return _PAGE_FOOTER_LINE_PATTERN.fullmatch(line.strip()) is not None
+
+
 def _split_label_line_has_blank_value(line: str) -> bool:
     """Whether a split label line marks the metric value as blank (placeholder only)."""
     stripped = line.strip()
@@ -510,54 +534,6 @@ def _split_label_line_has_blank_value(line: str) -> bool:
     if len(trailing_token) != 2:
         return False
     return _looks_like_table_placeholder_cell(trailing_token[1])
-
-
-def _is_split_footer_line(
-    line: str,
-    *,
-    first_value: str,
-    is_last_line: bool,
-    column_count: int,
-    is_different_row: bool = False,
-) -> bool:
-    """Whether a bare integer following a split row label or first value is a page footer.
-
-    A bare small integer on the page's last line or on a distinct visual row from the split
-    label is treated as a page number even when no value has been collected yet, so an empty
-    metric row never absorbs the page footer (including when later metrics are serialized after
-    the footer in PDF content-stream order). A placeholder first value (``-``, ``N/A``)
-    followed by a bare integer is a footer for single-column rows or on the page's last line,
-    while a multi-year row may still rejoin a later column's real count. Once a row has a
-    non-placeholder first value, a bare integer is also a footer when the first value is
-    currency or a percent (``$1.2``, ``80.0%``), or is comma-grouped (``21,408``) while the
-    integer has four digits and so would have been grouped too.
-    """
-    cell = line.strip()
-    if re.fullmatch(r"\d{1,4}", cell) is None:
-        return False
-    if not first_value.strip() or _looks_like_table_placeholder_cell(first_value):
-        return column_count <= 1 or is_last_line or is_different_row
-    if is_last_line or is_different_row or re.search(r"[$%]", first_value) is not None:
-        return True
-    return "," in first_value and len(cell) == 4
-
-
-def _year_header_column_count(line: str) -> int | None:
-    """Return the year-column count of a header line such as ``Fiscal year  2024  2023``."""
-    # Pipe-delimited headers ("2024 | 2023") separate columns with "|", not just spaces.
-    tokens = re.sub(r"(?i)\bfy\s+", "FY", line.replace("|", " ")).split()
-    is_year = [_parse_year_header_token(token) is not None for token in tokens]
-    if not any(is_year):
-        return None
-    first_year = is_year.index(True)
-    # Years must be the trailing run after an optional label ("Fiscal year  2024  2023");
-    # prose or headings that mention years ("Comparison of 2024 and 2023",
-    # "2024 Annual Report") are not column headers.
-    if not all(is_year[first_year:]):
-        return None
-    if any(any(ch.isdigit() for ch in token) for token in tokens[:first_year]):
-        return None
-    return len(tokens) - first_year
 
 
 @dataclass(frozen=True, slots=True)
@@ -585,6 +561,217 @@ def _is_different_visual_row(
     return abs(label_position.row_coord - candidate_position.row_coord) > row_tolerance
 
 
+def _extract_pypdf_page_lines_with_positions(
+    page: Any,
+) -> tuple[list[str], list[_LineRowPosition | None] | None]:
+    """Extract plain text lines and per-line visual row positions in one pypdf pass.
+
+    Text inside a Form XObject is reported in the form's local space (pypdf does not apply
+    the enclosing ``cm`` or the form ``/Matrix``), so such fragments get no position.
+    """
+    chunks: list[tuple[int, int, _LineRowPosition | None]] = []
+    chunk_texts: list[str] = []
+    offset = 0
+    # Form nesting depth; ``Do`` first flushes the caller's pending text, so that one flush
+    # still belongs to the enclosing level.
+    form_state = {"depth": 0, "flush_pending": False}
+
+    def _visitor(
+        text: str,
+        cm: Sequence[float] | None,
+        tm: Sequence[float] | None,
+        _font_dict: object,
+        font_size: float | None,
+    ) -> None:
+        nonlocal offset
+        if not text:
+            return
+        start = offset
+        offset += len(text)
+        chunk_texts.append(text)
+        position: _LineRowPosition | None = None
+        # Skip text inside Form XObjects - their coordinates are in form-local space
+        if form_state["depth"] - int(form_state["flush_pending"]) > 0:
+            chunks.append((start, offset, None))
+            return
+        if cm is not None and tm is not None and len(cm) >= 6 and len(tm) >= 6:
+            try:
+                cm0, cm1, cm2, cm3, cm4, cm5 = (float(cm[idx]) for idx in range(6))
+                tm0, tm1, tm2, tm3, tm4, tm5 = (float(tm[idx]) for idx in range(6))
+                x = cm0 * tm4 + cm2 * tm5 + cm4
+                y = cm1 * tm4 + cm3 * tm5 + cm5
+                baseline_dx = cm0 * tm0 + cm2 * tm1
+                baseline_dy = cm1 * tm0 + cm3 * tm1
+                is_vertical_text = abs(baseline_dy) > abs(baseline_dx)
+                row_axis: Literal["x", "y"] = "x" if is_vertical_text else "y"
+                row_coord = x if is_vertical_text else y
+                up_dx = cm0 * tm2 + cm2 * tm3
+                up_dy = cm1 * tm2 + cm3 * tm3
+                scale = hypot(up_dx, up_dy)
+                raw_font_size = abs(float(font_size)) if font_size else 11.0
+                font_height = scale * raw_font_size if scale > 0 else raw_font_size
+                if font_height <= 0:
+                    font_height = 11.0
+                if isfinite(row_coord) and isfinite(font_height):
+                    position = _LineRowPosition(
+                        row_coord=row_coord,
+                        font_height=font_height,
+                        row_axis=row_axis,
+                    )
+            except (TypeError, ValueError):
+                position = None
+        chunks.append((start, offset, position))
+
+    def _before(operator: bytes, *_args: object) -> None:
+        if operator == b"Do":
+            form_state["depth"] += 1
+            form_state["flush_pending"] = True
+        else:
+            form_state["flush_pending"] = False
+
+    def _after(operator: bytes, *_args: object) -> None:
+        if operator == b"Do":
+            form_state["depth"] -= 1
+            form_state["flush_pending"] = False
+
+    page.extract_text(
+        visitor_operand_before=_before,
+        visitor_operand_after=_after,
+        visitor_text=_visitor,
+    )
+    raw_text = "".join(chunk_texts) if chunk_texts else ""
+    lines = raw_text.splitlines()
+    if not raw_text or "".join(chunk_texts) != raw_text:
+        return lines, None
+
+    raw_lines_with_ends = raw_text.splitlines(keepends=True)
+    if len(raw_lines_with_ends) != len(lines):
+        return lines, None
+
+    positions: list[_LineRowPosition | None] = []
+    line_offset = 0
+    chunk_index = 0
+    for raw_line in raw_lines_with_ends:
+        stripped_leading = raw_line.lstrip()
+        if not stripped_leading:
+            positions.append(None)
+        else:
+            target_offset = line_offset + (len(raw_line) - len(stripped_leading))
+            while chunk_index < len(chunks) and chunks[chunk_index][1] <= target_offset:
+                chunk_index += 1
+            if (
+                chunk_index < len(chunks)
+                and chunks[chunk_index][0] <= target_offset < chunks[chunk_index][1]
+            ):
+                positions.append(chunks[chunk_index][2])
+            else:
+                positions.append(None)
+        line_offset += len(raw_line)
+    return lines, positions
+
+
+def _extract_pypdf_line_positions_by_page(
+    pdf_bytes: bytes,
+) -> dict[int, tuple[tuple[str, ...], list[_LineRowPosition | None]]]:
+    """Return 1-indexed page text lines and visual row positions when pypdf can read the PDF."""
+    positions_by_page: dict[int, tuple[tuple[str, ...], list[_LineRowPosition | None]]] = {}
+    try:
+        reader = PdfReader(BytesIO(pdf_bytes), strict=False)
+        for page_number, page in enumerate(reader.pages, start=1):
+            lines, positions = _extract_pypdf_page_lines_with_positions(page)
+            if positions is not None:
+                positions_by_page[page_number] = (tuple(lines), positions)
+    except Exception:  # noqa: BLE001 - non-PDF or OCR-only inputs simply omit row coordinates
+        return {}
+    return positions_by_page
+
+
+def _align_line_positions_to_source_lines(
+    source_lines: Sequence[str],
+    pypdf_lines: Sequence[str],
+    pypdf_positions: Sequence[_LineRowPosition | None],
+) -> list[_LineRowPosition | None] | None:
+    """Align pypdf line row positions to doc_lineage lines even when blank lines are dropped."""
+    if len(pypdf_lines) == len(source_lines) and all(
+        pypdf_line.strip() == source_line.strip()
+        for pypdf_line, source_line in zip(pypdf_lines, source_lines, strict=True)
+    ):
+        return list(pypdf_positions)
+
+    source_non_empty = [
+        (idx, " ".join(line.split())) for idx, line in enumerate(source_lines) if line.strip()
+    ]
+    pypdf_non_empty = [
+        (" ".join(line.split()), pos)
+        for line, pos in zip(pypdf_lines, pypdf_positions, strict=True)
+        if line.strip()
+    ]
+    if len(source_non_empty) != len(pypdf_non_empty):
+        return None
+    if any(
+        source_text != pypdf_text
+        for (_idx, source_text), (pypdf_text, _pos) in zip(
+            source_non_empty, pypdf_non_empty, strict=True
+        )
+    ):
+        return None
+
+    aligned: list[_LineRowPosition | None] = [None] * len(source_lines)
+    for (idx, _source_text), (_pypdf_text, pos) in zip(
+        source_non_empty, pypdf_non_empty, strict=True
+    ):
+        aligned[idx] = pos
+    return aligned
+
+
+def _is_split_footer_line(
+    line: str,
+    *,
+    first_value: str,
+    is_last_line: bool,
+    column_count: int,
+    is_different_row: bool = False,
+) -> bool:
+    """Whether a bare integer following a split row label or first value is a page footer.
+
+    A bare small integer on the page's last line or on a distinct visual row from the split
+    label is treated as a page number even when no value has been collected yet, so an empty
+    metric row never absorbs the page footer (including when later metrics are serialized after
+    the footer in PDF content-stream order). A placeholder first value (``-``, ``N/A``)
+    followed by a bare integer is a footer for single-column rows or on the page's last line,
+    while a multi-year row may still rejoin a later column's real count. Once a row has a
+    non-placeholder first value, a bare integer is also a footer when the first value is
+    currency or a percent (``$1.2``, ``80.0%``), or is comma-grouped (``21,408``) while the
+    integer has four digits and so would have been grouped too.
+    """
+    cell = line.strip()
+    if re.fullmatch(r"\d{1,4}", cell) is None:
+        return False
+    if _looks_like_table_placeholder_cell(first_value):
+        return column_count <= 1 or is_last_line or is_different_row
+    if is_last_line or is_different_row or re.search(r"[$%]", first_value) is not None:
+        return True
+    return "," in first_value and len(cell) == 4
+
+
+def _year_header_column_count(line: str) -> int | None:
+    """Return the year-column count of a header line such as ``Fiscal year  2024  2023``."""
+    # Pipe-delimited headers ("2024 | 2023") separate columns with "|", not just spaces.
+    tokens = re.sub(r"(?i)\bfy\s+", "FY", line.replace("|", " ")).split()
+    is_year = [_parse_year_header_token(token) is not None for token in tokens]
+    if not any(is_year):
+        return None
+    first_year = is_year.index(True)
+    # Years must be the trailing run after an optional label ("Fiscal year  2024  2023");
+    # prose or headings that mention years ("Comparison of 2024 and 2023",
+    # "2024 Annual Report") are not column headers.
+    if not all(is_year[first_year:]):
+        return None
+    if any(any(ch.isdigit() for ch in token) for token in tokens[:first_year]):
+        return None
+    return len(tokens) - first_year
+
+
 def _matches_count_metric_hint(label: str) -> bool:
     return any(
         hint in _COUNT_METRIC_HINTS and pattern.search(label) is not None
@@ -605,6 +792,8 @@ def _is_complete_metric_row_line(line: str) -> bool:
             and _has_valid_table_value_cells(columns[1:])
         ):
             value_cells = [cell for cell in columns[1:] if _looks_like_table_value_cell(cell)]
+            # Without active multi-year headers, _extract_table_rows treats leading bare-year
+            # cells as inline year headers and drops rows with no remaining value cells.
             return not all(_parse_year_header_token(cell) is not None for cell in value_cells)
         if all(_parse_year_header_token(cell) is not None for cell in columns[1:]):
             return False
@@ -648,6 +837,9 @@ def _is_first_split_value_footer(
             or _is_complete_metric_row_line(next_line)
             or _looks_like_page_footer_line(next_line)
         ):
+            return False
+        # Bare integers with three or more digits before non-table lines are metrics (#1188).
+        if not cur_hint and re.fullmatch(r"\d{1,2}", candidate.strip()) is None:
             return False
         if not _is_split_footer_line(
             candidate,
@@ -723,7 +915,7 @@ def _rejoin_split_label_value_lines(
                 orphan_split_label = False
                 continue
             column_count = header_columns
-            if "|" not in line:
+            if header_columns >= 2 and "|" not in line:
                 tokens = re.sub(r"(?i)\bfy\s+", "FY", line).split()
                 label_tokens = [
                     token for token in tokens if _parse_year_header_token(token) is None
@@ -771,15 +963,12 @@ def _rejoin_split_label_value_lines(
                 candidate_position,
             )
             first_value = values[0] if values else first_value_hint
-            # Positive same-row exception: if we have confirmed same-row positions and no
-            # placeholder, treat the value as genuine, not a footer (#1185).
             is_same_row_confirmed = (
                 label_position is not None
                 and candidate_position is not None
                 and not candidate_is_different_row
             )
             if values or first_value_hint or candidate_is_last_line or candidate_is_different_row:
-                # Apply positive same-row exception: same row with no placeholder is not a footer
                 if is_same_row_confirmed and not first_value_hint:
                     skip_as_footer = False
                 else:
@@ -1134,115 +1323,6 @@ def _best_partial(stage_candidates: dict[str, _StageCandidate]) -> _StageCandida
     return ranked[0]
 
 
-def _extract_pypdf_page_lines_with_positions(
-    page: Any,
-) -> tuple[list[str], list[_LineRowPosition | None] | None]:
-    """Extract plain text lines and per-line visual row positions in one pypdf pass.
-
-    Text inside a Form XObject is reported in the form's local space (pypdf does not apply
-    the enclosing ``cm`` or the form ``/Matrix``), so such fragments get no position.
-    """
-    chunks: list[tuple[int, int, _LineRowPosition | None]] = []
-    chunk_texts: list[str] = []
-    offset = 0
-    # Form nesting depth; ``Do`` first flushes the caller's pending text, so that one flush
-    # still belongs to the enclosing level.
-    form_state = {"depth": 0, "flush_pending": False}
-
-    def _visitor(
-        text: str,
-        cm: Sequence[float] | None,
-        tm: Sequence[float] | None,
-        _font_dict: object,
-        font_size: float | None,
-    ) -> None:
-        nonlocal offset
-        if not text:
-            return
-        start = offset
-        offset += len(text)
-        chunk_texts.append(text)
-        position: _LineRowPosition | None = None
-        # Skip text inside Form XObjects - their coordinates are in form-local space
-        if form_state["depth"] - int(form_state["flush_pending"]) > 0:
-            chunks.append((start, offset, None))
-            return
-        if cm is not None and tm is not None and len(cm) >= 6 and len(tm) >= 6:
-            try:
-                cm0, cm1, cm2, cm3, cm4, cm5 = (float(cm[idx]) for idx in range(6))
-                tm0, tm1, tm2, tm3, tm4, tm5 = (float(tm[idx]) for idx in range(6))
-                x = cm0 * tm4 + cm2 * tm5 + cm4
-                y = cm1 * tm4 + cm3 * tm5 + cm5
-                baseline_dx = cm0 * tm0 + cm2 * tm1
-                baseline_dy = cm1 * tm0 + cm3 * tm1
-                is_vertical_text = abs(baseline_dy) > abs(baseline_dx)
-                row_axis: Literal["x", "y"] = "x" if is_vertical_text else "y"
-                row_coord = x if is_vertical_text else y
-                up_dx = cm0 * tm2 + cm2 * tm3
-                up_dy = cm1 * tm2 + cm3 * tm3
-                scale = hypot(up_dx, up_dy)
-                raw_font_size = abs(float(font_size)) if font_size else 11.0
-                font_height = scale * raw_font_size if scale > 0 else raw_font_size
-                if font_height <= 0:
-                    font_height = 11.0
-                if isfinite(row_coord) and isfinite(font_height):
-                    position = _LineRowPosition(
-                        row_coord=row_coord,
-                        font_height=font_height,
-                        row_axis=row_axis,
-                    )
-            except (TypeError, ValueError):
-                position = None
-        chunks.append((start, offset, position))
-
-    def _before(operator: bytes, *_args: object) -> None:
-        if operator == b"Do":
-            form_state["depth"] += 1
-            form_state["flush_pending"] = True
-        else:
-            form_state["flush_pending"] = False
-
-    def _after(operator: bytes, *_args: object) -> None:
-        if operator == b"Do":
-            form_state["depth"] -= 1
-            form_state["flush_pending"] = False
-
-    page.extract_text(
-        visitor_operand_before=_before,
-        visitor_operand_after=_after,
-        visitor_text=_visitor,
-    )
-    raw_text = "".join(chunk_texts) if chunk_texts else ""
-    lines = raw_text.splitlines()
-    if not raw_text or "".join(chunk_texts) != raw_text:
-        return lines, None
-
-    raw_lines_with_ends = raw_text.splitlines(keepends=True)
-    if len(raw_lines_with_ends) != len(lines):
-        return lines, None
-
-    positions: list[_LineRowPosition | None] = []
-    line_offset = 0
-    chunk_index = 0
-    for raw_line in raw_lines_with_ends:
-        stripped_leading = raw_line.lstrip()
-        if not stripped_leading:
-            positions.append(None)
-        else:
-            target_offset = line_offset + (len(raw_line) - len(stripped_leading))
-            while chunk_index < len(chunks) and chunks[chunk_index][1] <= target_offset:
-                chunk_index += 1
-            if (
-                chunk_index < len(chunks)
-                and chunks[chunk_index][0] <= target_offset < chunks[chunk_index][1]
-            ):
-                positions.append(chunks[chunk_index][2])
-            else:
-                positions.append(None)
-        line_offset += len(raw_line)
-    return lines, positions
-
-
 def _build_text_stage(input_payload: PDFParserInput) -> ParserStageOutput:
     page_texts: tuple[str, ...] = ()
     try:
@@ -1295,9 +1375,20 @@ def _build_doc_lineage_stage(input_payload: PDFParserInput) -> tuple[ParserStage
     refs: list[str] = []
     scales: list[UnitScale | None] = []
     table_rows: list[dict[str, str]] = []
+    positions_by_page = _extract_pypdf_line_positions_by_page(input_payload.pdf_bytes)
     for page_number, source_lines in document.page_lines:
+        page_positions: list[_LineRowPosition | None] | None = None
+        pypdf_page = positions_by_page.get(page_number)
+        if pypdf_page is not None:
+            pypdf_lines, candidate_positions = pypdf_page
+            page_positions = _align_line_positions_to_source_lines(
+                source_lines,
+                pypdf_lines,
+                candidate_positions,
+            )
         lines = _normalize_candidate_lines(
-            _rejoin_split_label_value_lines(source_lines), preserve_column_spaces=True
+            _rejoin_split_label_value_lines(source_lines, line_positions=page_positions),
+            preserve_column_spaces=True,
         )
         line_scales = _page_line_money_scales(lines)
         text_blocks.extend(_coerce_printable(line) for line in lines)

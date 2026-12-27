@@ -10,7 +10,7 @@ from typing import Literal
 from unittest.mock import patch
 
 import pytest
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
 from pypdf.generic import (
     ArrayObject,
     DecodedStreamObject,
@@ -20,6 +20,7 @@ from pypdf.generic import (
 )
 
 from pension_data.extract.actuarial.metrics import extract_funded_and_actuarial_metrics
+from pension_data.parser.doc_lineage_backend import DocLineagePages
 from pension_data.parser.hybrid_backend import (
     BackendMetricValue,
     HybridBackendConfig,
@@ -32,6 +33,7 @@ from pension_data.parser.pdf_pipeline import (
     _build_doc_lineage_stage,
     _extract_table_rows,
     _is_split_footer_line,
+    _LineRowPosition,
     _rejoin_split_label_value_lines,
     parse_pdf_to_funded_input,
 )
@@ -942,9 +944,105 @@ def test_two_column_positioned_pdf_parses_under_pypdf(
             ["Participant count", "36", "Funded ratio", "80%", "12"],
             ["Participant count  36", "Funded ratio  80%", "12"],
         ),
+        # Advisory #1188: bare 3+ digit values before prose or page labels are metrics, not footers.
+        (
+            ["Participant count", "450", "Annual report"],
+            ["Participant count  450", "Annual report"],
+        ),
+        (
+            ["Participant count", "450", "Page 12"],
+            ["Participant count  450", "Page 12"],
+        ),
+        (
+            [
+                "Actuarial accrued liability ($ millions)",
+                "612",
+                "Actuarial value of assets ($ millions)",
+                "489",
+                "12",
+            ],
+            [
+                "Actuarial accrued liability ($ millions)  612",
+                "Actuarial value of assets ($ millions)  489",
+                "12",
+            ],
+        ),
+        (
+            ["Participant count", "36", "Funded ratio", "80%"],
+            ["Participant count  36", "Funded ratio  80%"],
+        ),
         (
             ["Participant count", "36", "Funded ratio  80%", "12"],
             ["Participant count  36", "Funded ratio  80%", "12"],
+        ),
+        (
+            ["Participant count", "36", "Funded ratio - actuarial  80.0%", "12"],
+            ["Participant count  36", "Funded ratio - actuarial  80.0%", "12"],
+        ),
+        (
+            ["Participant count", "36", "Active participants", "12", "Funded ratio", "80.0%"],
+            ["Participant count  36", "Active participants  12", "Funded ratio  80.0%"],
+        ),
+        # Blank row before page number and running footer matching metric hints (#1192).
+        (
+            ["Participant count", "12", "Funded Ratio Summary", "Confidential"],
+            ["Participant count", "12", "Funded Ratio Summary", "Confidential"],
+        ),
+        (
+            ["Participant count", "12", "Funded Ratio Summary", "12"],
+            ["Participant count", "12", "Funded Ratio Summary", "12"],
+        ),
+        (
+            ["Participant count", "12", "Funded Ratio Summary", "12", "Confidential"],
+            ["Participant count", "12", "Funded Ratio Summary", "12", "Confidential"],
+        ),
+        (
+            ["Participant count", "12", "Funded Ratio | 2024"],
+            ["Participant count", "12", "Funded Ratio | 2024"],
+        ),
+        (
+            ["Participant count", "12", "Funded Ratio: 2024"],
+            ["Participant count", "12", "Funded Ratio: 2024"],
+        ),
+        (
+            ["Participant count", "12", "AAL 2024"],
+            ["Participant count", "12", "AAL 2024"],
+        ),
+        (
+            ["Participant count", "12", "Schedule of AAL | 2024"],
+            ["Participant count", "12", "Schedule of AAL | 2024"],
+        ),
+        (
+            ["Participant count", "12", "AVA: 2024"],
+            ["Participant count", "12", "AVA: 2024"],
+        ),
+        (
+            ["Participant count", "12", "Funded Ratio 12/31/2024"],
+            ["Participant count", "12", "Funded Ratio 12/31/2024"],
+        ),
+        (
+            ["Participant count", "12", "Funded Ratio: 12/31/2024"],
+            ["Participant count", "12", "Funded Ratio: 12/31/2024"],
+        ),
+        (
+            ["Participant count", "12", "Funded Ratio 06-30-2024"],
+            ["Participant count", "12", "Funded Ratio 06-30-2024"],
+        ),
+        (
+            ["Participant count", "12", "Funded Ratio 12th Annual Report"],
+            ["Participant count", "12", "Funded Ratio 12th Annual Report"],
+        ),
+        (
+            ["2023", "2024", "Participant count", "12", "Cavanaugh Macdonald Consulting"],
+            ["2023  2024", "Participant count", "12", "Cavanaugh Macdonald Consulting"],
+        ),
+        (
+            ["2023", "2024", "Participant count", "12", "Funded Ratio Summary"],
+            ["2023  2024", "Participant count", "12", "Funded Ratio Summary"],
+        ),
+        (
+            ["2023", "2024", "Participant count", "12", "Annual report"],
+            ["2023  2024", "Participant count", "12", "Annual report"],
         ),
         # Empty split row: page number before prose must not join onto the label (#1181).
         (
@@ -990,6 +1088,20 @@ def test_single_space_metric_row_not_rejoined_with_following_line() -> None:
         lines=_rejoin_split_label_value_lines(["Participant count 21,408", "12", "Annual report"]),
     )
     assert [(row["label"], row["value"]) for row in rows] == [("Participant count", "21,408")]
+
+
+def test_issue_1192_single_space_qualified_metric_row() -> None:
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=["Funded ratio - actuarial 80.0%", "Funded Ratio - Page 12"],
+    )
+    assert [(row["label"], row["value"]) for row in rows] == [("Funded ratio - actuarial", "80.0%")]
+
+
+def test_issue_1192_earlier_count_before_ambiguous_final_value() -> None:
+    assert _rejoin_split_label_value_lines(
+        ["Participant count", "36", "Active participants", "12"]
+    ) == ["Participant count  36", "Active participants", "12"]
 
 
 def test_inline_fiscal_year_header_selects_target_year_value() -> None:
@@ -1227,7 +1339,9 @@ def test_participant_count_footer_blank_placeholder_skips_page_number() -> None:
     assert without_rejoin.escalation_required is True
     # Assert that the patched function received native PDF lines (from pypdf extraction)
     assert len(received_args) > 0
-    assert "Participant count" in received_args[0][0] or "Participant count -" in received_args[0][0]
+    assert (
+        "Participant count" in received_args[0][0] or "Participant count -" in received_args[0][0]
+    )
 
 
 @pytest.mark.parametrize(
@@ -1235,7 +1349,7 @@ def test_participant_count_footer_blank_placeholder_skips_page_number() -> None:
     [
         # Gemini advisory (#1181): blank participant row must not absorb a trailing page number.
         ("12", "", 1, True, True),
-        ("12", "", 1, False, True),
+        ("12", "", 1, False, False),
         ("12", "-", 1, True, True),
         # Genuine small counts stay values when not on the page's last line.
         ("12", "12", 1, False, False),
@@ -1318,6 +1432,14 @@ def test_issue_1181_footer_rejoin_regression_avoids_silent_false_complete() -> N
     assert parsed.escalation_required is True
 
 
+def test_split_short_formatted_value_before_prose_rejoins() -> None:
+    """Regression: percent/currency values must not be misclassified as footers via length heuristics."""
+    assert _rejoin_split_label_value_lines(["Discount rate", "8%", "Annual report"]) == [
+        "Discount rate  8%",
+        "Annual report",
+    ]
+
+
 def test_genuine_split_count_two_twelves_not_dropped() -> None:
     # The elif in the rejoin loop preserves the first 12 when the next line is also numeric.
     assert _rejoin_split_label_value_lines(["Participant count", "12", "12"]) == [
@@ -1398,6 +1520,313 @@ def test_split_count_before_metric_row_preserves_genuine_count() -> None:
     assert participant.normalized_value == pytest.approx(36)
 
 
+def _build_pypdf_blank_participant_footer_before_funded_ratio_pdf(
+    participant_count_cell: str | None = None,
+    *,
+    footer: str = "12",
+    funded_ratio_y: int = 710,
+) -> bytes:
+    """In-memory PDF: blank Participant count, footer ``12``, Funded ratio serialized after footer."""
+    rows = (
+        ("Actuarial accrued liability", "$612,345"),
+        ("Actuarial value of assets", "$489,876"),
+        ("Discount rate", "6.75%"),
+        ("Employer contribution rate", "14.2%"),
+        ("Employee contribution rate", "7.5%"),
+    )
+    ops = [
+        "1 0 0 1 0 0 cm  BT /F1 12 Tf 14.4 TL ET",
+        "BT /F1 11 Tf 13.2 TL ET",
+    ]
+    y_coordinate = 690
+    for label, value in rows:
+        ops.append(f"BT 1 0 0 1 60 {y_coordinate} Tm ({label}) Tj T* ET")
+        ops.append(f"BT 1 0 0 1 330 {y_coordinate} Tm ({value}) Tj T* ET")
+        y_coordinate -= 20
+    ops.append(f"BT 1 0 0 1 60 {y_coordinate} Tm (Participant count) Tj T* ET")
+    if participant_count_cell is not None:
+        ops.append(f"BT 1 0 0 1 330 {y_coordinate} Tm ({participant_count_cell}) Tj T* ET")
+    ops.append(f"BT 1 0 0 1 300 50 Tm ({footer}) Tj T* ET")
+    ops.append(f"BT 1 0 0 1 60 {funded_ratio_y} Tm (Funded ratio) Tj T* ET")
+    ops.append(f"BT 1 0 0 1 330 {funded_ratio_y} Tm (80.0%) Tj T* ET")
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    page[NameObject("/Resources")] = DictionaryObject(
+        {
+            NameObject("/Font"): DictionaryObject(
+                {
+                    NameObject("/F1"): DictionaryObject(
+                        {
+                            NameObject("/Type"): NameObject("/Font"),
+                            NameObject("/Subtype"): NameObject("/Type1"),
+                            NameObject("/BaseFont"): NameObject("/Helvetica"),
+                            NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
+                        }
+                    )
+                }
+            )
+        }
+    )
+    stream = DecodedStreamObject()
+    stream.set_data("\n".join(ops).encode("latin-1"))
+    page[NameObject("/Contents")] = stream
+    buffer = BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("participant_count_cell", [None, "", "   "])
+@pytest.mark.parametrize("funded_ratio_y", [710, 570])
+def test_issue_1191_blank_participant_footer_before_serialized_metric_escalates(
+    participant_count_cell: str | None,
+    funded_ratio_y: int,
+) -> None:
+    """Regression (#1191): blank Participant count must not absorb footer ``12`` before Funded ratio."""
+    payload = replace(
+        _base_input(
+            pdf_bytes=_build_pypdf_blank_participant_footer_before_funded_ratio_pdf(
+                participant_count_cell,
+                funded_ratio_y=funded_ratio_y,
+            )
+        ),
+        plan_period="FY2024",
+    )
+    parsed = parse_pdf_to_funded_input(payload)
+    assert parsed.missing_metrics == ("participant_count",)
+    assert parsed.escalation_required is True
+    assert parsed.raw is not None
+    facts, _diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="blank-participant-footer-before-metric",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    assert [fact for fact in facts if fact.metric_name == "participant_count"] == []
+    funded = next(fact for fact in facts if fact.metric_name == "funded_ratio")
+    assert funded.normalized_value == pytest.approx(0.80)
+
+
+def test_issue_1191_line_positions_distinguish_footer_from_same_row_count() -> None:
+    """Unit (#1191): visual row coordinates separate a footer from a genuine split count."""
+    # Blank Participant count at y=590, footer 12 at y=50, Funded ratio serialized after footer.
+    footer_lines = ["Participant count", "12", "Funded ratio", "80.0%"]
+    footer_positions = [
+        _LineRowPosition(row_coord=590.0, font_height=11.0),
+        _LineRowPosition(row_coord=50.0, font_height=11.0),
+        _LineRowPosition(row_coord=710.0, font_height=11.0),
+        _LineRowPosition(row_coord=710.0, font_height=11.0),
+    ]
+    assert _rejoin_split_label_value_lines(footer_lines, line_positions=footer_positions) == [
+        "Participant count",
+        "12",
+        "Funded ratio  80.0%",
+    ]
+
+    # Genuine same-row split count (y=590 for both label and value) before Funded ratio.
+    genuine_positions = [
+        _LineRowPosition(row_coord=590.0, font_height=11.0),
+        _LineRowPosition(row_coord=590.0, font_height=11.0),
+        _LineRowPosition(row_coord=570.0, font_height=11.0),
+        _LineRowPosition(row_coord=570.0, font_height=11.0),
+    ]
+    assert _rejoin_split_label_value_lines(footer_lines, line_positions=genuine_positions) == [
+        "Participant count  12",
+        "Funded ratio  80.0%",
+    ]
+
+    # Multi-year table with blank Participant count, footer 12, and Funded ratio after footer.
+    multi_year_lines = ["2024", "2023", "Participant count", "12", "Funded ratio", "80.0%", "78.0%"]
+    multi_year_positions = [
+        _LineRowPosition(row_coord=730.0, font_height=11.0),
+        _LineRowPosition(row_coord=730.0, font_height=11.0),
+        _LineRowPosition(row_coord=590.0, font_height=11.0),
+        _LineRowPosition(row_coord=50.0, font_height=11.0),
+        _LineRowPosition(row_coord=710.0, font_height=11.0),
+        _LineRowPosition(row_coord=710.0, font_height=11.0),
+        _LineRowPosition(row_coord=710.0, font_height=11.0),
+    ]
+    assert _rejoin_split_label_value_lines(
+        multi_year_lines, line_positions=multi_year_positions
+    ) == [
+        "2024  2023",
+        "Participant count",
+        "12",
+        "Funded ratio  80.0%  78.0%",
+    ]
+
+
+def test_issue_1191_doc_lineage_stage_aligns_pypdf_row_positions() -> None:
+    """Regression (#1191): doc_lineage stage also avoids absorbing footer ``12`` before Funded ratio."""
+    pdf_bytes = _build_pypdf_blank_participant_footer_before_funded_ratio_pdf(None)
+    extracted_lines = tuple(
+        (PdfReader(BytesIO(pdf_bytes)).pages[0].extract_text() or "").splitlines()
+    )
+    document = DocLineagePages(
+        page_lines=((1, extracted_lines),),
+        pages_recognized=1,
+        pages_unreadable=0,
+    )
+    payload = replace(_base_input(pdf_bytes=pdf_bytes), plan_period="FY2024")
+    with patch("pension_data.parser.doc_lineage_backend.extract", return_value=document):
+        stage_output, unreadable = _build_doc_lineage_stage(payload)
+    assert unreadable == 0
+    participant_rows = [
+        row for row in stage_output.table_rows if "participant" in row.get("label", "").lower()
+    ]
+    assert participant_rows == []
+    funded_rows = [
+        row for row in stage_output.table_rows if "funded ratio" in row.get("label", "").lower()
+    ]
+    assert len(funded_rows) == 1
+    assert funded_rows[0]["value"] == "80.0%"
+
+
+def test_issue_1191_doc_lineage_stage_aligns_positions_when_blank_lines_stripped() -> None:
+    """Regression (#1191): doc_lineage dropping blank whitespace lines still aligns row positions."""
+    # Add a blank-space line above the table (like real ACFR PDFs) so pypdf emits a blank line
+    # that doc_lineage strips from span.text_lines.
+    ops = [
+        "1 0 0 1 0 0 cm  BT /F1 11 Tf 13.2 TL ET",
+        "BT 1 0 0 1 60 750 Tm ( ) Tj T* ET",
+        "BT 1 0 0 1 60 690 Tm (Actuarial accrued liability) Tj T* ET",
+        "BT 1 0 0 1 330 690 Tm ($612,345) Tj T* ET",
+        "BT 1 0 0 1 60 670 Tm (Actuarial value of assets) Tj T* ET",
+        "BT 1 0 0 1 330 670 Tm ($489,876) Tj T* ET",
+        "BT 1 0 0 1 60 650 Tm (Discount rate) Tj T* ET",
+        "BT 1 0 0 1 330 650 Tm (6.75%) Tj T* ET",
+        "BT 1 0 0 1 60 630 Tm (Employer contribution rate) Tj T* ET",
+        "BT 1 0 0 1 330 630 Tm (14.2%) Tj T* ET",
+        "BT 1 0 0 1 60 610 Tm (Employee contribution rate) Tj T* ET",
+        "BT 1 0 0 1 330 610 Tm (7.5%) Tj T* ET",
+        "BT 1 0 0 1 60 590 Tm (Participant count) Tj T* ET",
+        "BT 1 0 0 1 300 50 Tm (12) Tj T* ET",
+        "BT 1 0 0 1 60 710 Tm (Funded ratio) Tj T* ET",
+        "BT 1 0 0 1 330 710 Tm (80.0%) Tj T* ET",
+    ]
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    page[NameObject("/Resources")] = DictionaryObject(
+        {
+            NameObject("/Font"): DictionaryObject(
+                {
+                    NameObject("/F1"): DictionaryObject(
+                        {
+                            NameObject("/Type"): NameObject("/Font"),
+                            NameObject("/Subtype"): NameObject("/Type1"),
+                            NameObject("/BaseFont"): NameObject("/Helvetica"),
+                            NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
+                        }
+                    )
+                }
+            )
+        }
+    )
+    stream = DecodedStreamObject()
+    stream.set_data("\n".join(ops).encode("latin-1"))
+    page[NameObject("/Contents")] = stream
+    buffer = BytesIO()
+    writer.write(buffer)
+    pdf_bytes = buffer.getvalue()
+
+    raw_pypdf_lines = (PdfReader(BytesIO(pdf_bytes)).pages[0].extract_text() or "").splitlines()
+    assert any(not line.strip() for line in raw_pypdf_lines)
+    non_empty_lines = tuple(line for line in raw_pypdf_lines if line.strip())
+    document = DocLineagePages(
+        page_lines=((1, non_empty_lines),),
+        pages_recognized=1,
+        pages_unreadable=0,
+    )
+    payload = replace(_base_input(pdf_bytes=pdf_bytes), plan_period="FY2024")
+    with patch("pension_data.parser.doc_lineage_backend.extract", return_value=document):
+        stage_output, unreadable = _build_doc_lineage_stage(payload)
+    assert unreadable == 0
+    participant_rows = [
+        row for row in stage_output.table_rows if "participant" in row.get("label", "").lower()
+    ]
+    assert participant_rows == []
+    funded_rows = [
+        row for row in stage_output.table_rows if "funded ratio" in row.get("label", "").lower()
+    ]
+    assert len(funded_rows) == 1
+    assert funded_rows[0]["value"] == "80.0%"
+
+
+def test_issue_1191_perpendicular_orientations_never_share_visual_row() -> None:
+    """Regression (#1191): rotated label at x=50 must not match upright footer at y=50."""
+    # Rotated 90-degree table with Participant count at x=50, upright footer 12 at y=50.
+    ops = [
+        "1 0 0 1 0 0 cm  BT /F1 11 Tf 13.2 TL ET",
+        "BT 0 1 -1 0 150 60 Tm (Actuarial accrued liability) Tj T* ET",
+        "BT 0 1 -1 0 150 330 Tm ($612,345) Tj T* ET",
+        "BT 0 1 -1 0 130 60 Tm (Actuarial value of assets) Tj T* ET",
+        "BT 0 1 -1 0 130 330 Tm ($489,876) Tj T* ET",
+        "BT 0 1 -1 0 110 60 Tm (Discount rate) Tj T* ET",
+        "BT 0 1 -1 0 110 330 Tm (6.75%) Tj T* ET",
+        "BT 0 1 -1 0 90 60 Tm (Employer contribution rate) Tj T* ET",
+        "BT 0 1 -1 0 90 330 Tm (14.2%) Tj T* ET",
+        "BT 0 1 -1 0 70 60 Tm (Employee contribution rate) Tj T* ET",
+        "BT 0 1 -1 0 70 330 Tm (7.5%) Tj T* ET",
+        "BT 0 1 -1 0 50 60 Tm (Participant count) Tj T* ET",
+        "BT 1 0 0 1 300 50 Tm (12) Tj T* ET",
+        "BT 0 1 -1 0 170 60 Tm (Funded ratio) Tj T* ET",
+        "BT 0 1 -1 0 170 330 Tm (80.0%) Tj T* ET",
+    ]
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    page[NameObject("/Resources")] = DictionaryObject(
+        {
+            NameObject("/Font"): DictionaryObject(
+                {
+                    NameObject("/F1"): DictionaryObject(
+                        {
+                            NameObject("/Type"): NameObject("/Font"),
+                            NameObject("/Subtype"): NameObject("/Type1"),
+                            NameObject("/BaseFont"): NameObject("/Helvetica"),
+                            NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
+                        }
+                    )
+                }
+            )
+        }
+    )
+    stream = DecodedStreamObject()
+    stream.set_data("\n".join(ops).encode("latin-1"))
+    page[NameObject("/Contents")] = stream
+    buffer = BytesIO()
+    writer.write(buffer)
+    payload = replace(_base_input(pdf_bytes=buffer.getvalue()), plan_period="FY2024")
+    parsed = parse_pdf_to_funded_input(payload)
+    assert parsed.missing_metrics == ("participant_count",)
+    assert parsed.escalation_required is True
+    assert parsed.raw is not None
+    facts, _diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="rotated-table-upright-footer",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    assert [fact for fact in facts if fact.metric_name == "participant_count"] == []
+
+
+def test_issue_1187_participant_count_twelve_before_page_twelve_footer() -> None:
+    """Regression (#1187): genuine split count before a ``Page N`` footer must not be dropped."""
+    payload = replace(
+        _base_input(
+            pdf_bytes=_build_pypdf_split_actuarial_pdf("12", footer="Page 12"),
+        ),
+        plan_period="FY2024",
+    )
+    parsed = parse_pdf_to_funded_input(payload)
+    assert parsed.missing_metrics == ()
+    assert parsed.escalation_required is False
+    assert parsed.raw is not None
+    facts, _diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="split-actuarial-page-footer",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    participant = next(fact for fact in facts if fact.metric_name == "participant_count")
+    assert participant.normalized_value == pytest.approx(12)
+
+
 def test_participant_count_footer_genuine_split_row_still_emits_twelve() -> None:
     """Regression: a real split-row count of 12 must survive when the footer is also 12."""
     parsed = _parse_split_actuarial_pdf("12")
@@ -1427,6 +1856,64 @@ def test_issue_1181_empty_participant_row_footer_before_prose_escalates(
     parsed = parse_pdf_to_funded_input(payload)
     assert "participant_count" in parsed.missing_metrics
     assert parsed.escalation_required is True
+
+
+@pytest.mark.parametrize(
+    "running_footer",
+    [
+        "Cavanaugh Macdonald Consulting",
+        "Report available online",
+        "Funded Ratio Summary",
+        "Funded Ratio Report 2024",
+        "Funded Ratio - Page 12",
+        "Funded Ratio 2024",
+        "AAL 2024",
+        "AVA 2024",
+        "Schedule of AAL | 2024",
+        "Actuarial Value of Assets 2024",
+        "Funded Ratio 12/31/2024",
+        "Actuarial Value of Assets 6/30/2024",
+        "Funded Ratio 12th Annual Report",
+    ],
+)
+def test_issue_1192_blank_participant_row_with_page_number_and_running_footer_escalates(
+    running_footer: str,
+) -> None:
+    """Regression (#1192): running footers must not cause blank participant rows to absorb page 12.
+
+    Substrings like ``ava`` (``Cavanaugh``, ``available``) and report footers mentioning
+    ``Funded Ratio`` (with or without a year) must not bypass footer detection in
+    ``_rejoin_split_label_value_lines``.
+    """
+    assert _rejoin_split_label_value_lines(["Participant count", "12", running_footer]) == [
+        "Participant count",
+        "12",
+        running_footer,
+    ]
+    payload = replace(
+        _base_input(
+            pdf_bytes=_build_pypdf_split_actuarial_pdf(
+                None,
+                footer="12",
+                trailing_prose=running_footer,
+            ),
+        ),
+        plan_period="FY2024",
+    )
+    parsed = parse_pdf_to_funded_input(payload)
+    assert "participant_count" in parsed.missing_metrics
+    assert parsed.escalation_required is True
+    assert parsed.raw is not None
+    participant_rows = [
+        row for row in parsed.raw.table_rows if "participant" in row.get("label", "").lower()
+    ]
+    assert participant_rows == []
+    facts, _diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="split-actuarial-running-footer",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    assert [fact for fact in facts if fact.metric_name == "participant_count"] == []
 
 
 @pytest.mark.parametrize("empty_cell", ["", "   ", None])
