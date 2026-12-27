@@ -1308,8 +1308,10 @@ def parse_pdf_to_funded_input(input_payload: PDFParserInput) -> PDFParserResult:
     outcome = run_fallback_chain(
         domain="funded",
         stages=ordered_stages,
-        is_complete=lambda candidate: not candidate.missing_metrics
-        and (candidate.stage_name != "doc_lineage" or unreadable_pages == 0),
+        is_complete=lambda candidate: (
+            not candidate.missing_metrics
+            and (candidate.stage_name != "doc_lineage" or unreadable_pages == 0)
+        ),
     )
     selected = outcome.result if outcome.result is not None else _best_partial(stage_candidates)
     escalation = outcome.escalation
