@@ -545,6 +545,30 @@ class _LineRowPosition:
     row_axis: Literal["x", "y"] = "y"
 
 
+def _visual_row_tolerance(
+    label_position: _LineRowPosition,
+    candidate_position: _LineRowPosition,
+) -> float:
+    """Maximum baseline offset (pt) for two cells on the same visual table row."""
+    min_font_height = max(0.0, min(label_position.font_height, candidate_position.font_height))
+    return min(2.0, 0.25 * min_font_height)
+
+
+def _is_same_visual_row(
+    label_position: _LineRowPosition | None,
+    candidate_position: _LineRowPosition | None,
+) -> bool:
+    """Whether both extracted PDF lines have coordinates on the same visual table row."""
+    if label_position is None or candidate_position is None:
+        return False
+    if label_position.row_axis != candidate_position.row_axis:
+        return False
+    return abs(label_position.row_coord - candidate_position.row_coord) <= _visual_row_tolerance(
+        label_position,
+        candidate_position,
+    )
+
+
 def _is_different_visual_row(
     label_position: _LineRowPosition | None,
     candidate_position: _LineRowPosition | None,
@@ -552,13 +576,7 @@ def _is_different_visual_row(
     """Whether two extracted PDF lines sit on distinct visual rows (e.g. table row vs footer)."""
     if label_position is None or candidate_position is None:
         return False
-    if label_position.row_axis != candidate_position.row_axis:
-        return True
-    row_tolerance = max(
-        6.0,
-        0.75 * max(label_position.font_height, candidate_position.font_height),
-    )
-    return abs(label_position.row_coord - candidate_position.row_coord) > row_tolerance
+    return not _is_same_visual_row(label_position, candidate_position)
 
 
 def _extract_pypdf_page_lines_with_positions(
@@ -942,9 +960,7 @@ def _rejoin_split_label_value_lines(
                 and not first_value_hint
                 and not values
                 and candidate_is_last_line
-                and not candidate_is_different_row
-                and label_position is not None
-                and candidate_position is not None
+                and _is_same_visual_row(label_position, candidate_position)
             )
             if same_row_last_line_value:
                 skip_as_footer = False

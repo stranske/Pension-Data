@@ -1568,6 +1568,50 @@ def test_issue_1185_same_row_last_line_requires_both_positions() -> None:
     ) == ["Participant count", "12"]
 
 
+def test_issue_1200_close_footer_below_empty_row_does_not_bypass_footer_detection() -> None:
+    """Regression (#1200): a footer below an empty row (e.g. y=57 vs y=50) is not same-row."""
+    lines = ["Participant count", "12"]
+    # Same 11pt font with label at y=57 and page footer 12 at y=50 (dy=7pt).
+    assert _rejoin_split_label_value_lines(
+        lines,
+        line_positions=[
+            _LineRowPosition(row_coord=57.0, font_height=11.0),
+            _LineRowPosition(row_coord=50.0, font_height=11.0),
+        ],
+    ) == ["Participant count", "12"]
+    # Smaller 8pt footer font at y=50 below 11pt label at y=57.
+    assert _rejoin_split_label_value_lines(
+        lines,
+        line_positions=[
+            _LineRowPosition(row_coord=57.0, font_height=11.0),
+            _LineRowPosition(row_coord=50.0, font_height=8.0),
+        ],
+    ) == ["Participant count", "12"]
+    # Even a 3pt vertical drop is distinct from a same-row baseline.
+    assert _rejoin_split_label_value_lines(
+        lines,
+        line_positions=[
+            _LineRowPosition(row_coord=53.0, font_height=11.0),
+            _LineRowPosition(row_coord=50.0, font_height=11.0),
+        ],
+    ) == ["Participant count", "12"]
+    # True same-row values (exact baseline or minor 1pt jitter) still rejoin (#1185).
+    assert _rejoin_split_label_value_lines(
+        lines,
+        line_positions=[
+            _LineRowPosition(row_coord=590.0, font_height=11.0),
+            _LineRowPosition(row_coord=590.0, font_height=11.0),
+        ],
+    ) == ["Participant count  12"]
+    assert _rejoin_split_label_value_lines(
+        lines,
+        line_positions=[
+            _LineRowPosition(row_coord=590.0, font_height=11.0),
+            _LineRowPosition(row_coord=591.0, font_height=11.0),
+        ],
+    ) == ["Participant count  12"]
+
+
 def test_issue_1191_doc_lineage_stage_aligns_pypdf_row_positions() -> None:
     """Regression (#1191): doc_lineage stage also avoids absorbing footer ``12`` before Funded ratio."""
     pdf_bytes = _build_pypdf_blank_participant_footer_before_funded_ratio_pdf(None)
@@ -1778,6 +1822,70 @@ def test_issue_1185_unnumbered_page_split_participant_count_twelve() -> None:
     )
     participant = next(fact for fact in facts if fact.metric_name == "participant_count")
     assert participant.normalized_value == pytest.approx(12)
+
+
+def test_issue_1200_empty_participant_row_above_close_footer_escalates() -> None:
+    """Regression (#1200): empty Participant count at y=57 must not absorb footer 12 at y=50."""
+    rows = (
+        ("Funded ratio", "80.0%"),
+        ("Actuarial accrued liability", "$612,345"),
+        ("Actuarial value of assets", "$489,876"),
+        ("Discount rate", "6.75%"),
+        ("Employer contribution rate", "14.2%"),
+        ("Employee contribution rate", "7.5%"),
+    )
+    ops = ["1 0 0 1 0 0 cm  BT /F1 11 Tf 13.2 TL ET"]
+    y_coordinate = 710
+    for label, value in rows:
+        ops.append(f"BT 1 0 0 1 60 {y_coordinate} Tm ({label}) Tj ET")
+        ops.append(f"BT 1 0 0 1 330 {y_coordinate} Tm ({value}) Tj ET")
+        y_coordinate -= 20
+    # Empty Participant count row at y=57 (11pt) above printed page number 12 at y=50 (8pt).
+    ops.append("BT /F1 11 Tf 1 0 0 1 60 57 Tm (Participant count) Tj ET")
+    ops.append("BT /F1 8 Tf 1 0 0 1 300 50 Tm (12) Tj ET")
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    page[NameObject("/Resources")] = DictionaryObject(
+        {
+            NameObject("/Font"): DictionaryObject(
+                {
+                    NameObject("/F1"): DictionaryObject(
+                        {
+                            NameObject("/Type"): NameObject("/Font"),
+                            NameObject("/Subtype"): NameObject("/Type1"),
+                            NameObject("/BaseFont"): NameObject("/Helvetica"),
+                            NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
+                        }
+                    )
+                }
+            )
+        }
+    )
+    stream = DecodedStreamObject()
+    stream.set_data("\n".join(ops).encode("latin-1"))
+    page[NameObject("/Contents")] = stream
+    buffer = BytesIO()
+    writer.write(buffer)
+    pdf_bytes = buffer.getvalue()
+
+    extracted_lines = (PdfReader(BytesIO(pdf_bytes)).pages[0].extract_text() or "").splitlines()
+    assert extracted_lines[-2:] == ["Participant count", "12"]
+
+    payload = replace(_base_input(pdf_bytes=pdf_bytes), plan_period="FY2024")
+    parsed = parse_pdf_to_funded_input(payload)
+    assert parsed.missing_metrics == ("participant_count",)
+    assert parsed.escalation_required is True
+    assert parsed.raw is not None
+    participant_rows = [
+        row for row in parsed.raw.table_rows if "participant" in row.get("label", "").lower()
+    ]
+    assert participant_rows == []
+    facts, _diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="split-actuarial-close-footer",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    assert [fact for fact in facts if fact.metric_name == "participant_count"] == []
 
 
 @pytest.mark.parametrize("trailing_prose", [None, "Annual report"])
