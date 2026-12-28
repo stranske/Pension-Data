@@ -979,6 +979,30 @@ def _rejoin_split_label_value_lines(
     return rejoined
 
 
+def _trailing_columns_look_like_year_header(trailing_values: Sequence[str]) -> bool:
+    if not trailing_values:
+        return False
+    if len(trailing_values) >= 2 and all(
+        _YEAR_HEADER_PATTERN.fullmatch(value) for value in trailing_values
+    ):
+        return True
+    year_prefix_len = 0
+    for value in trailing_values:
+        if _YEAR_HEADER_PATTERN.fullmatch(value):
+            year_prefix_len += 1
+        else:
+            break
+    if year_prefix_len == 0:
+        return False
+    suffix = trailing_values[year_prefix_len:]
+    if not suffix:
+        return False
+    return all(
+        not _looks_like_table_value_cell(value) and not _looks_like_table_placeholder_cell(value)
+        for value in suffix
+    )
+
+
 def _looks_like_money_unit_section_heading_line(line: str) -> bool:
     """Section titles that declare a unit but are not metric data rows."""
     stripped = line.strip()
@@ -996,9 +1020,7 @@ def _looks_like_money_unit_section_heading_line(line: str) -> bool:
         if any(_YEAR_HEADER_PATTERN.fullmatch(value) for value in trailing_values) and (
             detect_heading_money_scale(stripped) is not None
         ):
-            if len(trailing_values) >= 2 and all(
-                _YEAR_HEADER_PATTERN.fullmatch(value) for value in trailing_values
-            ):
+            if _trailing_columns_look_like_year_header(trailing_values):
                 return True
             label_without_parens = _PARENTHETICAL_SEGMENT_PATTERN.sub("", label).strip()
             return not (
