@@ -177,6 +177,24 @@ def _has_parseable_metric_number(text: str) -> bool:
     return parse_numeric_token(stripped, skip_year_like=True) is not None
 
 
+def _first_metric_char_index(text: str) -> int | None:
+    """Return the index of the first metric figure, ignoring heading placeholders."""
+    masked = _HEADING_PLACEHOLDER_NUMBER_PATTERN.sub(
+        lambda match: " " * (match.end() - match.start()),
+        text,
+    )
+    metric_match = NUMBER_PATTERN.search(masked)
+    return metric_match.start() if metric_match is not None else None
+
+
+_HEADING_SCALE_LEADIN_PATTERN = re.compile(rf"\b{_UNIT_LEADIN_FRAGMENT}\b", re.IGNORECASE)
+
+
+def _heading_scale_leadin_prose(text: str) -> bool:
+    """Return true when ``text`` uses narrative lead-ins rather than row/table unit annotations."""
+    return _HEADING_SCALE_LEADIN_PATTERN.search(text) is not None
+
+
 def explicit_money_scale(text: str) -> UnitScale | None:
     """Return the magnitude tier the text states itself, or None when it states none.
 
@@ -207,13 +225,29 @@ def detect_heading_money_scale(text: str) -> UnitScale | None:
     """
     for segment in _HEADING_SENTENCE_SPLIT_PATTERN.split(text):
         cleaned = segment.strip()
-        if cleaned and not _has_parseable_metric_number(cleaned):
-            for pattern in (_MONEY_UNIT_HEADING_PATTERN, _INLINE_HEADING_SCALE_PATTERN):
-                for match in pattern.finditer(cleaned):
-                    if (scale := explicit_money_scale(match[0])) is not None:
-                        return scale
-            if _THOUSAND_ZEROS_PATTERN.search(cleaned):
-                return "thousand_usd"
+        if not cleaned:
+            continue
+        has_metric = _has_parseable_metric_number(cleaned)
+        metric_start = _first_metric_char_index(cleaned) if has_metric else None
+        for match in _MONEY_UNIT_HEADING_PATTERN.finditer(cleaned):
+            if has_metric and _heading_scale_leadin_prose(match.group(0)):
+                continue
+            if (scale := explicit_money_scale(match.group(0))) is not None:
+                return scale
+        if not has_metric:
+            for match in _INLINE_HEADING_SCALE_PATTERN.finditer(cleaned):
+                if (scale := explicit_money_scale(match.group(0))) is not None:
+                    return scale
+        else:
+            for match in _INLINE_HEADING_SCALE_PATTERN.finditer(cleaned):
+                if metric_start is not None and match.start() >= metric_start:
+                    continue
+                if _heading_scale_leadin_prose(cleaned[: match.start()]):
+                    continue
+                if (scale := explicit_money_scale(match.group(0))) is not None:
+                    return scale
+        if _THOUSAND_ZEROS_PATTERN.search(cleaned):
+            return "thousand_usd"
     return None
 
 
