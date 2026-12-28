@@ -603,7 +603,7 @@ def test_unknown_label_row_money_unit_does_not_replace_page_heading() -> None:
 
 @pytest.mark.parametrize(
     "payroll_cell",
-    [b"2024", b"1999", b"2,010"],
+    [b"2024", b"1999", b"2,010", b"2024 | Notes"],
 )
 def test_unknown_label_year_column_with_paren_unit_does_not_replace_page_heading(
     payroll_cell: bytes,
