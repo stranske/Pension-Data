@@ -622,6 +622,27 @@ def test_unknown_label_year_column_with_paren_unit_does_not_replace_page_heading
     assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
 
 
+def test_paren_unit_multi_year_column_header_applies_to_following_rows() -> None:
+    pdf = _units_pdf(
+        b"(in thousands)",
+        b"Funding (in millions) | 2024 | 2023",
+        b"AAL | 425",
+    )
+
+    parser_result = parse_pdf_to_funded_input(_base_input(pdf_bytes=pdf))
+    assert parser_result.stage_name == "table_primary"
+    assert parser_result.raw is not None
+    assert _table_value(parser_result.raw.table_rows, "AAL")["money_unit_scale"] == "million_usd"
+
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p", plan_period="FY2024", raw=parser_result.raw
+    )
+    metrics = {item.metric_name: item for item in facts}
+    assert metrics["aal_usd"].as_reported_unit == "million_usd"
+    assert metrics["aal_usd"].normalized_value == 425_000_000.0
+    assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
+
+
 def test_year_column_header_money_unit_applies_to_following_rows() -> None:
     pdf = _units_pdf(
         b"Amounts in thousands | 2024",

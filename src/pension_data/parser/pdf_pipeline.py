@@ -996,6 +996,10 @@ def _looks_like_money_unit_section_heading_line(line: str) -> bool:
         if any(_YEAR_HEADER_PATTERN.fullmatch(value) for value in trailing_values) and (
             detect_heading_money_scale(stripped) is not None
         ):
+            if len(trailing_values) >= 2 and all(
+                _YEAR_HEADER_PATTERN.fullmatch(value) for value in trailing_values
+            ):
+                return True
             label_without_parens = _PARENTHETICAL_SEGMENT_PATTERN.sub("", label).strip()
             return not (
                 label_without_parens and detect_heading_money_scale(label_without_parens) is None
