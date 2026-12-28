@@ -2324,7 +2324,7 @@ def test_issue_1201_unnumbered_split_participant_count_still_preserved() -> None
 
 def test_issue_1201_same_row_last_line_value_guards_edge_cases() -> None:
     """Unit (#1201): last-line same-row exception enforces footer, metric-kind, and table guards."""
-    # Standalone running footer without preceding table rows is never rejoined.
+    # Standalone running footer separated by a large vertical gap is never rejoined.
     assert _rejoin_split_label_value_lines(
         ["Notes to Financial Statements", "Active Participants", "125"],
         line_positions=[
@@ -2333,6 +2333,17 @@ def test_issue_1201_same_row_last_line_value_guards_edge_cases() -> None:
             _LineRowPosition(row_coord=120.0, font_height=11.0, col_coord=540.0),
         ],
     ) == ["Notes to Financial Statements", "Active Participants", "125"]
+
+    # Standalone running footer inside the footer zone without preceding table rows is rejected.
+    assert _rejoin_split_label_value_lines(
+        ["Active participants", "125"],
+        line_positions=[
+            _LineRowPosition(row_coord=55.0, font_height=11.0, col_coord=60.0, in_footer_zone=True),
+            _LineRowPosition(
+                row_coord=55.0, font_height=11.0, col_coord=540.0, in_footer_zone=True
+            ),
+        ],
+    ) == ["Active participants", "125"]
 
     # Non-count metric with bare integer on the last line is never rejoined even below a table row.
     assert _rejoin_split_label_value_lines(
@@ -2345,9 +2356,9 @@ def test_issue_1201_same_row_last_line_value_guards_edge_cases() -> None:
         ],
     ) == ["Participant count  21,408", "Funded Ratio Summary", "82"]
 
-    # Count label inside the page footer zone is rejected even if near a preceding table row.
+    # Section/schedule footer title is rejected even when close to a table row.
     assert _rejoin_split_label_value_lines(
-        ["Funded ratio", "80.0%", "Active participants", "125"],
+        ["Funded ratio", "80.0%", "Schedule of Active Participants", "125"],
         line_positions=[
             _LineRowPosition(row_coord=80.0, font_height=11.0, col_coord=60.0),
             _LineRowPosition(row_coord=80.0, font_height=11.0, col_coord=330.0),
@@ -2356,18 +2367,72 @@ def test_issue_1201_same_row_last_line_value_guards_edge_cases() -> None:
                 row_coord=55.0, font_height=11.0, col_coord=330.0, in_footer_zone=True
             ),
         ],
+    ) == ["Funded ratio  80.0%", "Schedule of Active Participants", "125"]
+
+    # Smaller-font running footer inside the footer zone is rejected even if columns match.
+    assert _rejoin_split_label_value_lines(
+        ["Funded ratio", "80.0%", "Active participants", "125"],
+        line_positions=[
+            _LineRowPosition(row_coord=75.0, font_height=11.0, col_coord=60.0),
+            _LineRowPosition(row_coord=75.0, font_height=11.0, col_coord=540.0),
+            _LineRowPosition(row_coord=50.0, font_height=8.0, col_coord=60.0, in_footer_zone=True),
+            _LineRowPosition(row_coord=50.0, font_height=8.0, col_coord=540.0, in_footer_zone=True),
+        ],
     ) == ["Funded ratio  80.0%", "Active participants", "125"]
 
-    # Right-margin page number misaligned from the table's value column is rejected.
+    # Misaligned right-margin page number inside the footer zone is rejected near a table row.
     assert _rejoin_split_label_value_lines(
-        ["Funded ratio", "80.0%", "Schedule of Active Participants", "125"],
+        ["Funded ratio", "80.0%", "Active participants", "125"],
+        line_positions=[
+            _LineRowPosition(row_coord=80.0, font_height=11.0, col_coord=60.0),
+            _LineRowPosition(row_coord=80.0, font_height=11.0, col_coord=330.0),
+            _LineRowPosition(row_coord=55.0, font_height=11.0, col_coord=60.0, in_footer_zone=True),
+            _LineRowPosition(
+                row_coord=55.0, font_height=11.0, col_coord=540.0, in_footer_zone=True
+            ),
+        ],
+    ) == ["Funded ratio  80.0%", "Active participants", "125"]
+
+    # Genuine split table row extending into the bottom margin with matching columns is rejoined.
+    assert _rejoin_split_label_value_lines(
+        ["Funded ratio", "80.0%", "Participant count", "12"],
+        line_positions=[
+            _LineRowPosition(row_coord=85.0, font_height=11.0, col_coord=60.0),
+            _LineRowPosition(row_coord=85.0, font_height=11.0, col_coord=330.0),
+            _LineRowPosition(row_coord=65.0, font_height=11.0, col_coord=60.0, in_footer_zone=True),
+            _LineRowPosition(
+                row_coord=65.0, font_height=11.0, col_coord=330.0, in_footer_zone=True
+            ),
+        ],
+    ) == ["Funded ratio  80.0%", "Participant count  12"]
+
+    # Right-margin page number misaligned from the table's value column is rejected outside footer.
+    assert _rejoin_split_label_value_lines(
+        ["Funded ratio", "80.0%", "Active participants", "125"],
         line_positions=[
             _LineRowPosition(row_coord=140.0, font_height=11.0, col_coord=60.0),
             _LineRowPosition(row_coord=140.0, font_height=11.0, col_coord=330.0),
             _LineRowPosition(row_coord=110.0, font_height=11.0, col_coord=60.0),
             _LineRowPosition(row_coord=110.0, font_height=11.0, col_coord=540.0),
         ],
-    ) == ["Funded ratio  80.0%", "Schedule of Active Participants", "125"]
+    ) == ["Funded ratio  80.0%", "Active participants", "125"]
+
+    # Standalone body split row and prose-adjacent split count row are preserved.
+    assert _rejoin_split_label_value_lines(
+        ["Participant count", "12"],
+        line_positions=[
+            _LineRowPosition(row_coord=700.0, font_height=11.0, col_coord=60.0),
+            _LineRowPosition(row_coord=700.0, font_height=11.0, col_coord=540.0),
+        ],
+    ) == ["Participant count  12"]
+    assert _rejoin_split_label_value_lines(
+        ["The plan covers full-time employees.", "Active participants (see note 4)", "12"],
+        line_positions=[
+            _LineRowPosition(row_coord=700.0, font_height=11.0, col_coord=60.0),
+            _LineRowPosition(row_coord=675.0, font_height=11.0, col_coord=60.0),
+            _LineRowPosition(row_coord=675.0, font_height=11.0, col_coord=540.0),
+        ],
+    ) == ["The plan covers full-time employees.", "Active participants (see note 4)  12"]
 
     # Genuine right-aligned count directly beneath a table row outside the footer zone is rejoined.
     assert _rejoin_split_label_value_lines(
@@ -2379,3 +2444,142 @@ def test_issue_1201_same_row_last_line_value_guards_edge_cases() -> None:
             _LineRowPosition(row_coord=590.0, font_height=11.0, col_coord=388.0),
         ],
     ) == ["Actuarial accrued liability  $612,345", "Participant count  12"]
+
+
+def test_issue_1201_bottom_margin_split_table_preserves_participant_count() -> None:
+    """Guard (#1185/#1201): split table extending into the bottom 10% keeps last-line count."""
+    rows = (
+        ("Funded ratio", "80.0%"),
+        ("Actuarial accrued liability", "$612,345"),
+        ("Actuarial value of assets", "$489,876"),
+        ("Discount rate", "6.75%"),
+        ("Employer contribution rate", "14.2%"),
+        ("Employee contribution rate", "7.5%"),
+        ("Participant count", "12"),
+    )
+    ops = ["1 0 0 1 0 0 cm BT /F1 11 Tf 13.2 TL ET"]
+    # End at y=65 (inside max(72pt, 10% of 792pt) = 79.2pt bottom margin) with no running footer.
+    y_coordinate = 185
+    for label, value in rows:
+        ops.append(f"BT 1 0 0 1 60 {y_coordinate} Tm ({label}) Tj T* () Tj ET")
+        ops.append(f"BT 1 0 0 1 330 {y_coordinate} Tm ({value}) Tj T* () Tj ET")
+        y_coordinate -= 20
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    page[NameObject("/Resources")] = DictionaryObject(
+        {
+            NameObject("/Font"): DictionaryObject(
+                {
+                    NameObject("/F1"): DictionaryObject(
+                        {
+                            NameObject("/Type"): NameObject("/Font"),
+                            NameObject("/Subtype"): NameObject("/Type1"),
+                            NameObject("/BaseFont"): NameObject("/Helvetica"),
+                            NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
+                        }
+                    )
+                }
+            )
+        }
+    )
+    stream = DecodedStreamObject()
+    stream.set_data("\n".join(ops).encode("latin-1"))
+    page[NameObject("/Contents")] = stream
+    buffer = BytesIO()
+    writer.write(buffer)
+
+    payload = replace(
+        _base_input(pdf_bytes=buffer.getvalue()),
+        default_money_unit_scale="usd",
+        plan_period="FY2024",
+    )
+    parsed = parse_pdf_to_funded_input(payload)
+    assert parsed.missing_metrics == ()
+    assert parsed.escalation_required is False
+    assert parsed.raw is not None
+    facts, _diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="issue-1201-bottom-margin-table",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    participant = next(fact for fact in facts if fact.metric_name == "participant_count")
+    assert participant.normalized_value == pytest.approx(12.0)
+
+
+@pytest.mark.parametrize(
+    "lead_in_line",
+    [
+        None,
+        "Membership Statistics",
+        "The plan covers full-time municipal employees.",
+    ],
+)
+def test_issue_1201_standalone_or_prose_adjacent_split_count_preserved(
+    lead_in_line: str | None,
+) -> None:
+    """Guard (#1185/#1201): first or prose-adjacent split count row in page body is preserved."""
+    page1_rows = (
+        ("Funded ratio", "80.0%"),
+        ("Actuarial accrued liability", "$612,345"),
+        ("Actuarial value of assets", "$489,876"),
+        ("Discount rate", "6.75%"),
+        ("Employer contribution rate", "14.2%"),
+        ("Employee contribution rate", "7.5%"),
+    )
+    page1_ops = ["1 0 0 1 0 0 cm BT /F1 11 Tf 13.2 TL ET"]
+    y_coordinate = 710
+    for label, value in page1_rows:
+        page1_ops.append(f"BT 1 0 0 1 60 {y_coordinate} Tm ({label}) Tj T* () Tj ET")
+        page1_ops.append(f"BT 1 0 0 1 330 {y_coordinate} Tm ({value}) Tj T* () Tj ET")
+        y_coordinate -= 20
+
+    page2_ops = ["1 0 0 1 0 0 cm BT /F1 11 Tf 13.2 TL ET"]
+    row_y = 700
+    if lead_in_line is not None:
+        page2_ops.append(f"BT 1 0 0 1 60 {row_y} Tm ({lead_in_line}) Tj T* () Tj ET")
+        row_y -= 25
+    page2_ops.append(f"BT 1 0 0 1 60 {row_y} Tm (Participant count) Tj T* () Tj ET")
+    page2_ops.append(f"BT 1 0 0 1 540 {row_y} Tm (12) Tj T* () Tj ET")
+
+    writer = PdfWriter()
+    for ops in (page1_ops, page2_ops):
+        page = writer.add_blank_page(width=612, height=792)
+        page[NameObject("/Resources")] = DictionaryObject(
+            {
+                NameObject("/Font"): DictionaryObject(
+                    {
+                        NameObject("/F1"): DictionaryObject(
+                            {
+                                NameObject("/Type"): NameObject("/Font"),
+                                NameObject("/Subtype"): NameObject("/Type1"),
+                                NameObject("/BaseFont"): NameObject("/Helvetica"),
+                                NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
+                            }
+                        )
+                    }
+                )
+            }
+        )
+        stream = DecodedStreamObject()
+        stream.set_data("\n".join(ops).encode("latin-1"))
+        page[NameObject("/Contents")] = stream
+    buffer = BytesIO()
+    writer.write(buffer)
+
+    payload = replace(
+        _base_input(pdf_bytes=buffer.getvalue()),
+        default_money_unit_scale="usd",
+        plan_period="FY2024",
+    )
+    parsed = parse_pdf_to_funded_input(payload)
+    assert parsed.missing_metrics == ()
+    assert parsed.escalation_required is False
+    assert parsed.raw is not None
+    facts, _diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="issue-1201-prose-adjacent-count",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    participant = next(fact for fact in facts if fact.metric_name == "participant_count")
+    assert participant.normalized_value == pytest.approx(12.0)

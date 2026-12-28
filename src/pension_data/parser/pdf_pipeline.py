@@ -134,6 +134,11 @@ _COUNT_METRIC_HINTS: frozenset[str] = frozenset(
         "active participants",
     }
 )
+_RUNNING_FOOTER_TITLE_PATTERN = re.compile(
+    r"\b(?:schedule|section|exhibit|appendix|statement|summary|report|notes|note\s+to|"
+    r"table\s+of|statistical)\b",
+    re.IGNORECASE,
+)
 _METRIC_ROW_VALUE_PREFIX_PATTERN = re.compile(r"^(?:[\s:|]|\([^()]*\))*")
 _METRIC_ROW_LABEL_QUALIFIER_PATTERN = re.compile(r"\s+-\s+actuarial\b", re.IGNORECASE)
 _METRIC_ROW_GLUED_UNIT_SUFFIX_PATTERN = re.compile(
@@ -598,53 +603,145 @@ def _is_in_page_footer_zone(
     return distance_from_bottom <= footer_margin
 
 
+def _looks_like_running_footer_title(label: str) -> bool:
+    """Whether ``label`` is phrased like an ACFR running-footer section or schedule title."""
+    without_parens = _PARENTHETICAL_SEGMENT_PATTERN.sub(" ", label)
+    return _RUNNING_FOOTER_TITLE_PATTERN.search(without_parens) is not None
+
+
+def _matches_table_value_column(
+    candidate_position: _LineRowPosition,
+    table_value_position: _LineRowPosition,
+    *,
+    max_font_height: float,
+) -> bool:
+    """Whether ``candidate_position`` aligns with the preceding split table's value column."""
+    if (
+        table_value_position.row_axis != candidate_position.row_axis
+        or table_value_position.col_coord is None
+        or candidate_position.col_coord is None
+    ):
+        return False
+    col_delta = candidate_position.col_coord - table_value_position.col_coord
+    max_left_shift = max(24.0, 2.5 * max_font_height)
+    max_right_shift = max(72.0, 6.5 * max_font_height)
+    return -max_left_shift <= col_delta <= max_right_shift
+
+
+def _breaks_table_vertical_continuity(
+    last_table_row_position: _LineRowPosition | None,
+    current_position: _LineRowPosition | None,
+) -> bool:
+    """Whether ``current_position`` sits far enough from ``last_table_row_position`` to end a table."""
+    if last_table_row_position is None or current_position is None:
+        return False
+    if last_table_row_position.row_axis != current_position.row_axis:
+        return True
+    max_font_height = max(last_table_row_position.font_height, current_position.font_height)
+    max_row_gap = max(54.0, 4.5 * max_font_height)
+    return abs(last_table_row_position.row_coord - current_position.row_coord) > max_row_gap
+
+
 def _is_same_row_last_line_table_value(
     label_line: str,
     *,
     label_position: _LineRowPosition | None,
     candidate_position: _LineRowPosition | None,
-    last_table_label_position: _LineRowPosition | None,
+    last_table_row_position: _LineRowPosition | None,
+    last_table_label_col_coord: float | None,
     last_table_value_position: _LineRowPosition | None,
+    last_non_empty_position: _LineRowPosition | None,
+    has_preceding_content: bool,
 ) -> bool:
     """Whether a last-line bare integer on the same visual row as a split label is a table value.
 
     Only count metrics can legitimately end an unnumbered page with a bare 1-4 digit integer
     (#1185). To keep same-baseline running footers (section title + page number) out of table
-    rows (#1201), require coordinates outside the page footer margin, a count-metric label, and
-    continuity with a preceding table row on the page (plus value-column alignment when available).
+    rows (#1201) without dropping genuine bottom-margin or short/prose-adjacent count rows:
+    - Reject non-count labels and section/schedule footer titles (e.g. ``Schedule of ...``).
+    - Inside the bottom footer margin, require positive proof of split-table continuation:
+      tight vertical continuity, matching font size, label-column alignment when known, and
+      value-column alignment with a preceding split table row.
+    - Outside the bottom footer margin, allow either a contiguous/column-aligned table row
+      or a standalone/prose-adjacent row that sits directly beneath the preceding content line
+      (or is the sole row on the page).
     """
     if label_position is None or candidate_position is None:
         return False
     if _is_different_visual_row(label_position, candidate_position):
         return False
-    if label_position.in_footer_zone or candidate_position.in_footer_zone:
-        return False
     if not _matches_count_metric_hint(label_line):
         return False
-    if last_table_label_position is None:
+    if _looks_like_running_footer_title(label_line):
         return False
-    if last_table_label_position.row_axis != label_position.row_axis:
+
+    in_footer_zone = label_position.in_footer_zone or candidate_position.in_footer_zone
+    if in_footer_zone:
+        if last_table_row_position is None or last_table_value_position is None:
+            return False
+        if last_table_row_position.row_axis != label_position.row_axis:
+            return False
+        max_font_height = max(
+            last_table_row_position.font_height,
+            label_position.font_height,
+            candidate_position.font_height,
+        )
+        max_footer_table_gap = max(36.0, 3.0 * max_font_height)
+        if abs(last_table_row_position.row_coord - label_position.row_coord) > max_footer_table_gap:
+            return False
+        max_font_delta = max(1.5, 0.2 * last_table_row_position.font_height)
+        if abs(label_position.font_height - last_table_row_position.font_height) > max_font_delta:
+            return False
+        if (
+            last_table_label_col_coord is not None
+            and label_position.col_coord is not None
+            and abs(label_position.col_coord - last_table_label_col_coord)
+            > max(24.0, 2.5 * max_font_height)
+        ):
+            return False
+        return _matches_table_value_column(
+            candidate_position,
+            last_table_value_position,
+            max_font_height=max_font_height,
+        )
+
+    if last_table_row_position is not None:
+        if last_table_row_position.row_axis != label_position.row_axis:
+            return False
+        max_font_height = max(
+            last_table_row_position.font_height,
+            label_position.font_height,
+            candidate_position.font_height,
+        )
+        max_row_gap = max(54.0, 4.5 * max_font_height)
+        if abs(last_table_row_position.row_coord - label_position.row_coord) > max_row_gap:
+            return False
+        if (
+            last_table_value_position is not None
+            and last_table_value_position.row_axis == candidate_position.row_axis
+            and last_table_value_position.col_coord is not None
+            and candidate_position.col_coord is not None
+        ):
+            return _matches_table_value_column(
+                candidate_position,
+                last_table_value_position,
+                max_font_height=max_font_height,
+            )
+        return True
+
+    if not has_preceding_content:
+        return True
+    if last_non_empty_position is None:
+        return False
+    if last_non_empty_position.row_axis != label_position.row_axis:
         return False
     max_font_height = max(
-        last_table_label_position.font_height,
+        last_non_empty_position.font_height,
         label_position.font_height,
         candidate_position.font_height,
     )
     max_row_gap = max(54.0, 4.5 * max_font_height)
-    if abs(last_table_label_position.row_coord - label_position.row_coord) > max_row_gap:
-        return False
-    if (
-        last_table_value_position is not None
-        and last_table_value_position.row_axis == candidate_position.row_axis
-        and last_table_value_position.col_coord is not None
-        and candidate_position.col_coord is not None
-    ):
-        col_delta = candidate_position.col_coord - last_table_value_position.col_coord
-        max_left_shift = max(24.0, 2.5 * max_font_height)
-        max_right_shift = max(72.0, 6.5 * max_font_height)
-        if col_delta < -max_left_shift or col_delta > max_right_shift:
-            return False
-    return True
+    return abs(last_non_empty_position.row_coord - label_position.row_coord) <= max_row_gap
 
 
 def _is_different_visual_row(
@@ -965,8 +1062,11 @@ def _rejoin_split_label_value_lines(
     rejoined: list[str] = []
     column_count = 1
     orphan_split_label = False
-    last_table_label_position: _LineRowPosition | None = None
+    last_table_row_position: _LineRowPosition | None = None
+    last_table_label_col_coord: float | None = None
     last_table_value_position: _LineRowPosition | None = None
+    last_non_empty_position: _LineRowPosition | None = None
+    has_preceding_content = False
     last_non_empty_index = max(
         (idx for idx, candidate in enumerate(lines) if candidate.strip()),
         default=-1,
@@ -985,6 +1085,8 @@ def _rejoin_split_label_value_lines(
             if orphan_split_label and column_count > 1:
                 rejoined.append(line.strip())
                 orphan_split_label = False
+                last_non_empty_position = label_position
+                has_preceding_content = True
                 continue
             years = [line.strip()]
             while index < len(lines) and _parse_year_header_token(lines[index]) is not None:
@@ -993,8 +1095,11 @@ def _rejoin_split_label_value_lines(
             rejoined.append("  ".join(years))
             column_count = len(years)
             orphan_split_label = False
-            last_table_label_position = label_position
+            last_table_row_position = label_position
+            last_table_label_col_coord = None
             last_table_value_position = label_position
+            last_non_empty_position = label_position
+            has_preceding_content = True
             continue
         header_columns = _year_header_column_count(line)
         if header_columns is not None:
@@ -1004,10 +1109,16 @@ def _rejoin_split_label_value_lines(
             if _metric_like_row_from_line(line) is not None:
                 rejoined.append(line)
                 orphan_split_label = False
-                last_table_label_position = label_position
+                last_table_row_position = label_position
+                last_table_label_col_coord = (
+                    label_position.col_coord if label_position is not None else None
+                )
                 last_table_value_position = None
+                last_non_empty_position = label_position
+                has_preceding_content = True
                 continue
             column_count = header_columns
+            has_header_label = False
             if header_columns >= 2 and "|" not in line:
                 tokens = re.sub(r"(?i)\bfy\s+", "FY", line).split()
                 label_tokens = [
@@ -1017,14 +1128,26 @@ def _rejoin_split_label_value_lines(
                     token for token in tokens if _parse_year_header_token(token) is not None
                 ]
                 if label_tokens:
+                    has_header_label = True
                     rejoined.append("  ".join([" ".join(label_tokens), *year_tokens]))
                 else:
                     rejoined.append("  ".join(year_tokens))
             else:
+                has_header_label = any(
+                    _parse_year_header_token(token) is None
+                    for token in re.sub(r"(?i)\bfy\s+", "FY", line.replace("|", " ")).split()
+                )
                 rejoined.append(line)
             orphan_split_label = False
-            last_table_label_position = label_position
+            last_table_row_position = label_position
+            last_table_label_col_coord = (
+                label_position.col_coord
+                if has_header_label and label_position is not None
+                else None
+            )
             last_table_value_position = None
+            last_non_empty_position = label_position
+            has_preceding_content = True
             continue
         if not _is_split_label_line(line) and not (
             column_count > 1
@@ -1032,13 +1155,24 @@ def _rejoin_split_label_value_lines(
             and _is_split_value_line(lines[index])
             and _is_split_non_metric_label_line(line)
         ):
-            if _is_complete_metric_row_line(line):
-                last_table_label_position = label_position
-                last_table_value_position = None
-            elif _looks_like_prose_line(line):
-                column_count = 1
-                last_table_label_position = None
-                last_table_value_position = None
+            if line.strip():
+                if _is_complete_metric_row_line(line):
+                    last_table_row_position = label_position
+                    last_table_label_col_coord = (
+                        label_position.col_coord if label_position is not None else None
+                    )
+                    last_table_value_position = None
+                elif _looks_like_prose_line(line) or _breaks_table_vertical_continuity(
+                    last_table_row_position,
+                    label_position,
+                ):
+                    if _looks_like_prose_line(line):
+                        column_count = 1
+                    last_table_row_position = None
+                    last_table_label_col_coord = None
+                    last_table_value_position = None
+                last_non_empty_position = label_position
+                has_preceding_content = True
             rejoined.append(line)
             orphan_split_label = False
             continue
@@ -1060,8 +1194,8 @@ def _rejoin_split_label_value_lines(
             )
             first_value = values[0] if values else first_value_hint
             # With row coordinates, a last-line bare integer on the same row as a count label is
-            # a table value (#1185) only when outside the footer zone and contiguous with a
-            # preceding table row (#1201); otherwise keep the last-line footer heuristic.
+            # a table value (#1185) when it passes the running-footer structural guards (#1201);
+            # otherwise keep the last-line footer heuristic.
             same_row_last_line_value = (
                 not first_value
                 and not first_value_hint
@@ -1071,8 +1205,11 @@ def _rejoin_split_label_value_lines(
                     line,
                     label_position=label_position,
                     candidate_position=candidate_position,
-                    last_table_label_position=last_table_label_position,
+                    last_table_row_position=last_table_row_position,
+                    last_table_label_col_coord=last_table_label_col_coord,
                     last_table_value_position=last_table_value_position,
+                    last_non_empty_position=last_non_empty_position,
+                    has_preceding_content=has_preceding_content,
                 )
             )
             if same_row_last_line_value:
@@ -1102,12 +1239,17 @@ def _rejoin_split_label_value_lines(
         if any(_looks_like_table_value_cell(value) for value in values):
             rejoined.append("  ".join([line.strip(), *values]))
             orphan_split_label = False
-            last_table_label_position = label_position
+            last_table_row_position = label_position
+            last_table_label_col_coord = (
+                label_position.col_coord if label_position is not None else None
+            )
             last_table_value_position = first_value_position
         else:
             rejoined.append(line)
             rejoined.extend(values)
             orphan_split_label = True
+        last_non_empty_position = label_position
+        has_preceding_content = True
     return rejoined
 
 
