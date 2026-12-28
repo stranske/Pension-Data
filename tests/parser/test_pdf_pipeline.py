@@ -582,7 +582,7 @@ def test_table_row_money_unit_does_not_replace_page_heading(aal_line: bytes) -> 
 
 def test_unknown_label_row_money_unit_does_not_replace_page_heading() -> None:
     pdf = _units_pdf(
-        b"Funding Schedule (in thousands)",
+        b"(in thousands)",
         b"Covered payroll (in millions) | $10",
         b"AAL | $425,000",
     )
