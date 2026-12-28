@@ -545,13 +545,22 @@ class _LineRowPosition:
     row_axis: Literal["x", "y"] = "y"
 
 
-def _visual_row_tolerance(
+def _same_visual_row_tolerance(
     label_position: _LineRowPosition,
     candidate_position: _LineRowPosition,
 ) -> float:
-    """Maximum baseline offset (pt) for two cells on the same visual table row."""
+    """Maximum baseline offset (pt) to treat a last-line candidate as on the same visual row.
+
+    Tied to the row-pitch ambiguity between the two fonts: at most half the larger font height
+    (the midpoint before a tightly set next row) and at most 0.75 of the smaller font height
+    (roughly the smaller glyph's cap height, beyond which a lower footer line no longer
+    vertically overlaps the label baseline). This allows ordinary 3-5pt same-row baseline
+    offsets (e.g. an 11pt label paired with an 8pt or superscripted value) while rejecting
+    close footers below an empty row (e.g. y=57 vs y=50).
+    """
+    max_font_height = max(0.0, label_position.font_height, candidate_position.font_height)
     min_font_height = max(0.0, min(label_position.font_height, candidate_position.font_height))
-    return min(2.0, 0.25 * min_font_height)
+    return min(0.5 * max_font_height, 0.75 * min_font_height)
 
 
 def _is_same_visual_row(
@@ -563,7 +572,9 @@ def _is_same_visual_row(
         return False
     if label_position.row_axis != candidate_position.row_axis:
         return False
-    return abs(label_position.row_coord - candidate_position.row_coord) <= _visual_row_tolerance(
+    return abs(
+        label_position.row_coord - candidate_position.row_coord
+    ) <= _same_visual_row_tolerance(
         label_position,
         candidate_position,
     )
@@ -576,7 +587,13 @@ def _is_different_visual_row(
     """Whether two extracted PDF lines sit on distinct visual rows (e.g. table row vs footer)."""
     if label_position is None or candidate_position is None:
         return False
-    return not _is_same_visual_row(label_position, candidate_position)
+    if label_position.row_axis != candidate_position.row_axis:
+        return True
+    row_tolerance = max(
+        6.0,
+        0.75 * max(label_position.font_height, candidate_position.font_height),
+    )
+    return abs(label_position.row_coord - candidate_position.row_coord) > row_tolerance
 
 
 def _extract_pypdf_page_lines_with_positions(
