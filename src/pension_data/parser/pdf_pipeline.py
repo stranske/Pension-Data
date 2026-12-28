@@ -543,6 +543,108 @@ class _LineRowPosition:
     row_coord: float
     font_height: float
     row_axis: Literal["x", "y"] = "y"
+    col_coord: float | None = None
+    in_footer_zone: bool = False
+
+
+def _extract_page_footer_bounds(page: Any) -> tuple[float, float, float, float, int] | None:
+    """Return ``(left, bottom, right, top, rotation)`` in page space when available."""
+    page_box = getattr(page, "cropbox", None) or getattr(page, "mediabox", None)
+    if page_box is None:
+        return None
+    try:
+        left = float(page_box.left)
+        bottom = float(page_box.bottom)
+        right = float(page_box.right)
+        top = float(page_box.top)
+        rotation = int(getattr(page, "rotation", 0) or 0) % 360
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if not all(isfinite(value) for value in (left, bottom, right, top)):
+        return None
+    if right <= left or top <= bottom:
+        return None
+    return (left, bottom, right, top, rotation)
+
+
+def _is_in_page_footer_zone(
+    *,
+    row_coord: float,
+    row_axis: Literal["x", "y"],
+    page_bounds: tuple[float, float, float, float, int] | None,
+) -> bool:
+    """Whether ``row_coord`` lies inside the page's bottom running-footer margin."""
+    if page_bounds is None:
+        return False
+    left, bottom, right, top, rotation = page_bounds
+    page_width = right - left
+    page_height = top - bottom
+    if row_axis == "y":
+        if rotation == 0:
+            distance_from_bottom = row_coord - bottom
+        elif rotation == 180:
+            distance_from_bottom = top - row_coord
+        else:
+            return False
+        footer_margin = max(72.0, 0.10 * page_height)
+        return distance_from_bottom <= footer_margin
+    if rotation == 90:
+        distance_from_bottom = right - row_coord
+    elif rotation == 270:
+        distance_from_bottom = row_coord - left
+    else:
+        return False
+    footer_margin = max(72.0, 0.10 * page_width)
+    return distance_from_bottom <= footer_margin
+
+
+def _is_same_row_last_line_table_value(
+    label_line: str,
+    *,
+    label_position: _LineRowPosition | None,
+    candidate_position: _LineRowPosition | None,
+    last_table_label_position: _LineRowPosition | None,
+    last_table_value_position: _LineRowPosition | None,
+) -> bool:
+    """Whether a last-line bare integer on the same visual row as a split label is a table value.
+
+    Only count metrics can legitimately end an unnumbered page with a bare 1-4 digit integer
+    (#1185). To keep same-baseline running footers (section title + page number) out of table
+    rows (#1201), require coordinates outside the page footer margin, a count-metric label, and
+    continuity with a preceding table row on the page (plus value-column alignment when available).
+    """
+    if label_position is None or candidate_position is None:
+        return False
+    if _is_different_visual_row(label_position, candidate_position):
+        return False
+    if label_position.in_footer_zone or candidate_position.in_footer_zone:
+        return False
+    if not _matches_count_metric_hint(label_line):
+        return False
+    if last_table_label_position is None:
+        return False
+    if last_table_label_position.row_axis != label_position.row_axis:
+        return False
+    max_font_height = max(
+        last_table_label_position.font_height,
+        label_position.font_height,
+        candidate_position.font_height,
+    )
+    max_row_gap = max(54.0, 4.5 * max_font_height)
+    if abs(last_table_label_position.row_coord - label_position.row_coord) > max_row_gap:
+        return False
+    if (
+        last_table_value_position is not None
+        and last_table_value_position.row_axis == candidate_position.row_axis
+        and last_table_value_position.col_coord is not None
+        and candidate_position.col_coord is not None
+    ):
+        col_delta = candidate_position.col_coord - last_table_value_position.col_coord
+        max_left_shift = max(24.0, 2.5 * max_font_height)
+        max_right_shift = max(72.0, 6.5 * max_font_height)
+        if col_delta < -max_left_shift or col_delta > max_right_shift:
+            return False
+    return True
 
 
 def _is_different_visual_row(
@@ -565,6 +667,7 @@ def _extract_pypdf_page_lines_with_positions(
     page: Any,
 ) -> tuple[list[str], list[_LineRowPosition | None] | None]:
     """Extract plain text lines and per-line visual row positions in one pypdf pass."""
+    page_bounds = _extract_page_footer_bounds(page)
     chunks: list[tuple[int, int, _LineRowPosition | None]] = []
     chunk_texts: list[str] = []
     offset = 0
@@ -594,6 +697,7 @@ def _extract_pypdf_page_lines_with_positions(
                 is_vertical_text = abs(baseline_dy) > abs(baseline_dx)
                 row_axis: Literal["x", "y"] = "x" if is_vertical_text else "y"
                 row_coord = x if is_vertical_text else y
+                col_coord = y if is_vertical_text else x
                 up_dx = cm0 * tm2 + cm2 * tm3
                 up_dy = cm1 * tm2 + cm3 * tm3
                 scale = hypot(up_dx, up_dy)
@@ -606,6 +710,12 @@ def _extract_pypdf_page_lines_with_positions(
                         row_coord=row_coord,
                         font_height=font_height,
                         row_axis=row_axis,
+                        col_coord=col_coord if isfinite(col_coord) else None,
+                        in_footer_zone=_is_in_page_footer_zone(
+                            row_coord=row_coord,
+                            row_axis=row_axis,
+                            page_bounds=page_bounds,
+                        ),
                     )
             except (TypeError, ValueError):
                 position = None
@@ -855,6 +965,8 @@ def _rejoin_split_label_value_lines(
     rejoined: list[str] = []
     column_count = 1
     orphan_split_label = False
+    last_table_label_position: _LineRowPosition | None = None
+    last_table_value_position: _LineRowPosition | None = None
     last_non_empty_index = max(
         (idx for idx, candidate in enumerate(lines) if candidate.strip()),
         default=-1,
@@ -864,6 +976,11 @@ def _rejoin_split_label_value_lines(
         label_index = index
         line = lines[index]
         index += 1
+        label_position = (
+            line_positions[label_index]
+            if line_positions is not None and label_index < len(line_positions)
+            else None
+        )
         if _parse_year_header_token(line) is not None:
             if orphan_split_label and column_count > 1:
                 rejoined.append(line.strip())
@@ -876,6 +993,8 @@ def _rejoin_split_label_value_lines(
             rejoined.append("  ".join(years))
             column_count = len(years)
             orphan_split_label = False
+            last_table_label_position = label_position
+            last_table_value_position = label_position
             continue
         header_columns = _year_header_column_count(line)
         if header_columns is not None:
@@ -885,6 +1004,8 @@ def _rejoin_split_label_value_lines(
             if _metric_like_row_from_line(line) is not None:
                 rejoined.append(line)
                 orphan_split_label = False
+                last_table_label_position = label_position
+                last_table_value_position = None
                 continue
             column_count = header_columns
             if header_columns >= 2 and "|" not in line:
@@ -902,6 +1023,8 @@ def _rejoin_split_label_value_lines(
             else:
                 rejoined.append(line)
             orphan_split_label = False
+            last_table_label_position = label_position
+            last_table_value_position = None
             continue
         if not _is_split_label_line(line) and not (
             column_count > 1
@@ -909,18 +1032,19 @@ def _rejoin_split_label_value_lines(
             and _is_split_value_line(lines[index])
             and _is_split_non_metric_label_line(line)
         ):
-            if _looks_like_prose_line(line):
+            if _is_complete_metric_row_line(line):
+                last_table_label_position = label_position
+                last_table_value_position = None
+            elif _looks_like_prose_line(line):
                 column_count = 1
+                last_table_label_position = None
+                last_table_value_position = None
             rejoined.append(line)
             orphan_split_label = False
             continue
-        label_position = (
-            line_positions[label_index]
-            if line_positions is not None and label_index < len(line_positions)
-            else None
-        )
         first_value_hint = "-" if _split_label_line_has_blank_value(line) else ""
         values: list[str] = []
+        first_value_position: _LineRowPosition | None = None
         while (
             index < len(lines) and len(values) < column_count and _is_split_value_line(lines[index])
         ):
@@ -935,16 +1059,21 @@ def _rejoin_split_label_value_lines(
                 candidate_position,
             )
             first_value = values[0] if values else first_value_hint
-            # With row coordinates, a last-line bare integer on the same row as the split label is
-            # a table value (#1185), not a page footer; without positions keep the last-line heuristic.
+            # With row coordinates, a last-line bare integer on the same row as a count label is
+            # a table value (#1185) only when outside the footer zone and contiguous with a
+            # preceding table row (#1201); otherwise keep the last-line footer heuristic.
             same_row_last_line_value = (
                 not first_value
                 and not first_value_hint
                 and not values
                 and candidate_is_last_line
-                and not candidate_is_different_row
-                and label_position is not None
-                and candidate_position is not None
+                and _is_same_row_last_line_table_value(
+                    line,
+                    label_position=label_position,
+                    candidate_position=candidate_position,
+                    last_table_label_position=last_table_label_position,
+                    last_table_value_position=last_table_value_position,
+                )
             )
             if same_row_last_line_value:
                 skip_as_footer = False
@@ -966,11 +1095,15 @@ def _rejoin_split_label_value_lines(
                 )
             if skip_as_footer:
                 break
+            if not values:
+                first_value_position = candidate_position
             values.append(lines[index].strip())
             index += 1
         if any(_looks_like_table_value_cell(value) for value in values):
             rejoined.append("  ".join([line.strip(), *values]))
             orphan_split_label = False
+            last_table_label_position = label_position
+            last_table_value_position = first_value_position
         else:
             rejoined.append(line)
             rejoined.extend(values)
