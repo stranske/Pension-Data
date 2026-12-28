@@ -601,10 +601,16 @@ def test_unknown_label_row_money_unit_does_not_replace_page_heading() -> None:
     assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
 
 
-def test_unknown_label_year_column_with_paren_unit_does_not_replace_page_heading() -> None:
+@pytest.mark.parametrize(
+    "payroll_cell",
+    [b"2024", b"1999", b"2,010"],
+)
+def test_unknown_label_year_column_with_paren_unit_does_not_replace_page_heading(
+    payroll_cell: bytes,
+) -> None:
     pdf = _units_pdf(
         b"(in thousands)",
-        b"Covered payroll (in millions) | 2024",
+        b"Covered payroll (in millions) | " + payroll_cell,
         b"AAL | $425,000",
     )
 
