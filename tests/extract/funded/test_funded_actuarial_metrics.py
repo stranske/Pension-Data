@@ -11,6 +11,7 @@ import pytest
 from pension_data.extract.actuarial.metrics import (
     PARSER_VERSION,
     RawFundedActuarialInput,
+    _document_heading_money_scale,
     extract_funded_and_actuarial_metrics,
 )
 from pension_data.extract.funded.status import extract_funded_status_metrics
@@ -288,6 +289,26 @@ def test_bare_document_heading_financial_information_in_millions_scales_aal() ->
     assert aal.as_reported_unit == "million_usd"
     assert aal.normalized_value == 410_000_000.0
     assert _unit_assumed(diagnostics) == set()
+
+
+@pytest.mark.parametrize(
+    ("blocks", "expected"),
+    [
+        (("Financial information in millions",), "million_usd"),
+        (("Amounts in millions. AAL was $410.",), "million_usd"),
+    ],
+)
+def test_document_heading_money_scale_declares_scope_without_metric_numbers(
+    blocks: tuple[str, ...],
+    expected: str,
+) -> None:
+    # #1152: guard heading segments that carry figures; keep bare scope declarations.
+    assert _document_heading_money_scale(blocks) == expected
+
+
+def test_document_heading_money_scale_returns_none_when_headings_disagree() -> None:
+    blocks = ("Amounts in millions", "Figures in thousands")
+    assert _document_heading_money_scale(blocks) is None
 
 
 def test_alias_with_no_value_does_not_steal_next_sentence_number() -> None:
