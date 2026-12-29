@@ -24,3 +24,7 @@ def test_foundation_has_no_stale_gpt_4o_mini_without_not_a_pin_marker() -> None:
 
 def test_llm_slots_has_no_stale_gpt_5_4_without_not_a_pin_marker() -> None:
     assert _lines_lacking_exemption(_SLOTS, "gpt-5.4") == []
+
+
+def test_llm_slots_has_no_stale_claude_sonnet_5_5_without_not_a_pin_marker() -> None:
+    assert _lines_lacking_exemption(_SLOTS, "claude-sonnet-5-5") == []
