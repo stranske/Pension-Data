@@ -61,6 +61,12 @@ _EXPLICIT_CURRENCY_TABLE_CELL_PATTERN = re.compile(
     r"(?:c\$|us\$|\$|€|£|\b(?:usd|cad|eur|gbp)\b)",
     re.IGNORECASE,
 )
+_MONEY_UNIT_HEADER_LABEL_PATTERN = re.compile(
+    r"^(?:(?:all|dollar|monetary|financial|u\.?s\.?|canadian|usd|cad|eur|gbp)\s+)*"
+    r"(?:amounts?|dollars?|values?|figures?|units?|currency|\$|€|£)"
+    r"(?:\s+(?:shown|reported|stated|expressed|presented))?$",
+    re.IGNORECASE,
+)
 _PROSE_INDICATOR_PATTERN = re.compile(
     r"\b(?:was|were|is|are|remained|remains|increased|decreased|improved|declined|"
     r"rose|fell|stood|reached|totaled|equaled|equals|exceeded|exceeds|dropped|grew)\b"
@@ -1301,17 +1307,34 @@ def _rejoin_split_label_value_lines(
     return rejoined
 
 
+def _cell_has_metric_value(value: str) -> bool:
+    return (
+        _VALUE_TOKEN_PATTERN.match(
+            value.removeprefix(_leading_money_unit_annotation(value)).lstrip()
+        )
+        is not None
+    )
+
+
+def _is_known_metric_colon_row(line: str) -> bool:
+    if ":" not in line:
+        return False
+    label, value = line.split(":", maxsplit=1)
+    return _looks_like_metric_label(label) and _cell_has_metric_value(value)
+
+
 def _trailing_columns_look_like_year_header(trailing_values: Sequence[str]) -> bool:
     """Recognize multiple leading years, optionally followed by text headings."""
+    non_empty_values = [value.strip() for value in trailing_values if value.strip()]
     year_prefix_len = 0
-    for value in trailing_values:
+    for value in non_empty_values:
         if _YEAR_HEADER_PATTERN.fullmatch(value):
             year_prefix_len += 1
         else:
             break
     if year_prefix_len < 2:
         return False
-    suffix = trailing_values[year_prefix_len:]
+    suffix = non_empty_values[year_prefix_len:]
     return all(
         not _looks_like_table_value_cell(value) and not _looks_like_table_placeholder_cell(value)
         for value in suffix
@@ -1321,31 +1344,47 @@ def _trailing_columns_look_like_year_header(trailing_values: Sequence[str]) -> b
 def _looks_like_money_unit_section_heading_line(line: str) -> bool:
     """Section titles that declare a unit but are not metric data rows."""
     stripped = line.strip()
+    columns = [column.strip() for column in _TABLE_SPLIT_PATTERN.split(stripped) if column.strip()]
     if _TABLE_NUMBER_HEADING_PATTERN.match(stripped):
-        columns = _TABLE_SPLIT_PATTERN.split(stripped)
-        if not (
-            len(columns) >= 2
-            and any(_table_cell_has_explicit_currency_value(column) for column in columns[1:])
+        if len(columns) >= 2 and (
+            any(
+                _cell_has_metric_value(column) and _table_cell_has_explicit_currency_value(column)
+                for column in columns[1:]
+            )
+            or (
+                _looks_like_metric_label(columns[0])
+                and any(_cell_has_metric_value(column) for column in columns[1:])
+            )
         ):
-            return True
+            return False
+        return not (
+            len(columns) == 1
+            and (
+                _is_known_metric_colon_row(stripped)
+                or _metric_like_row_from_line(stripped) is not None
+            )
+        )
     without_parens = _PARENTHETICAL_SEGMENT_PATTERN.sub("", stripped).strip()
     if not without_parens:
         return False
-    columns = _TABLE_SPLIT_PATTERN.split(stripped)
+    if len(columns) == 1 and _is_known_metric_colon_row(stripped):
+        return False
     if len(columns) >= 2:
-        label = columns[0].strip()
+        label = columns[0]
         if _looks_like_metric_label(label):
             return False
-        trailing_values = [column.strip() for column in columns[1:]]
+        trailing_values = columns[1:]
         if any(_YEAR_HEADER_PATTERN.fullmatch(value) for value in trailing_values) and (
             detect_heading_money_scale(stripped) is not None
         ):
             if _trailing_columns_look_like_year_header(trailing_values):
                 return True
-            label_without_parens = _PARENTHETICAL_SEGMENT_PATTERN.sub("", label).strip()
-            return not (
-                label_without_parens and detect_heading_money_scale(label_without_parens) is None
-            )
+            label_without_parens = _PARENTHETICAL_SEGMENT_PATTERN.sub("", label).strip(" :-–—")
+            if not label_without_parens:
+                return True
+            if detect_heading_money_scale(label_without_parens) is not None:
+                return True
+            return _MONEY_UNIT_HEADER_LABEL_PATTERN.fullmatch(label_without_parens) is not None
     last_token = without_parens.rsplit(maxsplit=1)[-1]
     return _YEAR_HEADER_PATTERN.fullmatch(last_token) is not None
 
@@ -1353,18 +1392,15 @@ def _looks_like_money_unit_section_heading_line(line: str) -> bool:
 def _has_metric_value(line: str) -> bool:
     if _looks_like_money_unit_section_heading_line(line):
         return False
-    columns = _TABLE_SPLIT_PATTERN.split(line)
+    columns = [column.strip() for column in _TABLE_SPLIT_PATTERN.split(line) if column.strip()]
+    if not columns:
+        return False
     if len(columns) == 1:
-        columns = line.split(":", maxsplit=1)
+        columns = columns[0].split(":", maxsplit=1)
     if len(columns) == 1:
         return _metric_like_row_from_line(line) is not None
     _label, *values = columns
-    return any(
-        _VALUE_TOKEN_PATTERN.match(
-            value.removeprefix(_leading_money_unit_annotation(value)).lstrip()
-        )
-        for value in values
-    )
+    return any(_cell_has_metric_value(value) for value in values)
 
 
 def _page_line_money_scales(lines: Sequence[str]) -> list[UnitScale | None]:
@@ -1380,11 +1416,15 @@ def _page_line_money_scales(lines: Sequence[str]) -> list[UnitScale | None]:
     declared: list[UnitScale] = []
     previous_unmatched_line = ""
     for line in lines:
+        candidate_line = line
         heading_scale = detect_heading_money_scale(line)
         if heading_scale is None and previous_unmatched_line:
             # PDF text extraction can wrap the unit phrase itself onto a second line.
-            heading_scale = detect_heading_money_scale(f"{previous_unmatched_line} {line}")
-        if heading_scale is not None and _has_metric_value(line):
+            joined_line = f"{previous_unmatched_line} {line}"
+            heading_scale = detect_heading_money_scale(joined_line)
+            if heading_scale is not None:
+                candidate_line = joined_line
+        if heading_scale is not None and _has_metric_value(candidate_line):
             previous_unmatched_line = ""
             scales.append(current)
             continue
