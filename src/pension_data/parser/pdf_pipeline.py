@@ -57,6 +57,10 @@ _MONEY_CONTEXT_LINE_PATTERN = re.compile(
 )
 _YEAR_HEADER_PATTERN = re.compile(r"^(?:fy\s*)?(?P<year>(?:19|20)\d{2})$", re.IGNORECASE)
 _TABLE_NUMBER_HEADING_PATTERN = re.compile(r"(?i)^table\s+\d+\b")
+_EXPLICIT_CURRENCY_TABLE_CELL_PATTERN = re.compile(
+    r"(?:c\$|us\$|\$|€|£|\b(?:usd|cad|eur|gbp)\b)",
+    re.IGNORECASE,
+)
 _PROSE_INDICATOR_PATTERN = re.compile(
     r"\b(?:was|were|is|are|remained|remains|increased|decreased|improved|declined|"
     r"rose|fell|stood|reached|totaled|equaled|equals|exceeded|exceeds|dropped|grew)\b"
@@ -413,6 +417,13 @@ def _looks_like_prose_table_label(label: str, check_word_limit: bool = True) -> 
 
 def _looks_like_table_value_cell(cell: str) -> bool:
     return _TABLE_VALUE_CELL_PATTERN.fullmatch(cell) is not None
+
+
+def _table_cell_has_explicit_currency_value(cell: str) -> bool:
+    stripped = cell.strip()
+    return _looks_like_table_value_cell(stripped) and (
+        _EXPLICIT_CURRENCY_TABLE_CELL_PATTERN.search(stripped) is not None
+    )
 
 
 def _looks_like_table_placeholder_cell(cell: str) -> bool:
@@ -1000,7 +1011,12 @@ def _looks_like_money_unit_section_heading_line(line: str) -> bool:
     """Section titles that declare a unit but are not metric data rows."""
     stripped = line.strip()
     if _TABLE_NUMBER_HEADING_PATTERN.match(stripped):
-        return True
+        columns = _TABLE_SPLIT_PATTERN.split(stripped)
+        if not (
+            len(columns) >= 2
+            and any(_table_cell_has_explicit_currency_value(column) for column in columns[1:])
+        ):
+            return True
     without_parens = _PARENTHETICAL_SEGMENT_PATTERN.sub("", stripped).strip()
     if not without_parens:
         return False
