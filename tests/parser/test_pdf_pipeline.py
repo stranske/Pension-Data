@@ -2930,3 +2930,92 @@ def test_issue_1201_standalone_or_prose_adjacent_split_count_preserved(
     )
     participant = next(fact for fact in facts if fact.metric_name == "participant_count")
     assert participant.normalized_value == pytest.approx(12.0)
+
+
+def test_issue_1201_footer_zone_after_single_line_metric_row_preserved() -> None:
+    assert _rejoin_split_label_value_lines(
+        ["Funded ratio  80.0%", "Participant count", "12"],
+        line_positions=[
+            _LineRowPosition(
+                row_coord=85.0, font_height=11.0, col_coord=60.0, tail_col_coord=330.0
+            ),
+            _LineRowPosition(row_coord=65.0, font_height=11.0, col_coord=60.0, in_footer_zone=True),
+            _LineRowPosition(
+                row_coord=65.0, font_height=11.0, col_coord=330.0, in_footer_zone=True
+            ),
+        ],
+    ) == ["Funded ratio  80.0%", "Participant count  12"]
+    # Misaligned distant candidate after same single-line row is still rejected.
+    assert _rejoin_split_label_value_lines(
+        ["Funded ratio  80.0%", "Participant count", "12"],
+        line_positions=[
+            _LineRowPosition(
+                row_coord=85.0, font_height=11.0, col_coord=60.0, tail_col_coord=330.0
+            ),
+            _LineRowPosition(row_coord=65.0, font_height=11.0, col_coord=60.0, in_footer_zone=True),
+            _LineRowPosition(
+                row_coord=65.0, font_height=11.0, col_coord=540.0, in_footer_zone=True
+            ),
+        ],
+    ) == ["Funded ratio  80.0%", "Participant count", "12"]
+
+
+def test_issue_1201_split_count_after_heading_uses_last_non_empty_position() -> None:
+    assert _rejoin_split_label_value_lines(
+        ["Funded ratio", "80.0%", "Membership Statistics", "Participant count", "12"],
+        line_positions=[
+            _LineRowPosition(row_coord=710.0, font_height=11.0, col_coord=60.0),
+            _LineRowPosition(row_coord=710.0, font_height=11.0, col_coord=330.0),
+            _LineRowPosition(row_coord=675.0, font_height=11.0, col_coord=60.0),
+            _LineRowPosition(row_coord=640.0, font_height=11.0, col_coord=60.0),
+            _LineRowPosition(row_coord=640.0, font_height=11.0, col_coord=330.0),
+        ],
+    ) == ["Funded ratio  80.0%", "Membership Statistics", "Participant count  12"]
+
+
+@pytest.mark.parametrize(
+    "rotation,row_coord,expected",
+    [
+        (90, 600.0, True),
+        (90, 100.0, False),
+        (180, 780.0, True),
+        (180, 400.0, False),
+        (270, 10.0, True),
+        (270, 500.0, False),
+    ],
+)
+def test_issue_1201_footer_zone_rotations(rotation: int, row_coord: float, expected: bool) -> None:
+    from types import SimpleNamespace
+
+    from pension_data.parser.pdf_pipeline import (
+        _extract_pypdf_page_lines_with_positions,
+        _is_in_page_footer_zone,
+    )
+
+    bounds = (0.0, 0.0, 612.0, 792.0, rotation)
+    axis = "x" if rotation in (90, 270) else "y"
+    assert (
+        _is_in_page_footer_zone(row_coord=row_coord, row_axis=axis, page_bounds=bounds) is expected
+    )
+
+    _rot = rotation
+    _coord = row_coord
+
+    class _Page:
+        cropbox = SimpleNamespace(left=0.0, bottom=0.0, right=612.0, top=792.0)
+        mediabox = cropbox
+        rotation = _rot
+
+        def extract_text(self, visitor_text=None):  # noqa: ANN001, ANN202
+            if _rot in (90, 270):
+                tm = [0.0, 1.0, -1.0, 0.0, _coord, 60.0]
+            else:
+                tm = [1.0, 0.0, 0.0, 1.0, 60.0, _coord]
+            visitor_text("Participant count", [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], tm, {}, 11.0)
+            return "Participant count"
+
+    lines, positions = _extract_pypdf_page_lines_with_positions(_Page())
+    assert lines == ["Participant count"]
+    assert positions is not None and positions[0] is not None
+    assert positions[0].in_footer_zone is expected
+    assert positions[0].tail_col_coord == positions[0].col_coord
