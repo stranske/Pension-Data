@@ -65,6 +65,20 @@ _MONEY_UNIT_HEADING_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _HEADING_SENTENCE_SPLIT_PATTERN = re.compile(r"(?<!\b[A-Za-z])[.;!?](?:\s|$)")
+_HEADING_PLACEHOLDER_NUMBER_PATTERN = re.compile(
+    r"(?:(?:c\$|us\$|\$|€|£)\s*000s?\b"
+    r"|(?<![\d.,])000s?\b"
+    r"|\b(?:note|table|schedule|exhibit|section|item|page)\s+\d+\b"
+    r"|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|"
+    r"dec(?:ember)?)\.?\s+\d{1,2}(?:,?\s+\d{4})?\b"
+    r"|\b\d{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|"
+    r"jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|"
+    r"nov(?:ember)?|dec(?:ember)?)\s+\d{4}\b"
+    r"|\b\d{1,2}/\d{1,2}/\d{2,4}\b"
+    r"|\b\d{4}-\d{2}-\d{2}\b)",
+    re.IGNORECASE,
+)
 
 
 def is_year_like_token(token: str) -> bool:
@@ -157,6 +171,36 @@ def truncate_at_sentence_boundary(text: str) -> str:
     return text[: match.start()] if match else text
 
 
+def _has_parseable_metric_number(text: str) -> bool:
+    """Return true when ``text`` carries a numeric figure rather than heading placeholders."""
+    stripped = _HEADING_PLACEHOLDER_NUMBER_PATTERN.sub("", text)
+    return parse_numeric_token(stripped, skip_year_like=True) is not None
+
+
+def _first_metric_char_index(text: str) -> int | None:
+    """Return the index of the first metric figure, ignoring heading placeholders."""
+    masked = _HEADING_PLACEHOLDER_NUMBER_PATTERN.sub(
+        lambda match: " " * (match.end() - match.start()),
+        text,
+    )
+    for metric_match in NUMBER_PATTERN.finditer(masked):
+        token = metric_match.group(0)
+        if is_year_like_token(token):
+            continue
+        if _token_to_float(token) is None:
+            continue
+        return metric_match.start()
+    return None
+
+
+_HEADING_SCALE_LEADIN_PATTERN = re.compile(rf"\b{_UNIT_LEADIN_FRAGMENT}\b", re.IGNORECASE)
+
+
+def _heading_scale_leadin_prose(text: str) -> bool:
+    """Return true when ``text`` uses narrative lead-ins rather than row/table unit annotations."""
+    return _HEADING_SCALE_LEADIN_PATTERN.search(text) is not None
+
+
 def explicit_money_scale(text: str) -> UnitScale | None:
     """Return the magnitude tier the text states itself, or None when it states none.
 
@@ -185,17 +229,44 @@ def detect_heading_money_scale(text: str) -> UnitScale | None:
     "($ in millions)", "(000s)", "($000)", "thousands of dollars") count. Like
     `explicit_money_scale`, the result is USD-denominated; currency is detected separately.
     """
-    for pattern in (_MONEY_UNIT_HEADING_PATTERN, _INLINE_HEADING_SCALE_PATTERN):
-        for match in pattern.finditer(text):
-            if (scale := explicit_money_scale(match[0])) is not None:
+    for segment in _HEADING_SENTENCE_SPLIT_PATTERN.split(text):
+        cleaned = segment.strip()
+        if not cleaned:
+            continue
+        has_metric = _has_parseable_metric_number(cleaned)
+        metric_start = _first_metric_char_index(cleaned) if has_metric else None
+        for match in _MONEY_UNIT_HEADING_PATTERN.finditer(cleaned):
+            if (
+                has_metric
+                and _heading_scale_leadin_prose(match.group(0))
+                and explicit_money_scale(match.group(0)) is None
+            ):
+                # "Amounts in thousands" is a row/table declaration even though it uses a lead-in
+                # word; only skip when the matched fragment carries no explicit magnitude tier.
+                continue
+            if (scale := explicit_money_scale(match.group(0))) is not None:
                 return scale
-    if _THOUSAND_ZEROS_PATTERN.search(text):
-        return "thousand_usd"
+        if not has_metric:
+            for match in _INLINE_HEADING_SCALE_PATTERN.finditer(cleaned):
+                if (scale := explicit_money_scale(match.group(0))) is not None:
+                    return scale
+        else:
+            for match in _INLINE_HEADING_SCALE_PATTERN.finditer(cleaned):
+                if metric_start is not None and match.start() >= metric_start:
+                    continue
+                if _heading_scale_leadin_prose(cleaned[: match.start()]):
+                    continue
+                if (scale := explicit_money_scale(match.group(0))) is not None:
+                    return scale
+        if _THOUSAND_ZEROS_PATTERN.search(cleaned):
+            return "thousand_usd"
     return None
 
 
 def is_money_unit_heading(text: str) -> bool:
     """Return true when ``text`` declares a reporting currency or money scale heading."""
+    if _has_parseable_metric_number(text):
+        return False
     return bool(_MONEY_UNIT_HEADING_PATTERN.search(text) or _THOUSAND_ZEROS_PATTERN.search(text))
 
 

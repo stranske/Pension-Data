@@ -1739,8 +1739,16 @@ def _money_context_text_blocks[BlockMetadata](
     for block, metadata in zip(text_blocks, block_metadata, strict=True):
         has_currency = _MONEY_CONTEXT_LINE_PATTERN.search(block) is not None
         # Magnitude-only headings are already represented by the row and block scales.
-        if (is_money_unit_heading(block) and (has_currency or "$" in block)) or (
-            has_currency and _looks_like_metric_label(block)
+        compact_metric_row = (
+            "$" in block
+            and _metric_like_row_from_line(block) is not None
+            and not _looks_like_prose_line(block)
+            and detect_heading_money_scale(block) is not None
+        )
+        if (
+            (is_money_unit_heading(block) and (has_currency or "$" in block))
+            or (has_currency and _looks_like_metric_label(block))
+            or compact_metric_row
         ):
             kept_blocks.append(block)
             kept_metadata.append(metadata)

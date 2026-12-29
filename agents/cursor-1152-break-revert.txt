@@ -1,0 +1,66 @@
+Deliberate break-and-revert evidence for _normalize_metric_value (stranske/Pension-Data#1152)
+
+=== DELIBERATE BREAK ===
+Temporarily modified src/pension_data/extract/actuarial/metrics.py (_normalize_metric_value money branch):
+  - currency = currency_from_unit_scale(scale)
+  + currency = "usd"  # deliberate break for #1152 verification
+
+$ python3 -m pytest -p no:cov tests/extract/funded/test_funded_actuarial_metrics.py::test_canadian_dollar_metrics_preserve_cad_unit_and_emit_warning
+============================= test session starts ==============================
+platform darwin -- Python 3.15.2, pytest-9.2.0, pluggy-1.7.0 -- /opt/homebrew/opt/python@3.15/bin/python3.15
+cachedir: .pytest_cache
+rootdir: /Users/teacher/.codex/orchestrator/worktrees/stranske__Pension-Data__1152__closer-repair-2
+configfile: pyproject.toml
+plugins: platformdirs-4.14.9, langsmith-0.16.8, anyio-4.16.0
+collecting ... collected 1 item
+
+tests/extract/funded/test_funded_actuarial_metrics.py::test_canadian_dollar_metrics_preserve_cad_unit_and_emit_warning FAILED [100%]
+
+=================================== FAILURES ===================================
+_______ test_canadian_dollar_metrics_preserve_cad_unit_and_emit_warning ________
+
+    def test_canadian_dollar_metrics_preserve_cad_unit_and_emit_warning() -> None:
+        facts, diagnostics = extract_funded_and_actuarial_metrics(
+            plan_id="p",
+            plan_period="FY2024",
+            raw=_text_raw(
+                "Amounts in thousands of Canadian dollars. "
+                "Actuarial accrued liability was C$900,000."
+            ),
+        )
+        aal = next(item for item in facts if item.metric_name == "aal_usd")
+>       assert aal.normalized_unit == "cad"
+E       AssertionError: assert 'usd' == 'cad'
+E
+E         - cad
+E         + usd
+
+tests/extract/funded/test_funded_actuarial_metrics.py:200: AssertionError
+=========================== short test summary info ============================
+FAILED tests/extract/funded/test_funded_actuarial_metrics.py::test_canadian_dollar_metrics_preserve_cad_unit_and_emit_warning
+======================== 1 failed, 17 warnings in 0.07s ========================
+EXIT_CODE=1
+
+Diagnostic check under the same deliberate break:
+normalized_unit='usd' as_reported_unit='thousand_cad' non_usd_currency_diagnostics=[]
+
+=== REVERT ===
+Reverted src/pension_data/extract/actuarial/metrics.py back to:
+  currency = currency_from_unit_scale(scale)
+
+$ python3 -m pytest -p no:cov tests/extract/funded/test_funded_actuarial_metrics.py::test_canadian_dollar_metrics_preserve_cad_unit_and_emit_warning
+============================= test session starts ==============================
+platform darwin -- Python 3.15.2, pytest-9.2.0, pluggy-1.7.0 -- /opt/homebrew/opt/python@3.15/bin/python3.15
+cachedir: .pytest_cache
+rootdir: /Users/teacher/.codex/orchestrator/worktrees/stranske__Pension-Data__1152__closer-repair-2
+configfile: pyproject.toml
+plugins: platformdirs-4.14.9, langsmith-0.16.8, anyio-4.16.0
+collecting ... collected 1 item
+
+tests/extract/funded/test_funded_actuarial_metrics.py::test_canadian_dollar_metrics_preserve_cad_unit_and_emit_warning PASSED [100%]
+
+======================== 1 passed, 17 warnings in 0.05s ========================
+EXIT_CODE=0
+
+Diagnostic check after revert:
+normalized_unit='cad' as_reported_unit='thousand_cad' non_usd_currency_diagnostics=[('non_usd_currency', 'aal_usd')]

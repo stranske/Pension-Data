@@ -11,6 +11,7 @@ import pytest
 from pension_data.extract.actuarial.metrics import (
     PARSER_VERSION,
     RawFundedActuarialInput,
+    _document_heading_money_scale,
     extract_funded_and_actuarial_metrics,
 )
 from pension_data.extract.funded.status import extract_funded_status_metrics
@@ -252,6 +253,123 @@ def test_table_row_abbreviated_label_unit_outranks_carried_heading_scale(
     assert _unit_assumed(diagnostics) == set()
 
 
+def test_row_local_scale_does_not_scope_unrelated_metric() -> None:
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_text_raw("AAL | $612.3 (in millions)", "AVA was US$500."),
+    )
+    metrics = {item.metric_name: item for item in facts}
+    assert metrics["aal_usd"].as_reported_unit == "million_usd"
+    assert metrics["aal_usd"].normalized_value == 612_300_000.0
+    assert metrics["ava_usd"].normalized_value == 500.0
+    assert "ava_usd" in _unit_assumed(diagnostics)
+
+
+def test_genuine_heading_sentence_scales_following_metric_sentence() -> None:
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_text_raw("Amounts in millions. AAL was $410."),
+    )
+    aal = next(item for item in facts if item.metric_name == "aal_usd")
+    assert aal.as_reported_unit == "million_usd"
+    assert aal.normalized_value == 410_000_000.0
+    assert _unit_assumed(diagnostics) == set()
+
+
+def test_bare_document_heading_financial_information_in_millions_scales_aal() -> None:
+    # #1152: a bare heading block without parseable metric numbers must still declare scope.
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_text_raw("Financial information in millions", "AAL was $410."),
+    )
+    aal = next(item for item in facts if item.metric_name == "aal_usd")
+    assert aal.as_reported_unit == "million_usd"
+    assert aal.normalized_value == 410_000_000.0
+    assert _unit_assumed(diagnostics) == set()
+
+
+@pytest.mark.parametrize(
+    ("blocks", "expected"),
+    [
+        (("Financial information in millions",), "million_usd"),
+        (("Amounts in millions. AAL was $410.",), "million_usd"),
+    ],
+)
+def test_document_heading_money_scale_declares_scope_without_metric_numbers(
+    blocks: tuple[str, ...],
+    expected: str,
+) -> None:
+    # #1152: guard heading segments that carry figures; keep bare scope declarations.
+    assert _document_heading_money_scale(blocks) == expected
+
+
+def test_document_heading_money_scale_returns_none_when_headings_disagree() -> None:
+    blocks = ("Amounts in millions", "Figures in thousands")
+    assert _document_heading_money_scale(blocks) is None
+
+
+def test_document_heading_money_scale_bare_heading_block_with_metric_in_next_block() -> None:
+    # #1152 acceptance: scope in one text block, metric value in the next.
+    blocks = ("Financial information in millions", "AAL was $410.")
+    assert _document_heading_money_scale(blocks) == "million_usd"
+
+
+def test_document_heading_money_scale_heading_and_metric_in_same_block_without_punctuation() -> (
+    None
+):
+    # User review (#1172): document fallback must see scope before the first metric figure.
+    assert _document_heading_money_scale(("($ in millions) Funded ratio 78.4%",)) == "million_usd"
+
+
+def test_issue_1152_heading_money_scale_regression_bundle() -> None:
+    """Single audit point for PR #1172 / #1152 heading-scale acceptance cases."""
+    from pension_data.normalize.numeric_parsing import detect_heading_money_scale
+
+    assert (
+        _document_heading_money_scale(("Financial information in millions", "AAL was $410."))
+        == "million_usd"
+    )
+    assert (
+        detect_heading_money_scale("(C$ in thousands) Actuarial accrued liability 900,000")
+        == "thousand_usd"
+    )
+    assert (
+        detect_heading_money_scale(
+            "Amounts in thousands of Canadian dollars. AVA was $500 million."
+        )
+        == "thousand_usd"
+    )
+    assert (
+        _document_heading_money_scale(("(C$ in thousands) Actuarial accrued liability 900,000",))
+        == "thousand_usd"
+    )
+    assert (
+        _document_heading_money_scale(
+            ("Amounts in thousands - Actuarial accrued liability 900,000",)
+        )
+        == "thousand_usd"
+    )
+
+
+def test_issue_1152_inline_c_prefix_thousands_scales_aal_through_extraction() -> None:
+    # #1152: inline "(C$ in thousands)" declares scope for the liability on the same line.
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_text_raw("(C$ in thousands) Actuarial accrued liability 900,000"),
+    )
+    aal = next(item for item in facts if item.metric_name == "aal_usd")
+    assert aal.as_reported_unit == "thousand_cad"
+    assert aal.normalized_value == 900_000_000.0
+    assert any(
+        diagnostic.code == "non_usd_currency" and diagnostic.metric_name == "aal_usd"
+        for diagnostic in diagnostics
+    )
+
+
 def test_alias_with_no_value_does_not_steal_next_sentence_number() -> None:
     # #637: "Funded ratio not disclosed. AAL was $410.5 million." must NOT produce a
     # funded_ratio fact from the AAL figure in the following sentence.
@@ -404,10 +522,12 @@ def test_canadian_dollar_metrics_preserve_cad_unit_and_emit_warning() -> None:
     assert aal.normalized_unit == "cad"
     assert aal.as_reported_unit == "thousand_cad"
     assert aal.normalized_value == 900_000_000.0
-    assert any(
-        diagnostic.code == "non_usd_currency" and diagnostic.metric_name == "aal_usd"
+    cad_diagnostic = next(
+        diagnostic
         for diagnostic in diagnostics
+        if diagnostic.code == "non_usd_currency" and diagnostic.metric_name == "aal_usd"
     )
+    assert cad_diagnostic.severity == "warning"
 
     eur_facts, eur_diagnostics = extract_funded_and_actuarial_metrics(
         plan_id="p",
@@ -577,3 +697,133 @@ def test_extraction_is_deterministic_for_same_input_payload() -> None:
         raw=raw,
     )
     assert first == second
+
+
+def test_multi_block_cad_heading_with_different_scales() -> None:
+    """Multi-block text: CAD thousands heading, C$900,000 AAL, CAD 500 million AVA.
+
+    Ensures no page-wide currency/magnitude bleed across blocks.
+    """
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=RawFundedActuarialInput(
+            source_document_id="doc:x",
+            source_url="",
+            effective_date="2024-06-30",
+            ingestion_date="2025-01-05",
+            default_money_unit_scale="usd",
+            text_blocks=(
+                "Amounts in thousands of Canadian dollars",
+                "Actuarial accrued liability was C$900,000.",
+                "Actuarial value of assets was CAD 500 million.",
+            ),
+            table_rows=(),
+        ),
+    )
+    aal = next(item for item in facts if item.metric_name == "aal_usd")
+    ava = next(item for item in facts if item.metric_name == "ava_usd")
+
+    # AAL: C$900,000 with thousands heading -> thousand_cad, 900,000 * 1000 = 900M
+    assert aal.as_reported_unit == "thousand_cad"
+    assert aal.normalized_unit == "cad"
+    assert aal.normalized_value == 900_000_000.0
+
+    # AVA: CAD 500 million -> million_cad, 500M
+    assert ava.as_reported_unit == "million_cad"
+    assert ava.normalized_unit == "cad"
+    assert ava.normalized_value == 500_000_000.0
+
+    # Both should emit non_usd_currency warnings
+    assert any(
+        diagnostic.code == "non_usd_currency" and diagnostic.metric_name == "aal_usd"
+        for diagnostic in diagnostics
+    )
+    assert any(
+        diagnostic.code == "non_usd_currency" and diagnostic.metric_name == "ava_usd"
+        for diagnostic in diagnostics
+    )
+
+    # Metric-bearing lines using "reported in millions" must not leak into heading context
+    reported_facts, reported_diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_text_raw(
+            "Amounts in thousands of Canadian dollars",
+            "Actuarial accrued liability was C$900,000.",
+            "Actuarial value of assets reported in millions of Canadian dollars: 500.",
+        ),
+    )
+    reported_aal = next(item for item in reported_facts if item.metric_name == "aal_usd")
+    reported_ava = next(item for item in reported_facts if item.metric_name == "ava_usd")
+    assert reported_aal.as_reported_unit == "thousand_cad"
+    assert reported_aal.normalized_unit == "cad"
+    assert reported_aal.normalized_value == 900_000_000.0
+    assert reported_ava.as_reported_unit == "million_cad"
+    assert reported_ava.normalized_unit == "cad"
+    assert reported_ava.normalized_value == 500_000_000.0
+    assert any(
+        diagnostic.code == "non_usd_currency" and diagnostic.metric_name == "aal_usd"
+        for diagnostic in reported_diagnostics
+    )
+
+
+def test_usd_body_with_cad_footnote_no_bleed() -> None:
+    """USD body with CAD footnote and US$250 million row.
+
+    Ensures CAD footnote text doesn't bleed into USD metric extraction.
+    """
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=RawFundedActuarialInput(
+            source_document_id="doc:x",
+            source_url="",
+            effective_date="2024-06-30",
+            ingestion_date="2025-01-05",
+            default_money_unit_scale="usd",
+            text_blocks=(
+                "The plan uses USD amounts.",
+                "Note: Some values reported in CAD footnotes.",
+                "Actuarial value of assets was US$250 million.",
+            ),
+            table_rows=(),
+        ),
+    )
+    ava = next(item for item in facts if item.metric_name == "ava_usd")
+
+    # AVA should be USD/million from the value's own US$250 million
+    assert ava.as_reported_unit == "million_usd"
+    assert ava.normalized_unit == "usd"
+    assert ava.normalized_value == 250_000_000.0
+
+    # No non_usd_currency warning
+    assert not any(diag.code == "non_usd_currency" for diag in diagnostics)
+
+    row_facts, row_diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=RawFundedActuarialInput(
+            source_document_id="doc:x",
+            source_url="",
+            effective_date="2024-06-30",
+            ingestion_date="2025-01-05",
+            default_money_unit_scale="usd",
+            text_blocks=(
+                "The plan uses USD amounts.",
+                "Note: Some values reported in CAD footnotes.",
+            ),
+            table_rows=(
+                {
+                    "label": "Actuarial Accrued Liability",
+                    "2024": "US$250 million",
+                    "evidence_ref": "table:1",
+                },
+            ),
+        ),
+    )
+    row_aal = next(item for item in row_facts if item.metric_name == "aal_usd")
+    assert row_aal.as_reported_unit == "million_usd"
+    assert row_aal.normalized_unit == "usd"
+    assert row_aal.normalized_value == 250_000_000.0
+    assert not any(diag.code == "non_usd_currency" for diag in row_diagnostics)

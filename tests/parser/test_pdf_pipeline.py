@@ -448,6 +448,28 @@ def test_table_primary_rows_carry_page_heading_money_unit() -> None:
     assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
 
 
+def test_table_primary_leading_year_preserves_row_scale() -> None:
+    pdf = _units_pdf(
+        b"2024 AAL in millions $410",
+        b"AVA $300",
+        b"Funded ratio 83.4%",
+        b"Discount rate 6.8%",
+        b"Employer contribution rate 10.9%",
+        b"Employee contribution rate 7.0%",
+        b"Participant count 132000",
+    )
+    parser_result = parse_pdf_to_funded_input(_base_input(pdf_bytes=pdf))
+    assert parser_result.stage_name == "table_primary"
+    assert parser_result.raw is not None
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p", plan_period="FY2024", raw=parser_result.raw
+    )
+    aal = next(item for item in facts if item.metric_name == "aal_usd")
+    assert aal.as_reported_unit == "million_usd"
+    assert aal.normalized_value == 410_000_000.0
+    assert "aal_usd" not in {d.metric_name for d in diagnostics if d.code == "money_unit_assumed"}
+
+
 def test_table_primary_retained_text_keeps_its_heading_money_unit() -> None:
     pdf = _units_pdf(
         b"(in thousands)",
