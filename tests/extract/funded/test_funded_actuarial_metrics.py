@@ -337,6 +337,22 @@ def test_issue_1152_heading_money_scale_regression_bundle() -> None:
     )
 
 
+def test_issue_1152_inline_c_prefix_thousands_scales_aal_through_extraction() -> None:
+    # #1152: inline "(C$ in thousands)" declares scope for the liability on the same line.
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_text_raw("(C$ in thousands) Actuarial accrued liability 900,000"),
+    )
+    aal = next(item for item in facts if item.metric_name == "aal_usd")
+    assert aal.as_reported_unit == "thousand_cad"
+    assert aal.normalized_value == 900_000_000.0
+    assert any(
+        diagnostic.code == "non_usd_currency" and diagnostic.metric_name == "aal_usd"
+        for diagnostic in diagnostics
+    )
+
+
 def test_alias_with_no_value_does_not_steal_next_sentence_number() -> None:
     # #637: "Funded ratio not disclosed. AAL was $410.5 million." must NOT produce a
     # funded_ratio fact from the AAL figure in the following sentence.
