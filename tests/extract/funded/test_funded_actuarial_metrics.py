@@ -277,6 +277,19 @@ def test_genuine_heading_sentence_scales_following_metric_sentence() -> None:
     assert _unit_assumed(diagnostics) == set()
 
 
+def test_bare_document_heading_financial_information_in_millions_scales_aal() -> None:
+    # #1152: a bare heading block without parseable metric numbers must still declare scope.
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_text_raw("Financial information in millions", "AAL was $410."),
+    )
+    aal = next(item for item in facts if item.metric_name == "aal_usd")
+    assert aal.as_reported_unit == "million_usd"
+    assert aal.normalized_value == 410_000_000.0
+    assert _unit_assumed(diagnostics) == set()
+
+
 def test_alias_with_no_value_does_not_steal_next_sentence_number() -> None:
     # #637: "Funded ratio not disclosed. AAL was $410.5 million." must NOT produce a
     # funded_ratio fact from the AAL figure in the following sentence.
