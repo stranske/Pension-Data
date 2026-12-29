@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from pension_data.normalize.numeric_parsing import (
+    _has_parseable_metric_number,
     detect_currency,
     detect_heading_money_scale,
     detect_money_scale,
@@ -145,6 +146,23 @@ def test_detect_heading_money_scale_prefers_heading_scope_over_later_value_magni
         )
         == "thousand_usd"
     )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Financial information in millions", False),
+        ("Amounts in thousands of Canadian dollars.", False),
+        ("AAL was $410.", True),
+        ("(C$ in thousands) Actuarial accrued liability 900,000", True),
+        ("Note 5 schedule of funding progress", False),
+        ("Funding update 2024-01-15", False),
+        ("Balance as of 31/12/2024", False),
+    ],
+)
+def test_has_parseable_metric_number_ignores_placeholders(text: str, expected: bool) -> None:
+    # #1152: metrics._document_heading_money_scale skips segments with real figures.
+    assert _has_parseable_metric_number(text) is expected
 
 
 def test_explicit_money_scale_returns_none_without_a_unit() -> None:
