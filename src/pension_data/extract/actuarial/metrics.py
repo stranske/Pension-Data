@@ -22,6 +22,7 @@ from pension_data.normalize.financial_units import (
 )
 from pension_data.normalize.numeric_parsing import (
     _MONEY_UNIT_HEADING_PATTERN,
+    _THOUSAND_ZEROS_PATTERN,
     _first_metric_char_index,
     _has_parseable_metric_number,
 )
@@ -221,13 +222,15 @@ def _document_heading_money_scale(text_blocks: tuple[str, ...]) -> UnitScale | N
     """
     declared: set[UnitScale] = set()
     for block in text_blocks:
-        for segment in re.split(r"(?<!\b[A-Za-z])[.;!?](?:\s|$)", block):
+        for segment in re.split(r"(?<!\b[A-Za-z])[.;!?](?:\s|$)|\r?\n+", block):
             cleaned = segment.strip()
             if not cleaned:
                 continue
             if _has_parseable_metric_number(cleaned):
                 scale = None
-                if _MONEY_UNIT_HEADING_PATTERN.match(cleaned) or cleaned.lstrip().startswith("("):
+                if _MONEY_UNIT_HEADING_PATTERN.match(cleaned) or _THOUSAND_ZEROS_PATTERN.match(
+                    cleaned.lstrip()
+                ):
                     metric_start = _first_metric_char_index(cleaned)
                     scope_text = (
                         cleaned[:metric_start].strip() if metric_start is not None else cleaned

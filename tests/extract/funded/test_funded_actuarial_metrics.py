@@ -324,6 +324,52 @@ def test_document_heading_money_scale_heading_and_metric_in_same_block_without_p
     assert _document_heading_money_scale(("($ in millions) Funded ratio 78.4%",)) == "million_usd"
 
 
+def test_document_heading_money_scale_newline_separated_bare_heading_in_metric_block() -> None:
+    # #1211: bare heading on its own line inside a metric-bearing block.
+    assert (
+        _document_heading_money_scale(
+            ("Financial information in millions\nFunded ratio 78.4%", "AAL was $410.")
+        )
+        == "million_usd"
+    )
+
+
+def test_document_heading_money_scale_ignores_non_unit_parenthetical_prefix() -> None:
+    # #1211: "(Unaudited)" is not a money-unit heading prefix.
+    assert (
+        _document_heading_money_scale(("(Unaudited) AAL in millions | $612.3", "AVA was $500."))
+        is None
+    )
+
+
+def test_issue_1211_comma_segment_heading_preserves_cad_thousands_for_table_aal() -> None:
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=RawFundedActuarialInput(
+            source_document_id="doc:x",
+            source_url="",
+            effective_date="2024-06-30",
+            ingestion_date="2025-01-05",
+            default_money_unit_scale="usd",
+            text_blocks=("Amounts in thousands of Canadian dollars, Funded ratio 78.4%",),
+            table_rows=(
+                {
+                    "label": "Actuarial accrued liability",
+                    "value": "$900,000",
+                    "evidence_ref": "table:1",
+                },
+            ),
+        ),
+    )
+    aal = next(item for item in facts if item.metric_name == "aal_usd")
+    assert aal.as_reported_unit == "thousand_cad"
+    assert any(
+        diagnostic.code == "non_usd_currency" and diagnostic.metric_name == "aal_usd"
+        for diagnostic in diagnostics
+    )
+
+
 def test_issue_1152_heading_money_scale_regression_bundle() -> None:
     """Single audit point for PR #1172 / #1152 heading-scale acceptance cases."""
     from pension_data.normalize.numeric_parsing import detect_heading_money_scale
