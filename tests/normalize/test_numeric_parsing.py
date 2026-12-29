@@ -138,6 +138,18 @@ def test_detect_heading_money_scale_c_prefix_thousands_before_metric() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Amounts in thousands - Actuarial accrued liability 900,000",
+        "Amounts in thousands, AAL 900,000",
+    ],
+)
+def test_detect_heading_money_scale_table_row_without_sentence_break(text: str) -> None:
+    # User review (#1172): declaration and first row on one line must still declare scope.
+    assert detect_heading_money_scale(text) == "thousand_usd"
+
+
 def test_detect_heading_money_scale_prefers_heading_scope_over_later_value_magnitude() -> None:
     # #1152: heading sentence scope wins; the AVA magnitude is not a declaration.
     assert (

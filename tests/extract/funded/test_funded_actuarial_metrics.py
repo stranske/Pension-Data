@@ -317,6 +317,13 @@ def test_document_heading_money_scale_bare_heading_block_with_metric_in_next_blo
     assert _document_heading_money_scale(blocks) == "million_usd"
 
 
+def test_document_heading_money_scale_heading_and_metric_in_same_block_without_punctuation() -> (
+    None
+):
+    # User review (#1172): document fallback must see scope before the first metric figure.
+    assert _document_heading_money_scale(("($ in millions) Funded ratio 78.4%",)) == "million_usd"
+
+
 def test_issue_1152_heading_money_scale_regression_bundle() -> None:
     """Single audit point for PR #1172 / #1152 heading-scale acceptance cases."""
     from pension_data.normalize.numeric_parsing import detect_heading_money_scale

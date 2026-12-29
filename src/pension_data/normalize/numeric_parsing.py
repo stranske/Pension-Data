@@ -236,7 +236,13 @@ def detect_heading_money_scale(text: str) -> UnitScale | None:
         has_metric = _has_parseable_metric_number(cleaned)
         metric_start = _first_metric_char_index(cleaned) if has_metric else None
         for match in _MONEY_UNIT_HEADING_PATTERN.finditer(cleaned):
-            if has_metric and _heading_scale_leadin_prose(match.group(0)):
+            if (
+                has_metric
+                and _heading_scale_leadin_prose(match.group(0))
+                and explicit_money_scale(match.group(0)) is None
+            ):
+                # "Amounts in thousands" is a row/table declaration even though it uses a lead-in
+                # word; only skip when the matched fragment carries no explicit magnitude tier.
                 continue
             if (scale := explicit_money_scale(match.group(0))) is not None:
                 return scale
