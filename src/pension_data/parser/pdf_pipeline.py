@@ -751,15 +751,16 @@ def _same_visual_row_tolerance(
     """Maximum baseline offset (pt) to treat a last-line candidate as on the same visual row.
 
     Tied to the row-pitch ambiguity between the two fonts: at most half the larger font height
-    (the midpoint before a tightly set next row) and at most 0.75 of the smaller font height
+    (or 5.5pt when that half-step is tighter) and at most 0.75 of the smaller font height
     (roughly the smaller glyph's cap height, beyond which a lower footer line no longer
-    vertically overlaps the label baseline). This allows ordinary 3-5pt same-row baseline
-    offsets (e.g. an 11pt label paired with an 8pt or superscripted value) while rejecting
-    close footers below an empty row (e.g. y=57 vs y=50).
+    vertically overlaps the label baseline). The 5.5pt floor preserves ordinary 3-5pt same-row
+    baseline offsets for 8pt+8pt pairs (e.g. label y=590 vs value y=585) while keeping 5.5pt
+    for 11pt+8pt so 6-7pt close footers below an empty row (e.g. y=57 vs y=50) stay rejected.
+    Smaller fonts still scale down via 0.75 * min_font_height when below ~7.3pt.
     """
     max_font_height = max(0.0, label_position.font_height, candidate_position.font_height)
     min_font_height = max(0.0, min(label_position.font_height, candidate_position.font_height))
-    return min(0.5 * max_font_height, 0.75 * min_font_height)
+    return min(max(5.5, 0.5 * max_font_height), 0.75 * min_font_height)
 
 
 def _is_same_visual_row(

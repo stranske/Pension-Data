@@ -1630,6 +1630,14 @@ def test_issue_1200_same_row_baseline_offsets_do_not_misclassify_as_footer() -> 
             ],
         ) == ["Participant count  12"]
 
+    assert _rejoin_split_label_value_lines(
+        ["Participant count", "12"],
+        line_positions=[
+            _LineRowPosition(row_coord=590.0, font_height=8.0),
+            _LineRowPosition(row_coord=585.0, font_height=8.0),
+        ],
+    ) == ["Participant count  12"]
+
     # Non-last-line and multi-year second-column cells with 3-5pt baseline offsets must not be
     # misclassified as different-row footers.
     non_last_lines = ["Participant count", "12", "Funded ratio", "80.0%"]
