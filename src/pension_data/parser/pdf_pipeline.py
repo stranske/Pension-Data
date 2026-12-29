@@ -668,7 +668,7 @@ def _is_same_row_last_line_table_value(
     """
     if label_position is None or candidate_position is None:
         return False
-    if _is_different_visual_row(label_position, candidate_position):
+    if not _is_same_visual_row(label_position, candidate_position):
         return False
     if not _matches_count_metric_hint(label_line):
         return False
@@ -742,6 +742,42 @@ def _is_same_row_last_line_table_value(
     )
     max_row_gap = max(54.0, 4.5 * max_font_height)
     return abs(last_non_empty_position.row_coord - label_position.row_coord) <= max_row_gap
+
+
+def _same_visual_row_tolerance(
+    label_position: _LineRowPosition,
+    candidate_position: _LineRowPosition,
+) -> float:
+    """Maximum baseline offset (pt) to treat a last-line candidate as on the same visual row.
+
+    Tied to the row-pitch ambiguity between the two fonts: at most half the larger font height
+    (or 5.5pt when that half-step is tighter) and at most 0.75 of the smaller font height
+    (roughly the smaller glyph's cap height, beyond which a lower footer line no longer
+    vertically overlaps the label baseline). The 5.5pt floor preserves ordinary 3-5pt same-row
+    baseline offsets for 8pt+8pt pairs (e.g. label y=590 vs value y=585) while keeping 5.5pt
+    for 11pt+8pt so 6-7pt close footers below an empty row (e.g. y=57 vs y=50) stay rejected.
+    Smaller fonts still scale down via 0.75 * min_font_height when below ~7.3pt.
+    """
+    max_font_height = max(0.0, label_position.font_height, candidate_position.font_height)
+    min_font_height = max(0.0, min(label_position.font_height, candidate_position.font_height))
+    return min(max(5.5, 0.5 * max_font_height), 0.75 * min_font_height)
+
+
+def _is_same_visual_row(
+    label_position: _LineRowPosition | None,
+    candidate_position: _LineRowPosition | None,
+) -> bool:
+    """Whether both extracted PDF lines have coordinates on the same visual table row."""
+    if label_position is None or candidate_position is None:
+        return False
+    if label_position.row_axis != candidate_position.row_axis:
+        return False
+    return abs(
+        label_position.row_coord - candidate_position.row_coord
+    ) <= _same_visual_row_tolerance(
+        label_position,
+        candidate_position,
+    )
 
 
 def _is_different_visual_row(
