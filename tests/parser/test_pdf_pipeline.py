@@ -2369,6 +2369,17 @@ def test_issue_1201_same_row_last_line_value_guards_edge_cases() -> None:
         ],
     ) == ["Funded ratio  80.0%", "Schedule of Active Participants", "125"]
 
+    # Restored e6e34fb edge case: section schedule title with right-margin page number (no footer zone).
+    assert _rejoin_split_label_value_lines(
+        ["Funded ratio", "80.0%", "Schedule of Active Participants", "125"],
+        line_positions=[
+            _LineRowPosition(row_coord=140.0, font_height=11.0, col_coord=60.0),
+            _LineRowPosition(row_coord=140.0, font_height=11.0, col_coord=330.0),
+            _LineRowPosition(row_coord=110.0, font_height=11.0, col_coord=60.0),
+            _LineRowPosition(row_coord=110.0, font_height=11.0, col_coord=540.0),
+        ],
+    ) == ["Funded ratio  80.0%", "Schedule of Active Participants", "125"]
+
     # Smaller-font running footer inside the footer zone is rejected even if columns match.
     assert _rejoin_split_label_value_lines(
         ["Funded ratio", "80.0%", "Active participants", "125"],
@@ -2393,7 +2404,9 @@ def test_issue_1201_same_row_last_line_value_guards_edge_cases() -> None:
         ],
     ) == ["Funded ratio  80.0%", "Active participants", "125"]
 
-    # Genuine split table row extending into the bottom margin with matching columns is rejoined.
+    # Replaces e6e34fb "Active participants"/"125" footer-zone assertion (col_coord=330): user-review
+    # fix #1201 rejoins when the value column matches the table; see
+    # test_issue_1201_bottom_margin_split_table_preserves_participant_count.
     assert _rejoin_split_label_value_lines(
         ["Funded ratio", "80.0%", "Participant count", "12"],
         line_positions=[
