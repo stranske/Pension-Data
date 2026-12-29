@@ -21,6 +21,9 @@ from pension_data.normalize.financial_units import (
     replace_unit_scale_currency,
 )
 from pension_data.normalize.numeric_parsing import (
+    _has_parseable_metric_number,
+)
+from pension_data.normalize.numeric_parsing import (
     detect_currency as _detect_currency,
 )
 from pension_data.normalize.numeric_parsing import (
@@ -34,9 +37,6 @@ from pension_data.normalize.numeric_parsing import (
 )
 from pension_data.normalize.numeric_parsing import (
     find_numeric_token as _find_numeric_token,
-)
-from pension_data.normalize.numeric_parsing import (
-    is_money_unit_heading as _is_money_unit_heading,
 )
 from pension_data.normalize.numeric_parsing import (
     parse_money_numeric_token as _parse_money_numeric_token,
@@ -221,7 +221,7 @@ def _document_heading_money_scale(text_blocks: tuple[str, ...]) -> UnitScale | N
     for block in text_blocks:
         for segment in re.split(r"(?<!\b[A-Za-z])[.;!?](?:\s|$)", block):
             cleaned = segment.strip()
-            if not cleaned or not _is_money_unit_heading(cleaned):
+            if not cleaned or _has_parseable_metric_number(cleaned):
                 continue
             scale = _detect_heading_money_scale(cleaned)
             if scale is not None:
