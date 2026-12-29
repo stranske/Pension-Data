@@ -21,6 +21,11 @@ from pension_data.normalize.financial_units import (
     replace_unit_scale_currency,
 )
 from pension_data.normalize.numeric_parsing import (
+    _MONEY_UNIT_HEADING_PATTERN,
+    _first_metric_char_index,
+    _has_parseable_metric_number,
+)
+from pension_data.normalize.numeric_parsing import (
     detect_currency as _detect_currency,
 )
 from pension_data.normalize.numeric_parsing import (
@@ -214,11 +219,24 @@ def _document_heading_money_scale(text_blocks: tuple[str, ...]) -> UnitScale | N
     inputs built without the parser's per-line scoping); conflicting declarations
     leave such values unscoped rather than guess.
     """
-    declared = {
-        scale
-        for scale in (_detect_heading_money_scale(block) for block in text_blocks)
-        if scale is not None
-    }
+    declared: set[UnitScale] = set()
+    for block in text_blocks:
+        for segment in re.split(r"(?<!\b[A-Za-z])[.;!?](?:\s|$)", block):
+            cleaned = segment.strip()
+            if not cleaned:
+                continue
+            if _has_parseable_metric_number(cleaned):
+                scale = None
+                if _MONEY_UNIT_HEADING_PATTERN.match(cleaned) or cleaned.lstrip().startswith("("):
+                    metric_start = _first_metric_char_index(cleaned)
+                    scope_text = (
+                        cleaned[:metric_start].strip() if metric_start is not None else cleaned
+                    )
+                    scale = _detect_heading_money_scale(scope_text) if scope_text else None
+            else:
+                scale = _detect_heading_money_scale(cleaned)
+            if scale is not None:
+                declared.add(scale)
     if len(declared) == 1:
         return next(iter(declared))
     return None
