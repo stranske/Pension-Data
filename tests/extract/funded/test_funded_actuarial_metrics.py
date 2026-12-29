@@ -317,6 +317,26 @@ def test_document_heading_money_scale_bare_heading_block_with_metric_in_next_blo
     assert _document_heading_money_scale(blocks) == "million_usd"
 
 
+def test_issue_1152_heading_money_scale_regression_bundle() -> None:
+    """Single audit point for PR #1172 / #1152 heading-scale acceptance cases."""
+    from pension_data.normalize.numeric_parsing import detect_heading_money_scale
+
+    assert (
+        _document_heading_money_scale(("Financial information in millions", "AAL was $410."))
+        == "million_usd"
+    )
+    assert (
+        detect_heading_money_scale("(C$ in thousands) Actuarial accrued liability 900,000")
+        == "thousand_usd"
+    )
+    assert (
+        detect_heading_money_scale(
+            "Amounts in thousands of Canadian dollars. AVA was $500 million."
+        )
+        == "thousand_usd"
+    )
+
+
 def test_alias_with_no_value_does_not_steal_next_sentence_number() -> None:
     # #637: "Funded ratio not disclosed. AAL was $410.5 million." must NOT produce a
     # funded_ratio fact from the AAL figure in the following sentence.
