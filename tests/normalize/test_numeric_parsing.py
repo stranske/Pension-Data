@@ -125,6 +125,10 @@ def test_detect_heading_money_scale_ignores_values_and_plain_text(text: str) -> 
     assert detect_heading_money_scale(text) is None
 
 
+def test_detect_heading_money_scale_skips_leading_year() -> None:
+    assert detect_heading_money_scale("2024 AAL in millions $410") == "million_usd"
+
+
 def test_explicit_money_scale_returns_none_without_a_unit() -> None:
     assert explicit_money_scale("$612,345") is None
     assert explicit_money_scale("$1,000") is None

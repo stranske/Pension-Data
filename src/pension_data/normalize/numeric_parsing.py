@@ -183,8 +183,14 @@ def _first_metric_char_index(text: str) -> int | None:
         lambda match: " " * (match.end() - match.start()),
         text,
     )
-    metric_match = NUMBER_PATTERN.search(masked)
-    return metric_match.start() if metric_match is not None else None
+    for metric_match in NUMBER_PATTERN.finditer(masked):
+        token = metric_match.group(0)
+        if is_year_like_token(token):
+            continue
+        if _token_to_float(token) is None:
+            continue
+        return metric_match.start()
+    return None
 
 
 _HEADING_SCALE_LEADIN_PATTERN = re.compile(rf"\b{_UNIT_LEADIN_FRAGMENT}\b", re.IGNORECASE)

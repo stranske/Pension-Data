@@ -36,6 +36,9 @@ from pension_data.normalize.numeric_parsing import (
     find_numeric_token as _find_numeric_token,
 )
 from pension_data.normalize.numeric_parsing import (
+    is_money_unit_heading as _is_money_unit_heading,
+)
+from pension_data.normalize.numeric_parsing import (
     parse_money_numeric_token as _parse_money_numeric_token,
 )
 from pension_data.normalize.numeric_parsing import (
@@ -214,11 +217,15 @@ def _document_heading_money_scale(text_blocks: tuple[str, ...]) -> UnitScale | N
     inputs built without the parser's per-line scoping); conflicting declarations
     leave such values unscoped rather than guess.
     """
-    declared = {
-        scale
-        for scale in (_detect_heading_money_scale(block) for block in text_blocks)
-        if scale is not None
-    }
+    declared: set[UnitScale] = set()
+    for block in text_blocks:
+        for segment in re.split(r"(?<!\b[A-Za-z])[.;!?](?:\s|$)", block):
+            cleaned = segment.strip()
+            if not cleaned or not _is_money_unit_heading(cleaned):
+                continue
+            scale = _detect_heading_money_scale(cleaned)
+            if scale is not None:
+                declared.add(scale)
     if len(declared) == 1:
         return next(iter(declared))
     return None

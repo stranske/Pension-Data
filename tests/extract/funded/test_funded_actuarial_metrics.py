@@ -252,6 +252,31 @@ def test_table_row_abbreviated_label_unit_outranks_carried_heading_scale(
     assert _unit_assumed(diagnostics) == set()
 
 
+def test_row_local_scale_does_not_scope_unrelated_metric() -> None:
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_text_raw("AAL | $612.3 (in millions)", "AVA was US$500."),
+    )
+    metrics = {item.metric_name: item for item in facts}
+    assert metrics["aal_usd"].as_reported_unit == "million_usd"
+    assert metrics["aal_usd"].normalized_value == 612_300_000.0
+    assert metrics["ava_usd"].normalized_value == 500.0
+    assert "ava_usd" in _unit_assumed(diagnostics)
+
+
+def test_genuine_heading_sentence_scales_following_metric_sentence() -> None:
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=_text_raw("Amounts in millions. AAL was $410."),
+    )
+    aal = next(item for item in facts if item.metric_name == "aal_usd")
+    assert aal.as_reported_unit == "million_usd"
+    assert aal.normalized_value == 410_000_000.0
+    assert _unit_assumed(diagnostics) == set()
+
+
 def test_alias_with_no_value_does_not_steal_next_sentence_number() -> None:
     # #637: "Funded ratio not disclosed. AAL was $410.5 million." must NOT produce a
     # funded_ratio fact from the AAL figure in the following sentence.
