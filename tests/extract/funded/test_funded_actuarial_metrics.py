@@ -342,6 +342,16 @@ def test_issue_1152_heading_money_scale_regression_bundle() -> None:
         )
         == "thousand_usd"
     )
+    assert (
+        _document_heading_money_scale(("(C$ in thousands) Actuarial accrued liability 900,000",))
+        == "thousand_usd"
+    )
+    assert (
+        _document_heading_money_scale(
+            ("Amounts in thousands - Actuarial accrued liability 900,000",)
+        )
+        == "thousand_usd"
+    )
 
 
 def test_issue_1152_inline_c_prefix_thousands_scales_aal_through_extraction() -> None:
