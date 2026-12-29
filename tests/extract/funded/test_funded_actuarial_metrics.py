@@ -311,6 +311,12 @@ def test_document_heading_money_scale_returns_none_when_headings_disagree() -> N
     assert _document_heading_money_scale(blocks) is None
 
 
+def test_document_heading_money_scale_bare_heading_block_with_metric_in_next_block() -> None:
+    # #1152 acceptance: scope in one text block, metric value in the next.
+    blocks = ("Financial information in millions", "AAL was $410.")
+    assert _document_heading_money_scale(blocks) == "million_usd"
+
+
 def test_alias_with_no_value_does_not_steal_next_sentence_number() -> None:
     # #637: "Funded ratio not disclosed. AAL was $410.5 million." must NOT produce a
     # funded_ratio fact from the AAL figure in the following sentence.
