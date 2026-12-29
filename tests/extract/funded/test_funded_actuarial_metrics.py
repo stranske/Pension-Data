@@ -324,6 +324,17 @@ def test_document_heading_money_scale_heading_and_metric_in_same_block_without_p
     assert _document_heading_money_scale(("($ in millions) Funded ratio 78.4%",)) == "million_usd"
 
 
+def test_document_heading_money_scale_wrapped_parenthetical_unit_declaration() -> None:
+    assert _document_heading_money_scale(("($ in\nmillions)", "AAL was $410.")) == "million_usd"
+
+
+def test_document_heading_money_scale_leading_amounts_parenthetical_before_metric() -> None:
+    assert (
+        _document_heading_money_scale(("(Amounts in millions) Funded ratio 78.4%",))
+        == "million_usd"
+    )
+
+
 def test_document_heading_money_scale_newline_separated_bare_heading_in_metric_block() -> None:
     # #1211: bare heading on its own line inside a metric-bearing block.
     assert (
@@ -342,6 +353,34 @@ def test_document_heading_money_scale_ignores_non_unit_parenthetical_prefix() ->
     )
 
 
+def test_issue_1211_page_scoped_money_context_avoids_cross_page_currency_leak() -> None:
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=RawFundedActuarialInput(
+            source_document_id="doc:x",
+            source_url="",
+            effective_date="2024-06-30",
+            ingestion_date="2025-01-05",
+            default_money_unit_scale="usd",
+            text_blocks=(
+                "Amounts in thousands of U.S. dollars",
+                "AAL was $410.",
+                "Amounts in thousands of Canadian dollars, Funded ratio 78.4%",
+            ),
+            text_block_evidence_refs=("p.1#text:0", "p.1#text:1", "p.2#text:0"),
+            table_rows=(),
+        ),
+    )
+    aal = next(item for item in facts if item.metric_name == "aal_usd")
+    assert aal.as_reported_unit == "thousand_usd"
+    assert aal.normalized_unit == "usd"
+    assert not any(
+        diagnostic.code == "non_usd_currency" and diagnostic.metric_name == "aal_usd"
+        for diagnostic in diagnostics
+    )
+
+
 def test_issue_1211_comma_segment_heading_preserves_cad_thousands_for_table_aal() -> None:
     facts, diagnostics = extract_funded_and_actuarial_metrics(
         plan_id="p",
@@ -353,11 +392,12 @@ def test_issue_1211_comma_segment_heading_preserves_cad_thousands_for_table_aal(
             ingestion_date="2025-01-05",
             default_money_unit_scale="usd",
             text_blocks=("Amounts in thousands of Canadian dollars, Funded ratio 78.4%",),
+            text_block_evidence_refs=("p.1#text:0",),
             table_rows=(
                 {
                     "label": "Actuarial accrued liability",
                     "value": "$900,000",
-                    "evidence_ref": "table:1",
+                    "evidence_ref": "p.1#table",
                 },
             ),
         ),

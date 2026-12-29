@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Literal, cast, get_args
 
@@ -201,6 +202,71 @@ def _resolve_money_scale(
 
 
 _PLAN_TYPE_K_PATTERN = re.compile(r"\d+\s*\(k\)", re.IGNORECASE)
+_HEADING_SENTENCE_SPLIT_PATTERN = re.compile(r"(?<!\b[A-Za-z])[.;!?](?:\s|$)")
+_EVIDENCE_PAGE_KEY_PATTERN = re.compile(r"^p\.(\d+)", re.IGNORECASE)
+
+
+def _iter_document_heading_segments(block: str) -> Iterator[str]:
+    """Split a block into heading-scope segments without breaking wrapped unit declarations."""
+    for sentence in _HEADING_SENTENCE_SPLIT_PATTERN.split(block):
+        cleaned_sentence = sentence.strip()
+        if not cleaned_sentence:
+            continue
+        buffer = ""
+        for line in re.split(r"\r?\n+", cleaned_sentence):
+            piece = line.strip()
+            if not piece:
+                continue
+            buffer = f"{buffer}\n{piece}" if buffer else piece
+            if buffer.count("(") <= buffer.count(")"):
+                yield buffer
+                buffer = ""
+        if buffer:
+            yield buffer
+
+
+def _leading_parenthetical_money_unit_scope(cleaned: str) -> str | None:
+    """Return a leading ``(...)`` fragment when it alone declares a money unit."""
+    stripped = cleaned.lstrip()
+    if not stripped.startswith("("):
+        return None
+    depth = 0
+    for index, char in enumerate(stripped):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                candidate = stripped[: index + 1]
+                if _detect_heading_money_scale(candidate) is not None:
+                    return candidate
+                return None
+    return None
+
+
+def _page_key_from_evidence_ref(evidence_ref: str) -> str:
+    if not evidence_ref:
+        return ""
+    match = _EVIDENCE_PAGE_KEY_PATTERN.match(evidence_ref.strip())
+    if match is None:
+        return ""
+    return f"p.{match.group(1)}"
+
+
+def _money_unit_context_by_page(
+    text_blocks: tuple[str, ...],
+    text_block_evidence_refs: tuple[str, ...],
+) -> dict[str, str]:
+    blocks_by_page: dict[str, list[str]] = {}
+    for index, block in enumerate(text_blocks):
+        page_key = ""
+        if index < len(text_block_evidence_refs):
+            page_key = _page_key_from_evidence_ref(text_block_evidence_refs[index])
+        blocks_by_page.setdefault(page_key, []).append(block)
+    return {
+        page_key: _extract_money_unit_context(tuple(blocks))
+        for page_key, blocks in blocks_by_page.items()
+    }
 
 
 def _table_row_label_money_scale(label: str) -> UnitScale | None:
@@ -222,12 +288,13 @@ def _document_heading_money_scale(text_blocks: tuple[str, ...]) -> UnitScale | N
     """
     declared: set[UnitScale] = set()
     for block in text_blocks:
-        for segment in re.split(r"(?<!\b[A-Za-z])[.;!?](?:\s|$)|\r?\n+", block):
+        for segment in _iter_document_heading_segments(block):
             cleaned = segment.strip()
             if not cleaned:
                 continue
             if _has_parseable_metric_number(cleaned):
                 scale = None
+                parenthetical_scope = _leading_parenthetical_money_unit_scope(cleaned)
                 if _MONEY_UNIT_HEADING_PATTERN.match(cleaned) or _THOUSAND_ZEROS_PATTERN.match(
                     cleaned.lstrip()
                 ):
@@ -236,6 +303,8 @@ def _document_heading_money_scale(text_blocks: tuple[str, ...]) -> UnitScale | N
                         cleaned[:metric_start].strip() if metric_start is not None else cleaned
                     )
                     scale = _detect_heading_money_scale(scope_text) if scope_text else None
+                elif parenthetical_scope is not None:
+                    scale = _detect_heading_money_scale(parenthetical_scope)
             else:
                 scale = _detect_heading_money_scale(cleaned)
             if scale is not None:
@@ -471,7 +540,10 @@ def extract_funded_and_actuarial_metrics(
     candidates_by_metric: dict[FundedActuarialMetricName, list[_CandidateMetric]] = {
         metric_name: [] for metric_name in FUNDED_ACTUARIAL_REQUIRED_METRICS
     }
-    page_money_context = _extract_money_unit_context(raw.text_blocks)
+    unit_context_by_page = _money_unit_context_by_page(
+        raw.text_blocks,
+        raw.text_block_evidence_refs,
+    )
     document_heading_money_scale = (
         None if raw.money_scales_are_page_scoped else _document_heading_money_scale(raw.text_blocks)
     )
@@ -484,6 +556,7 @@ def extract_funded_and_actuarial_metrics(
                 if index < len(raw.text_block_evidence_refs)
                 else ""
             )
+            page_key = _page_key_from_evidence_ref(provided_ref)
             candidate = _find_candidate_in_text(
                 metric_name=metric_name,
                 metric_kind=metric_kind,
@@ -497,18 +570,19 @@ def extract_funded_and_actuarial_metrics(
                     else None
                 )
                 or document_heading_money_scale,
-                unit_context=page_money_context,
+                unit_context=unit_context_by_page.get(page_key, ""),
             )
             if candidate is not None:
                 candidates_by_metric[metric_name].append(candidate)
         for row in raw.table_rows:
+            row_page_key = _page_key_from_evidence_ref(table_evidence_ref(row.get("evidence_ref")))
             candidate = _find_candidate_in_table_row(
                 metric_name=metric_name,
                 metric_kind=metric_kind,
                 aliases=aliases,
                 row=row,
                 fallback_money_scale=raw.default_money_unit_scale,
-                unit_context=page_money_context,
+                unit_context=unit_context_by_page.get(row_page_key, ""),
                 document_heading_money_scale=document_heading_money_scale,
                 target_year=target_year,
             )
