@@ -550,6 +550,28 @@ class _LineRowPosition:
     row_axis: Literal["x", "y"] = "y"
     col_coord: float | None = None
     in_footer_zone: bool = False
+    tail_col_coord: float | None = None
+
+
+def _table_value_position_from_tail(
+    position: _LineRowPosition | None,
+) -> _LineRowPosition | None:
+    """Value-column position from a complete row/header line's last chunk, when distinct."""
+    if (
+        position is None
+        or position.col_coord is None
+        or position.tail_col_coord is None
+        or position.tail_col_coord == position.col_coord
+    ):
+        return None
+    return _LineRowPosition(
+        row_coord=position.row_coord,
+        font_height=position.font_height,
+        row_axis=position.row_axis,
+        col_coord=position.tail_col_coord,
+        in_footer_zone=position.in_footer_zone,
+        tail_col_coord=position.tail_col_coord,
+    )
 
 
 def _extract_page_footer_bounds(page: Any) -> tuple[float, float, float, float, int] | None:
@@ -677,7 +699,7 @@ def _is_same_row_last_line_table_value(
 
     in_footer_zone = label_position.in_footer_zone or candidate_position.in_footer_zone
     if in_footer_zone:
-        if last_table_row_position is None or last_table_value_position is None:
+        if last_table_row_position is None:
             return False
         if last_table_row_position.row_axis != label_position.row_axis:
             return False
@@ -699,6 +721,11 @@ def _is_same_row_last_line_table_value(
             > max(24.0, 2.5 * max_font_height)
         ):
             return False
+        if last_table_value_position is None:
+            return candidate_position.col_coord is None or (
+                label_position.col_coord is not None
+                and candidate_position.col_coord > label_position.col_coord
+            )
         return _matches_table_value_column(
             candidate_position,
             last_table_value_position,
@@ -706,28 +733,29 @@ def _is_same_row_last_line_table_value(
         )
 
     if last_table_row_position is not None:
-        if last_table_row_position.row_axis != label_position.row_axis:
-            return False
         max_font_height = max(
             last_table_row_position.font_height,
             label_position.font_height,
             candidate_position.font_height,
         )
         max_row_gap = max(54.0, 4.5 * max_font_height)
-        if abs(last_table_row_position.row_coord - label_position.row_coord) > max_row_gap:
-            return False
-        if (
-            last_table_value_position is not None
-            and last_table_value_position.row_axis == candidate_position.row_axis
-            and last_table_value_position.col_coord is not None
-            and candidate_position.col_coord is not None
-        ):
-            return _matches_table_value_column(
-                candidate_position,
-                last_table_value_position,
-                max_font_height=max_font_height,
-            )
-        return True
+        stale_table_row = (
+            last_table_row_position.row_axis != label_position.row_axis
+            or abs(last_table_row_position.row_coord - label_position.row_coord) > max_row_gap
+        )
+        if not stale_table_row:
+            if (
+                last_table_value_position is not None
+                and last_table_value_position.row_axis == candidate_position.row_axis
+                and last_table_value_position.col_coord is not None
+                and candidate_position.col_coord is not None
+            ):
+                return _matches_table_value_column(
+                    candidate_position,
+                    last_table_value_position,
+                    max_font_height=max_font_height,
+                )
+            return True
 
     if not has_preceding_content:
         return True
@@ -842,7 +870,27 @@ def _extract_pypdf_page_lines_with_positions(
                 chunk_index < len(chunks)
                 and chunks[chunk_index][0] <= target_offset < chunks[chunk_index][1]
             ):
-                positions.append(chunks[chunk_index][2])
+                first_position = chunks[chunk_index][2]
+                if first_position is not None:
+                    tail_col_coord: float | None = None
+                    tail_index = chunk_index
+                    line_end = line_offset + len(raw_line)
+                    while tail_index < len(chunks) and chunks[tail_index][0] < line_end:
+                        if chunks[tail_index][1] > line_offset and chunk_texts[tail_index].strip():
+                            tail_position = chunks[tail_index][2]
+                            if tail_position is not None and tail_position.col_coord is not None:
+                                tail_col_coord = tail_position.col_coord
+                        tail_index += 1
+                    if tail_col_coord is not None:
+                        first_position = _LineRowPosition(
+                            row_coord=first_position.row_coord,
+                            font_height=first_position.font_height,
+                            row_axis=first_position.row_axis,
+                            col_coord=first_position.col_coord,
+                            in_footer_zone=first_position.in_footer_zone,
+                            tail_col_coord=tail_col_coord,
+                        )
+                positions.append(first_position)
             else:
                 positions.append(None)
         line_offset += len(raw_line)
@@ -1097,7 +1145,7 @@ def _rejoin_split_label_value_lines(
             orphan_split_label = False
             last_table_row_position = label_position
             last_table_label_col_coord = None
-            last_table_value_position = label_position
+            last_table_value_position = _table_value_position_from_tail(label_position)
             last_non_empty_position = label_position
             has_preceding_content = True
             continue
@@ -1113,7 +1161,7 @@ def _rejoin_split_label_value_lines(
                 last_table_label_col_coord = (
                     label_position.col_coord if label_position is not None else None
                 )
-                last_table_value_position = None
+                last_table_value_position = _table_value_position_from_tail(label_position)
                 last_non_empty_position = label_position
                 has_preceding_content = True
                 continue
@@ -1145,7 +1193,7 @@ def _rejoin_split_label_value_lines(
                 if has_header_label and label_position is not None
                 else None
             )
-            last_table_value_position = None
+            last_table_value_position = _table_value_position_from_tail(label_position)
             last_non_empty_position = label_position
             has_preceding_content = True
             continue
@@ -1161,7 +1209,7 @@ def _rejoin_split_label_value_lines(
                     last_table_label_col_coord = (
                         label_position.col_coord if label_position is not None else None
                     )
-                    last_table_value_position = None
+                    last_table_value_position = _table_value_position_from_tail(label_position)
                 elif _looks_like_prose_line(line) or _breaks_table_vertical_continuity(
                     last_table_row_position,
                     label_position,
