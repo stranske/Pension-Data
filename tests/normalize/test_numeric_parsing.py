@@ -525,6 +525,16 @@ def test_prose_note_does_not_change_money_scale() -> None:
         assert detect_heading_money_scale(title) == "thousand_usd"
         assert _page_line_money_scales([title, "AVA $510,000"])[1] == "thousand_usd"
 
+    unaudited_title = "Schedule of Funding Progress, in thousands of dollars (unaudited)"
+    assert detect_heading_money_scale(unaudited_title) == "thousand_usd"
+    assert _page_line_money_scales([unaudited_title, "AVA $510,000"])[1] == "thousand_usd"
+    assert detect_heading_money_scale("The plan invests in billions of dollars (approx).") is None
+
+    assert detect_heading_money_scale("Schedule, in\tmillions") == "million_usd"
+    euros_title = "Schedule of Funding Progress, in thousands of euros"
+    assert detect_heading_money_scale(euros_title) == "thousand_usd"
+    assert _page_line_money_scales([euros_title, "AVA $510,000"])[1] == "thousand_usd"
+
 
 def test_extract_money_unit_context_keeps_leading_declaration_before_comma_metric() -> None:
     # #1211: comma-separated segment mixes heading clause with a funded-ratio metric.

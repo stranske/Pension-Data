@@ -40,6 +40,10 @@ _UNIT_CURRENCY_FRAGMENT = (
     r"(?:\bcanadian\s+dollars?\b|\bu\.?s\.?\s+dollars?\b|\bdollars?\b|"
     r"\beuros?\b|\bpounds?\s+sterling\b|\bcad\b|\beur\b|\bgbp\b|\busd\b|c\$|us\$|\$|€|£)"
 )
+_INLINE_OF_CURRENCY_PATTERN = re.compile(
+    rf"\s+of\s+(?:{_UNIT_CURRENCY_FRAGMENT})\b(.*)",
+    re.IGNORECASE,
+)
 _UNIT_SCALE_OR_CURRENCY_FRAGMENT = (
     rf"(?:{_UNIT_CURRENCY_FRAGMENT}\s+{_UNIT_SCALE_NOUN_FRAGMENT}\b"
     rf"|(?:{_UNIT_SCALE_NOUN_FRAGMENT}(?:\s+of)?\s+)?{_UNIT_CURRENCY_FRAGMENT}"
@@ -201,6 +205,18 @@ def _heading_scale_leadin_prose(text: str) -> bool:
     return _HEADING_SCALE_LEADIN_PATTERN.search(text) is not None
 
 
+def _inline_scale_of_currency_tail_ok(cleaned: str, match_start: int, tail: str) -> bool:
+    """True when text after ``of <currency>`` is empty or a title qualifier, not more prose."""
+    trimmed = tail.strip()
+    if not trimmed:
+        return True
+    if re.search(r"\bof\b", trimmed, re.IGNORECASE):
+        return False
+    if re.fullmatch(r"\([^)]+\)", trimmed):
+        return bool(re.search(r",\s*$", cleaned[:match_start]))
+    return False
+
+
 def explicit_money_scale(text: str) -> UnitScale | None:
     """Return the magnitude tier the text states itself, or None when it states none.
 
@@ -251,19 +267,17 @@ def detect_heading_money_scale(text: str) -> UnitScale | None:
                 fragment = match.group(0)
                 if not is_money_unit_heading(cleaned):
                     fragment_lower = fragment.lower()
-                    if fragment_lower.startswith("in "):
+                    if re.match(r"in\s", fragment_lower):
                         after = cleaned[match.end() :]
                         if re.match(r"\s+of\b", after, re.IGNORECASE):
-                            of_dollars = re.match(
-                                r"\s+of\s+(?:(?:us|canadian)\s+)?dollars?\b(.*)",
-                                after,
-                                re.IGNORECASE,
-                            )
-                            if of_dollars is None or of_dollars.group(1).strip():
+                            of_currency = _INLINE_OF_CURRENCY_PATTERN.match(after)
+                            if of_currency is None or not _inline_scale_of_currency_tail_ok(
+                                cleaned, match.start(), of_currency.group(1)
+                            ):
                                 # "in millions of shares" or "in billions of dollars of equities".
                                 continue
                     elif not re.search(
-                        r"of\s+(?:(?:us|canadian)\s+)?dollars?\b", fragment_lower
+                        rf"of\s+(?:{_UNIT_CURRENCY_FRAGMENT})\b", fragment_lower
                     ) or not re.search(r",\s*$", cleaned[: match.start()]):
                         # Bare "billions of dollars" in prose vs ", thousands of dollars" titles.
                         continue
