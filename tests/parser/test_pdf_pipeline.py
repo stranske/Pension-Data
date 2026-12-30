@@ -623,7 +623,7 @@ def test_unknown_label_row_money_unit_does_not_replace_page_heading() -> None:
     assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
 
 
-@pytest.mark.parametrize("payroll_cell", [b"$10", b"10", b"1,250"])
+@pytest.mark.parametrize("payroll_cell", [b"$10", b"10", b"1,250", b"2024", b"5-Year | 10"])
 def test_unknown_label_numbered_table_row_money_unit_does_not_replace_page_heading(
     payroll_cell: bytes,
 ) -> None:
@@ -647,24 +647,38 @@ def test_unknown_label_numbered_table_row_money_unit_does_not_replace_page_headi
     assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
 
 
-def test_numbered_table_paren_unit_year_header_applies_to_following_rows() -> None:
+@pytest.mark.parametrize(
+    ("heading", "unit", "normalized_value"),
+    [
+        (b"Table 2 ($ in millions)", "million_usd", 425_000_000.0),
+        (b"Table 2 ($ in millions) | 2024", "million_usd", 425_000_000.0),
+        (b"Table 2 Funding (in millions) | 2024 | 2023", "million_usd", 425_000_000.0),
+        (b"Table 2 ($ in millions) | 12/31/2024", "million_usd", 425_000_000.0),
+        (b"Table 3 (in thousands) | 2024 | 5-Year", "thousand_usd", 425_000.0),
+        (b"Table 3 Funding (in thousands) | 2024 | 5-Year", "thousand_usd", 425_000.0),
+    ],
+    ids=["single-column", "year", "two-years", "date", "period", "titled-period"],
+)
+def test_numbered_table_paren_unit_header_applies_to_following_rows(
+    heading: bytes, unit: str, normalized_value: float
+) -> None:
     pdf = _units_pdf(
-        b"(in thousands)",
-        b"Table 2 ($ in millions) | 2024",
+        b"(in billions)",
+        heading,
         b"AAL | 425",
     )
 
     parser_result = parse_pdf_to_funded_input(_base_input(pdf_bytes=pdf))
     assert parser_result.stage_name == "table_primary"
     assert parser_result.raw is not None
-    assert _table_value(parser_result.raw.table_rows, "AAL")["money_unit_scale"] == "million_usd"
+    assert _table_value(parser_result.raw.table_rows, "AAL")["money_unit_scale"] == unit
 
     facts, diagnostics = extract_funded_and_actuarial_metrics(
         plan_id="p", plan_period="FY2024", raw=parser_result.raw
     )
     metrics = {item.metric_name: item for item in facts}
-    assert metrics["aal_usd"].as_reported_unit == "million_usd"
-    assert metrics["aal_usd"].normalized_value == 425_000_000.0
+    assert metrics["aal_usd"].as_reported_unit == unit
+    assert metrics["aal_usd"].normalized_value == normalized_value
     assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
 
 

@@ -57,6 +57,10 @@ _MONEY_CONTEXT_LINE_PATTERN = re.compile(
 )
 _YEAR_HEADER_PATTERN = re.compile(r"^(?:fy\s*)?(?P<year>(?:19|20)\d{2})$", re.IGNORECASE)
 _TABLE_NUMBER_HEADING_PATTERN = re.compile(r"(?i)^table\s+\d+\b")
+_TABLE_DATE_OR_PERIOD_HEADER_PATTERN = re.compile(
+    r"(?:\d{1,2}/\d{1,2}/(?:19|20)\d{2}|(?:19|20)\d{2}-\d{2}-\d{2}|\d+\s*[- ]\s*years?)",
+    re.IGNORECASE,
+)
 _EXPLICIT_CURRENCY_TABLE_CELL_PATTERN = re.compile(
     r"(?:c\$|us\$|\$|€|£|\b(?:usd|cad|eur|gbp)\b)",
     re.IGNORECASE,
@@ -1395,20 +1399,27 @@ def _looks_like_money_unit_section_heading_line(line: str) -> bool:
     columns = [column.strip() for column in _TABLE_SPLIT_PATTERN.split(stripped) if column.strip()]
     if _TABLE_NUMBER_HEADING_PATTERN.match(stripped):
         if len(columns) >= 2:
-            if _looks_like_metric_label(columns[0]) and any(
-                _cell_has_metric_value(column) for column in columns[1:]
-            ):
+            trailing_values = columns[1:]
+            date_or_period_labels = {
+                column
+                for column in trailing_values
+                if _TABLE_DATE_OR_PERIOD_HEADER_PATTERN.fullmatch(column)
+            }
+            metric_values = [
+                column
+                for column in trailing_values
+                if column not in date_or_period_labels and _cell_has_metric_value(column)
+            ]
+            if metric_values and _looks_like_metric_label(columns[0]):
                 return False
             if any(
-                _cell_has_metric_value(column)
-                and (
-                    _table_cell_has_explicit_currency_value(column)
-                    or _YEAR_HEADER_PATTERN.fullmatch(column) is None
-                )
-                for column in columns[1:]
+                _table_cell_has_explicit_currency_value(column)
+                or _YEAR_HEADER_PATTERN.fullmatch(column) is None
+                for column in metric_values
             ):
                 return False
-            trailing_values = columns[1:]
+            if date_or_period_labels:
+                return True
             if any(_YEAR_HEADER_PATTERN.fullmatch(value) for value in trailing_values) and (
                 detect_heading_money_scale(stripped) is not None
             ):
