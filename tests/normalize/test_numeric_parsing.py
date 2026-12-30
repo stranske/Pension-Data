@@ -481,3 +481,13 @@ def test_is_money_unit_heading_rejects_metric_lines_and_keeps_prefixed_headings(
         )
         == "Amounts in thousands of Canadian dollars"
     )
+
+
+def test_extract_money_unit_context_keeps_leading_declaration_before_comma_metric() -> None:
+    # #1211: comma-separated segment mixes heading clause with a funded-ratio metric.
+    assert (
+        extract_money_unit_context(
+            ("Amounts in thousands of Canadian dollars, Funded ratio 78.4%",)
+        )
+        == "Amounts in thousands of Canadian dollars"
+    )

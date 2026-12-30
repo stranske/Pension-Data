@@ -276,8 +276,18 @@ def extract_money_unit_context(text_blocks: Sequence[str]) -> str:
     for block in text_blocks:
         for segment in _HEADING_SENTENCE_SPLIT_PATTERN.split(block):
             cleaned = segment.strip()
-            if cleaned and is_money_unit_heading(cleaned):
+            if not cleaned:
+                continue
+            if is_money_unit_heading(cleaned):
                 heading_fragments.append(cleaned)
+                continue
+            if _has_parseable_metric_number(cleaned):
+                match = _MONEY_UNIT_HEADING_PATTERN.match(cleaned) or _THOUSAND_ZEROS_PATTERN.match(
+                    cleaned.lstrip()
+                )
+                metric_start = _first_metric_char_index(cleaned)
+                if match is not None and (metric_start is None or match.end() <= metric_start):
+                    heading_fragments.append(match.group(0).strip())
     return " ".join(heading_fragments)
 
 
