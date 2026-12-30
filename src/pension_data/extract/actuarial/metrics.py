@@ -219,10 +219,15 @@ def _iter_document_heading_segments(block: str) -> Iterator[str]:
                 # Consume at most two continuation lines, and only after finding a close.
                 for next_index in range(line_index, min(line_index + 2, len(lines))):
                     continuation = lines[next_index]
-                    if _has_parseable_metric_number(continuation.partition(")")[0]):
+                    before_close = continuation
+                    for paren in re.finditer(r"[()]", continuation):
+                        balance += 1 if paren.group() == "(" else -1
+                        if balance == 0:
+                            before_close = continuation[: paren.start()]
+                            break
+                    if _has_parseable_metric_number(before_close):
                         break
-                    balance += continuation.count("(") - continuation.count(")")
-                    if balance <= 0:
+                    if balance == 0:
                         segment = "\n".join([segment, *lines[line_index : next_index + 1]])
                         line_index = next_index + 1
                         break

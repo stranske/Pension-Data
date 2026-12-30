@@ -338,6 +338,7 @@ def test_document_heading_money_scale_wrapped_parenthetical_unit_declaration() -
     [
         ("(Unaudited", "AAL was $410", "Funded ratio 78.4%"),
         ("(Unaudited", "AAL was $410", "Supporting detail)"),
+        ("(Amounts in", "(CAD) AAL $410", "millions)"),
         ("(Unaudited", "Financial information in millions", "AAL was $410"),
         ("(Amounts in", "the following", "currency units", "millions)"),
     ],
