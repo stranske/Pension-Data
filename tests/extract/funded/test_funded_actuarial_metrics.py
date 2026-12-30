@@ -12,6 +12,7 @@ from pension_data.extract.actuarial.metrics import (
     PARSER_VERSION,
     RawFundedActuarialInput,
     _document_heading_money_scale,
+    _iter_document_heading_segments,
     extract_funded_and_actuarial_metrics,
 )
 from pension_data.extract.funded.status import extract_funded_status_metrics
@@ -326,6 +327,30 @@ def test_document_heading_money_scale_heading_and_metric_in_same_block_without_p
 
 def test_document_heading_money_scale_wrapped_parenthetical_unit_declaration() -> None:
     assert _document_heading_money_scale(("($ in\nmillions)", "AAL was $410.")) == "million_usd"
+    assert (
+        _document_heading_money_scale(("(Amounts in\nmillions) Funded ratio 78.4%",))
+        == "million_usd"
+    )
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ("(Unaudited", "AAL was $410", "Funded ratio 78.4%"),
+        ("(Unaudited", "AAL was $410", "Supporting detail)"),
+        ("(Unaudited", "Financial information in millions", "AAL was $410"),
+        ("(Amounts in", "the following", "currency units", "millions)"),
+    ],
+)
+def test_document_heading_segments_keep_unbalanced_parenthetical_separate(
+    lines: tuple[str, ...],
+) -> None:
+    assert tuple(_iter_document_heading_segments("\n".join(lines))) == lines
+
+
+def test_document_heading_money_scale_keeps_bare_heading_after_unbalanced_parenthetical() -> None:
+    block = "(Unaudited\nFinancial information in millions\nAAL was $410"
+    assert _document_heading_money_scale((block,)) == "million_usd"
 
 
 def test_document_heading_money_scale_leading_amounts_parenthetical_before_metric() -> None:
@@ -503,6 +528,40 @@ def test_issue_1211_unpaged_table_row_inherits_numbered_page_cad_heading() -> No
     )
     aal = next(item for item in facts if item.metric_name == "aal_usd")
     assert aal.as_reported_unit == "thousand_cad"
+
+
+def test_issue_1211_table_only_continuation_inherits_document_cad_context() -> None:
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p",
+        plan_period="FY2024",
+        raw=RawFundedActuarialInput(
+            source_document_id="doc:x",
+            source_url="",
+            effective_date="2024-06-30",
+            ingestion_date="2025-01-05",
+            default_money_unit_scale="usd",
+            text_blocks=("Amounts in thousands of Canadian dollars",),
+            text_block_evidence_refs=("p.1#text:0",),
+            text_block_money_scales=("thousand_usd",),
+            money_scales_are_page_scoped=True,
+            table_rows=(
+                {
+                    "label": "Actuarial accrued liability",
+                    "value": "$900,000",
+                    "evidence_ref": "p.2#table",
+                    "money_unit_scale": "thousand_usd",
+                },
+            ),
+        ),
+    )
+    aal = next(item for item in facts if item.metric_name == "aal_usd")
+    assert aal.as_reported_unit == "thousand_cad"
+    assert aal.normalized_unit == "cad"
+    assert aal.normalized_value == 900_000_000.0
+    assert any(
+        diagnostic.code == "non_usd_currency" and diagnostic.metric_name == "aal_usd"
+        for diagnostic in diagnostics
+    )
 
 
 def test_issue_1152_heading_money_scale_regression_bundle() -> None:

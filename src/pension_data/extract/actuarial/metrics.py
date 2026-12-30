@@ -209,20 +209,24 @@ _EVIDENCE_PAGE_KEY_PATTERN = re.compile(r"^p\.(\d+)", re.IGNORECASE)
 def _iter_document_heading_segments(block: str) -> Iterator[str]:
     """Split a block into heading-scope segments without breaking wrapped unit declarations."""
     for sentence in _HEADING_SENTENCE_SPLIT_PATTERN.split(block):
-        cleaned_sentence = sentence.strip()
-        if not cleaned_sentence:
-            continue
-        buffer = ""
-        for line in re.split(r"\r?\n+", cleaned_sentence):
-            piece = line.strip()
-            if not piece:
-                continue
-            buffer = f"{buffer}\n{piece}" if buffer else piece
-            if buffer.count("(") <= buffer.count(")"):
-                yield buffer
-                buffer = ""
-        if buffer:
-            yield buffer
+        lines = [line.strip() for line in sentence.splitlines() if line.strip()]
+        line_index = 0
+        while line_index < len(lines):
+            segment = lines[line_index]
+            line_index += 1
+            balance = segment.count("(") - segment.count(")")
+            if balance > 0:
+                # Consume at most two continuation lines, and only after finding a close.
+                for next_index in range(line_index, min(line_index + 2, len(lines))):
+                    continuation = lines[next_index]
+                    if _has_parseable_metric_number(continuation.partition(")")[0]):
+                        break
+                    balance += continuation.count("(") - continuation.count(")")
+                    if balance <= 0:
+                        segment = "\n".join([segment, *lines[line_index : next_index + 1]])
+                        line_index = next_index + 1
+                        break
+            yield segment
 
 
 def _leading_parenthetical_money_unit_scope(cleaned: str) -> str | None:
@@ -572,7 +576,8 @@ def extract_funded_and_actuarial_metrics(
                 )
                 or document_heading_money_scale,
                 unit_context=(
-                    unit_context_by_page.get(page_key, "") if page_key else document_unit_context
+                    (unit_context_by_page.get(page_key) if page_key else None)
+                    or document_unit_context
                 ),
             )
             if candidate is not None:
@@ -586,9 +591,8 @@ def extract_funded_and_actuarial_metrics(
                 row=row,
                 fallback_money_scale=raw.default_money_unit_scale,
                 unit_context=(
-                    unit_context_by_page.get(row_page_key, "")
-                    if row_page_key
-                    else document_unit_context
+                    (unit_context_by_page.get(row_page_key) if row_page_key else None)
+                    or document_unit_context
                 ),
                 document_heading_money_scale=document_heading_money_scale,
                 target_year=target_year,
