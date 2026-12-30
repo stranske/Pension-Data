@@ -98,6 +98,8 @@ def test_detect_money_scale_recognizes_table_header_unit_phrases(text: str, expe
     ("text", "expected"),
     [
         ("Schedule of Funding Progress (in thousands)", "thousand_usd"),
+        ("Schedule of Funding Progress, in thousands", "thousand_usd"),
+        ("Financial information in millions", "million_usd"),
         ("Dollar amounts in thousands", "thousand_usd"),
         ("($ in thousands)", "thousand_usd"),
         ("Amounts in millions", "million_usd"),
@@ -491,9 +493,10 @@ def test_prose_note_does_not_change_money_scale() -> None:
     prose_note = "Note: The system manages billions of dollars in global equities."
     assert detect_heading_money_scale(prose_note) is None
 
-    heading_lines = ["(in thousands)", "AVA $510,000", prose_note]
+    heading_lines = ["(in thousands)", "AVA $510,000", prose_note, "AVA $520,000"]
     scales = _page_line_money_scales(heading_lines)
     assert scales[1] == "thousand_usd"
+    assert scales[3] == "thousand_usd"
     amount = parse_money_numeric_token(heading_lines[1])
     assert amount == 510_000.0
     assert normalize_money_to_usd(amount, unit_scale=scales[1]) == 510_000_000.0
@@ -501,6 +504,9 @@ def test_prose_note_does_not_change_money_scale() -> None:
     retro_lines = ["AAL $612,345", "AVA $510,000", prose_note]
     retro_scales = _page_line_money_scales(retro_lines)
     assert retro_scales == [None, None, None]
+
+    schedule_lines = ["Schedule of Funding Progress, in thousands", "AVA $510,000"]
+    assert _page_line_money_scales(schedule_lines)[1] == "thousand_usd"
 
 
 def test_extract_money_unit_context_keeps_leading_declaration_before_comma_metric() -> None:

@@ -247,10 +247,13 @@ def detect_heading_money_scale(text: str) -> UnitScale | None:
             if (scale := explicit_money_scale(match.group(0))) is not None:
                 return scale
         if not has_metric:
-            if is_money_unit_heading(cleaned):
-                for match in _INLINE_HEADING_SCALE_PATTERN.finditer(cleaned):
-                    if (scale := explicit_money_scale(match.group(0))) is not None:
-                        return scale
+            for match in _INLINE_HEADING_SCALE_PATTERN.finditer(cleaned):
+                fragment = match.group(0)
+                if not is_money_unit_heading(cleaned) and not fragment.lower().startswith("in "):
+                    # Schedule titles use ", in thousands"; narrative prose uses "billions of dollars".
+                    continue
+                if (scale := explicit_money_scale(fragment)) is not None:
+                    return scale
         else:
             for match in _INLINE_HEADING_SCALE_PATTERN.finditer(cleaned):
                 if metric_start is not None and match.start() >= metric_start:
