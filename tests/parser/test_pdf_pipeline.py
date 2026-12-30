@@ -623,10 +623,13 @@ def test_unknown_label_row_money_unit_does_not_replace_page_heading() -> None:
     assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
 
 
-def test_unknown_label_numbered_table_row_money_unit_does_not_replace_page_heading() -> None:
+@pytest.mark.parametrize("payroll_cell", [b"$10", b"10", b"1,250"])
+def test_unknown_label_numbered_table_row_money_unit_does_not_replace_page_heading(
+    payroll_cell: bytes,
+) -> None:
     pdf = _units_pdf(
         b"(in thousands)",
-        b"Table 2 covered payroll (in millions) | $10",
+        b"Table 2 covered payroll (in millions) | " + payroll_cell,
         b"AAL | $425,000",
     )
 
@@ -640,6 +643,27 @@ def test_unknown_label_numbered_table_row_money_unit_does_not_replace_page_headi
     )
     metrics = {item.metric_name: item for item in facts}
     assert metrics["aal_usd"].as_reported_unit == "thousand_usd"
+    assert metrics["aal_usd"].normalized_value == 425_000_000.0
+    assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
+
+
+def test_numbered_table_paren_unit_year_header_applies_to_following_rows() -> None:
+    pdf = _units_pdf(
+        b"(in thousands)",
+        b"Table 2 ($ in millions) | 2024",
+        b"AAL | 425",
+    )
+
+    parser_result = parse_pdf_to_funded_input(_base_input(pdf_bytes=pdf))
+    assert parser_result.stage_name == "table_primary"
+    assert parser_result.raw is not None
+    assert _table_value(parser_result.raw.table_rows, "AAL")["money_unit_scale"] == "million_usd"
+
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="p", plan_period="FY2024", raw=parser_result.raw
+    )
+    metrics = {item.metric_name: item for item in facts}
+    assert metrics["aal_usd"].as_reported_unit == "million_usd"
     assert metrics["aal_usd"].normalized_value == 425_000_000.0
     assert not [item for item in diagnostics if item.code == "money_unit_assumed"]
 

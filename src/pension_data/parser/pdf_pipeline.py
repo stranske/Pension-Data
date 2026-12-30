@@ -1394,17 +1394,34 @@ def _looks_like_money_unit_section_heading_line(line: str) -> bool:
     stripped = line.strip()
     columns = [column.strip() for column in _TABLE_SPLIT_PATTERN.split(stripped) if column.strip()]
     if _TABLE_NUMBER_HEADING_PATTERN.match(stripped):
-        if len(columns) >= 2 and (
-            any(
-                _cell_has_metric_value(column) and _table_cell_has_explicit_currency_value(column)
+        if len(columns) >= 2:
+            if _looks_like_metric_label(columns[0]) and any(
+                _cell_has_metric_value(column) for column in columns[1:]
+            ):
+                return False
+            if any(
+                _cell_has_metric_value(column)
+                and (
+                    _table_cell_has_explicit_currency_value(column)
+                    or _YEAR_HEADER_PATTERN.fullmatch(column) is None
+                )
                 for column in columns[1:]
-            )
-            or (
-                _looks_like_metric_label(columns[0])
-                and any(_cell_has_metric_value(column) for column in columns[1:])
-            )
-        ):
-            return False
+            ):
+                return False
+            trailing_values = columns[1:]
+            if any(_YEAR_HEADER_PATTERN.fullmatch(value) for value in trailing_values) and (
+                detect_heading_money_scale(stripped) is not None
+            ):
+                label = _TABLE_NUMBER_HEADING_PATTERN.sub("", columns[0]).strip(" :-–—")
+                if _trailing_columns_look_like_year_header(trailing_values):
+                    return True
+                label_without_parens = _PARENTHETICAL_SEGMENT_PATTERN.sub("", label).strip(" :-–—")
+                if not label_without_parens:
+                    return True
+                if detect_heading_money_scale(label_without_parens) is not None:
+                    return True
+                return _MONEY_UNIT_HEADER_LABEL_PATTERN.fullmatch(label_without_parens) is not None
+            return True
         return not (
             len(columns) == 1
             and (
