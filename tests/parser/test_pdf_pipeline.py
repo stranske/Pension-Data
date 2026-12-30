@@ -6,7 +6,7 @@ from dataclasses import replace
 from importlib.util import find_spec
 from io import BytesIO
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from unittest.mock import patch
 
 import pytest
@@ -26,6 +26,7 @@ from pension_data.parser.pdf_pipeline import (
     PDFParserResult,
     _build_doc_lineage_stage,
     _extract_table_rows,
+    _is_same_row_last_line_table_value,
     _is_split_footer_line,
     _LineRowPosition,
     _rejoin_split_label_value_lines,
@@ -3265,6 +3266,178 @@ def test_issue_1201_footer_zone_after_single_line_metric_row_preserved() -> None
             ),
         ],
     ) == ["Funded ratio  80.0%", "Participant count", "12"]
+
+
+def test_issue_1201_footer_zone_without_known_value_column_rejected() -> None:
+    """Guard (#1201 follow-up): footer-zone rows need a known table value column to rejoin."""
+    for preceding in (
+        _LineRowPosition(row_coord=85.0, font_height=11.0, col_coord=60.0),
+        _LineRowPosition(row_coord=85.0, font_height=11.0, col_coord=60.0, tail_col_coord=60.0),
+    ):
+        for candidate_col in (540.0, None):
+            assert _rejoin_split_label_value_lines(
+                ["Funded ratio  80.0%", "Participant count", "12"],
+                line_positions=[
+                    preceding,
+                    _LineRowPosition(
+                        row_coord=65.0, font_height=11.0, col_coord=60.0, in_footer_zone=True
+                    ),
+                    _LineRowPosition(
+                        row_coord=65.0,
+                        font_height=11.0,
+                        col_coord=candidate_col,
+                        in_footer_zone=True,
+                    ),
+                ],
+            ) == ["Funded ratio  80.0%", "Participant count", "12"]
+            assert not _is_same_row_last_line_table_value(
+                "Participant count",
+                label_position=_LineRowPosition(
+                    row_coord=65.0, font_height=11.0, col_coord=60.0, in_footer_zone=True
+                ),
+                candidate_position=_LineRowPosition(
+                    row_coord=65.0, font_height=11.0, col_coord=candidate_col, in_footer_zone=True
+                ),
+                last_table_row_position=preceding,
+                last_table_label_col_coord=60.0,
+                last_table_value_position=None,
+                last_non_empty_position=preceding,
+                has_preceding_content=True,
+            )
+
+
+def _issue_1201_multi_chunk_page(count_col: float) -> Any:
+    from types import SimpleNamespace
+
+    identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+
+    class _Page:
+        cropbox = SimpleNamespace(left=0.0, bottom=0.0, right=612.0, top=792.0)
+        mediabox = cropbox
+        rotation = 0
+
+        def extract_text(self, visitor_text=None):  # noqa: ANN001, ANN202
+            chunks: list[tuple[str, list[float] | None, list[float] | None]] = [
+                ("Funded ratio", identity, [1.0, 0.0, 0.0, 1.0, 60.0, 85.0]),
+                ("  80.0%", identity, [1.0, 0.0, 0.0, 1.0, 330.0, 85.0]),
+                ("\n", None, None),
+                ("Participant count", identity, [1.0, 0.0, 0.0, 1.0, 60.0, 65.0]),
+                ("\n", None, None),
+                ("12", identity, [1.0, 0.0, 0.0, 1.0, count_col, 65.0]),
+            ]
+            for text, cm, tm in chunks:
+                visitor_text(text, cm, tm, {}, 11.0)
+            return "".join(text for text, _cm, _tm in chunks)
+
+    return _Page()
+
+
+def test_issue_1201_multi_chunk_extraction_records_tail_and_rejoins_footer_count() -> None:
+    """Guard (#1201 follow-up): extraction seeds tail_col_coord from a multi-chunk row."""
+    from pension_data.parser.pdf_pipeline import _extract_pypdf_page_lines_with_positions
+
+    lines, positions = _extract_pypdf_page_lines_with_positions(_issue_1201_multi_chunk_page(330.0))
+    assert lines == ["Funded ratio  80.0%", "Participant count", "12"]
+    assert positions is not None
+    assert positions[0] is not None
+    assert positions[0].col_coord == 60.0
+    assert positions[0].tail_col_coord == 330.0
+    assert positions[0].in_footer_zone is False
+    assert positions[1] is not None and positions[1].in_footer_zone is True
+    assert positions[2] is not None and positions[2].col_coord == 330.0
+    assert _rejoin_split_label_value_lines(lines, line_positions=positions) == [
+        "Funded ratio  80.0%",
+        "Participant count  12",
+    ]
+
+    lines, positions = _extract_pypdf_page_lines_with_positions(_issue_1201_multi_chunk_page(540.0))
+    assert positions is not None
+    assert positions[0] is not None and positions[0].tail_col_coord == 330.0
+    assert _rejoin_split_label_value_lines(lines, line_positions=positions) == [
+        "Funded ratio  80.0%",
+        "Participant count",
+        "12",
+    ]
+
+
+def test_issue_1201_footer_zone_split_count_after_year_header_row() -> None:
+    """Guard (#1201 follow-up): footer-zone split count aligns with a year header's tail."""
+    header = _LineRowPosition(
+        row_coord=85.0, font_height=11.0, col_coord=60.0, tail_col_coord=330.0
+    )
+    label = _LineRowPosition(row_coord=65.0, font_height=11.0, col_coord=60.0, in_footer_zone=True)
+    assert _rejoin_split_label_value_lines(
+        ["Fiscal year  2024", "Participant count", "1,234"],
+        line_positions=[
+            header,
+            label,
+            _LineRowPosition(
+                row_coord=65.0, font_height=11.0, col_coord=330.0, in_footer_zone=True
+            ),
+        ],
+    ) == ["Fiscal year  2024", "Participant count  1,234"]
+    assert _rejoin_split_label_value_lines(
+        ["Fiscal year  2024", "Participant count", "12"],
+        line_positions=[
+            header,
+            label,
+            _LineRowPosition(
+                row_coord=65.0, font_height=11.0, col_coord=330.0, in_footer_zone=True
+            ),
+        ],
+    ) == ["Fiscal year  2024", "Participant count  12"]
+    assert _rejoin_split_label_value_lines(
+        ["Fiscal year  2024", "Participant count", "12"],
+        line_positions=[
+            header,
+            label,
+            _LineRowPosition(
+                row_coord=65.0, font_height=11.0, col_coord=540.0, in_footer_zone=True
+            ),
+        ],
+    ) == ["Fiscal year  2024", "Participant count", "12"]
+
+
+def test_issue_1201_stale_table_row_axis_change_falls_through() -> None:
+    """Guard (#1201 follow-up): a table row on another axis falls through to last content."""
+    stale_row = _LineRowPosition(row_coord=300.0, font_height=11.0, row_axis="x", col_coord=60.0)
+    stale_value = _LineRowPosition(row_coord=300.0, font_height=11.0, row_axis="x", col_coord=330.0)
+    heading = _LineRowPosition(row_coord=675.0, font_height=11.0, row_axis="y", col_coord=60.0)
+    label = _LineRowPosition(row_coord=640.0, font_height=11.0, row_axis="y", col_coord=60.0)
+    candidate = _LineRowPosition(row_coord=640.0, font_height=11.0, row_axis="y", col_coord=540.0)
+    assert _is_same_row_last_line_table_value(
+        "Participant count",
+        label_position=label,
+        candidate_position=candidate,
+        last_table_row_position=stale_row,
+        last_table_label_col_coord=60.0,
+        last_table_value_position=stale_value,
+        last_non_empty_position=heading,
+        has_preceding_content=True,
+    )
+    # Fallthrough still enforces proximity to the last non-empty line.
+    distant_heading = replace(heading, row_coord=760.0)
+    assert not _is_same_row_last_line_table_value(
+        "Participant count",
+        label_position=label,
+        candidate_position=candidate,
+        last_table_row_position=stale_row,
+        last_table_label_col_coord=60.0,
+        last_table_value_position=stale_value,
+        last_non_empty_position=distant_heading,
+        has_preceding_content=True,
+    )
+    # End to end: rotated table rows, then a horizontal heading and split count row.
+    assert _rejoin_split_label_value_lines(
+        ["Funded ratio", "80.0%", "Membership Statistics", "Participant count", "12"],
+        line_positions=[
+            stale_row,
+            stale_value,
+            heading,
+            label,
+            candidate,
+        ],
+    ) == ["Funded ratio  80.0%", "Membership Statistics", "Participant count  12"]
 
 
 def test_issue_1201_split_count_after_heading_uses_last_non_empty_position() -> None:
