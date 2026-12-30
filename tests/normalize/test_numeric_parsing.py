@@ -492,11 +492,21 @@ def test_prose_note_does_not_change_money_scale() -> None:
     """#1220: narrative 'billions of dollars' prose must not declare table money scale."""
     prose_note = "Note: The system manages billions of dollars in global equities."
     assert detect_heading_money_scale(prose_note) is None
+    assert (
+        detect_heading_money_scale(
+            "Note: The plan invests in billions of dollars of global equities."
+        )
+        is None
+    )
+    assert detect_heading_money_scale("Holdings are measured in millions of shares.") is None
 
+    in_billions_note = "Note: The plan invests in billions of dollars of global equities."
     heading_lines = ["(in thousands)", "AVA $510,000", prose_note, "AVA $520,000"]
     scales = _page_line_money_scales(heading_lines)
     assert scales[1] == "thousand_usd"
     assert scales[3] == "thousand_usd"
+    in_billions_lines = ["(in thousands)", "AVA $510,000", in_billions_note, "AVA $520,000"]
+    assert _page_line_money_scales(in_billions_lines)[3] == "thousand_usd"
     amount = parse_money_numeric_token(heading_lines[1])
     assert amount == 510_000.0
     assert normalize_money_to_usd(amount, unit_scale=scales[1]) == 510_000_000.0
