@@ -40,7 +40,7 @@ click==8.5.1
     #   uvicorn
 colorama==0.4.6 ; sys_platform == 'win32'
     # via pytest
-coverage==7.18.0
+coverage==7.18.1
     # via
     #   -c (workspace)
     #   pytest-cov
@@ -294,6 +294,7 @@ truststore==0.10.5 ; sys_platform != 'emscripten'
 typing-extensions==4.16.0
     # via
     #   anthropic
+    #   anyio
     #   fastapi
     #   langchain-core
     #   langchain-protocol

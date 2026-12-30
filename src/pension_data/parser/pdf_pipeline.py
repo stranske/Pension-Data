@@ -721,7 +721,7 @@ def _is_same_row_last_line_table_value(
 
     in_footer_zone = label_position.in_footer_zone or candidate_position.in_footer_zone
     if in_footer_zone:
-        if last_table_row_position is None:
+        if last_table_row_position is None or last_table_value_position is None:
             return False
         if last_table_row_position.row_axis != label_position.row_axis:
             return False
@@ -743,11 +743,6 @@ def _is_same_row_last_line_table_value(
             > max(24.0, 2.5 * max_font_height)
         ):
             return False
-        if last_table_value_position is None:
-            return candidate_position.col_coord is None or (
-                label_position.col_coord is not None
-                and candidate_position.col_coord > label_position.col_coord
-            )
         return _matches_table_value_column(
             candidate_position,
             last_table_value_position,
