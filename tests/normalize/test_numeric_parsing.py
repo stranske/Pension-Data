@@ -518,6 +518,13 @@ def test_prose_note_does_not_change_money_scale() -> None:
     schedule_lines = ["Schedule of Funding Progress, in thousands", "AVA $510,000"]
     assert _page_line_money_scales(schedule_lines)[1] == "thousand_usd"
 
+    for title in (
+        "Schedule of Funding Progress, in thousands of dollars",
+        "Statement of Net Position, thousands of dollars",
+    ):
+        assert detect_heading_money_scale(title) == "thousand_usd"
+        assert _page_line_money_scales([title, "AVA $510,000"])[1] == "thousand_usd"
+
 
 def test_extract_money_unit_context_keeps_leading_declaration_before_comma_metric() -> None:
     # #1211: comma-separated segment mixes heading clause with a funded-ratio metric.

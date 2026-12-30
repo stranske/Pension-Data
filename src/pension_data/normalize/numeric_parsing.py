@@ -254,10 +254,18 @@ def detect_heading_money_scale(text: str) -> UnitScale | None:
                     if fragment_lower.startswith("in "):
                         after = cleaned[match.end() :]
                         if re.match(r"\s+of\b", after, re.IGNORECASE):
-                            # Narrative "in billions of dollars/shares", not a table unit suffix.
-                            continue
-                    else:
-                        # Schedule titles use ", in thousands"; narrative prose uses "billions of dollars".
+                            of_dollars = re.match(
+                                r"\s+of\s+(?:(?:us|canadian)\s+)?dollars?\b(.*)",
+                                after,
+                                re.IGNORECASE,
+                            )
+                            if of_dollars is None or of_dollars.group(1).strip():
+                                # "in millions of shares" or "in billions of dollars of equities".
+                                continue
+                    elif not re.search(
+                        r"of\s+(?:(?:us|canadian)\s+)?dollars?\b", fragment_lower
+                    ) or not re.search(r",\s*$", cleaned[: match.start()]):
+                        # Bare "billions of dollars" in prose vs ", thousands of dollars" titles.
                         continue
                 if (scale := explicit_money_scale(fragment)) is not None:
                     return scale
