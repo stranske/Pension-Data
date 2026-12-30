@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from pension_data.normalize.financial_units import normalize_money_to_usd
 from pension_data.normalize.numeric_parsing import (
     _has_parseable_metric_number,
     detect_currency,
@@ -12,8 +13,10 @@ from pension_data.normalize.numeric_parsing import (
     explicit_money_scale,
     extract_money_unit_context,
     is_money_unit_heading,
+    parse_money_numeric_token,
     parse_numeric_token,
 )
+from pension_data.parser.pdf_pipeline import _page_line_money_scales
 
 
 def test_parse_numeric_token_skips_year_like_tokens_by_default() -> None:
@@ -481,6 +484,23 @@ def test_is_money_unit_heading_rejects_metric_lines_and_keeps_prefixed_headings(
         )
         == "Amounts in thousands of Canadian dollars"
     )
+
+
+def test_prose_note_does_not_change_money_scale() -> None:
+    """#1220: narrative 'billions of dollars' prose must not declare table money scale."""
+    prose_note = "Note: The system manages billions of dollars in global equities."
+    assert detect_heading_money_scale(prose_note) is None
+
+    heading_lines = ["(in thousands)", "AVA $510,000", prose_note]
+    scales = _page_line_money_scales(heading_lines)
+    assert scales[1] == "thousand_usd"
+    amount = parse_money_numeric_token(heading_lines[1])
+    assert amount == 510_000.0
+    assert normalize_money_to_usd(amount, unit_scale=scales[1]) == 510_000_000.0
+
+    retro_lines = ["AAL $612,345", "AVA $510,000", prose_note]
+    retro_scales = _page_line_money_scales(retro_lines)
+    assert retro_scales == [None, None, None]
 
 
 def test_extract_money_unit_context_keeps_leading_declaration_before_comma_metric() -> None:
