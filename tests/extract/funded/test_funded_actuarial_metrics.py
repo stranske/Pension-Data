@@ -331,6 +331,15 @@ def test_document_heading_money_scale_wrapped_parenthetical_unit_declaration() -
         _document_heading_money_scale(("(Amounts in\nmillions) Funded ratio 78.4%",))
         == "million_usd"
     )
+    # Wrapped declaration whose closing line also carries the metric figure (#1213 review).
+    assert (
+        _document_heading_money_scale(("(Amounts in\nmillions, AAL $410)", "AVA was $500."))
+        == "million_usd"
+    )
+    # A unit that follows the figure is still not a heading declaration.
+    assert (
+        _document_heading_money_scale(("(Amounts in\nAAL $410 millions)", "AVA was $500.")) is None
+    )
 
 
 @pytest.mark.parametrize(

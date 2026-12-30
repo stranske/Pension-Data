@@ -226,7 +226,14 @@ def _iter_document_heading_segments(block: str) -> Iterator[str]:
                             before_close = continuation[: paren.start()]
                             break
                     if _has_parseable_metric_number(before_close):
-                        break
+                        # Join a metric-bearing continuation only when the wrapped unit
+                        # declaration closes on it and precedes its first figure.
+                        metric_start = _first_metric_char_index(continuation)
+                        unit_prefix = "\n".join(
+                            [segment, *lines[line_index:next_index], continuation[:metric_start]]
+                        )
+                        if balance != 0 or _detect_heading_money_scale(unit_prefix) is None:
+                            break
                     if balance == 0:
                         segment = "\n".join([segment, *lines[line_index : next_index + 1]])
                         line_index = next_index + 1
