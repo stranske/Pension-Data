@@ -238,9 +238,9 @@ def _leading_parenthetical_money_unit_scope(cleaned: str) -> str | None:
             depth -= 1
             if depth == 0:
                 candidate = stripped[: index + 1]
-                if _detect_heading_money_scale(candidate) is not None:
-                    return candidate
-                return None
+                metric_start = _first_metric_char_index(candidate)
+                scope = candidate[:metric_start] if metric_start is not None else candidate
+                return scope if _detect_heading_money_scale(scope) is not None else None
     return None
 
 
@@ -544,6 +544,7 @@ def extract_funded_and_actuarial_metrics(
         raw.text_blocks,
         raw.text_block_evidence_refs,
     )
+    document_unit_context = _extract_money_unit_context(raw.text_blocks)
     document_heading_money_scale = (
         None if raw.money_scales_are_page_scoped else _document_heading_money_scale(raw.text_blocks)
     )
@@ -570,7 +571,9 @@ def extract_funded_and_actuarial_metrics(
                     else None
                 )
                 or document_heading_money_scale,
-                unit_context=unit_context_by_page.get(page_key, ""),
+                unit_context=(
+                    unit_context_by_page.get(page_key, "") if page_key else document_unit_context
+                ),
             )
             if candidate is not None:
                 candidates_by_metric[metric_name].append(candidate)
@@ -582,7 +585,11 @@ def extract_funded_and_actuarial_metrics(
                 aliases=aliases,
                 row=row,
                 fallback_money_scale=raw.default_money_unit_scale,
-                unit_context=unit_context_by_page.get(row_page_key, ""),
+                unit_context=(
+                    unit_context_by_page.get(row_page_key, "")
+                    if row_page_key
+                    else document_unit_context
+                ),
                 document_heading_money_scale=document_heading_money_scale,
                 target_year=target_year,
             )
