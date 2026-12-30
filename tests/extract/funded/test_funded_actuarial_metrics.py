@@ -384,6 +384,19 @@ def test_document_heading_money_scale_ignores_non_unit_parenthetical_prefix() ->
     assert _document_heading_money_scale(("(Amounts in millions, AAL $410)",)) == "million_usd"
 
 
+def test_document_heading_money_scale_ignores_trailing_unit_parenthetical_after_metric() -> None:
+    # #1213 review: "($ in millions)" trailing a metric line scopes that line only;
+    # it must not declare document-wide scale for an unrelated block.
+    blocks = ("AAL was $410\n($ in millions)", "AVA was $500.")
+    assert _document_heading_money_scale(blocks) is None
+    facts, _ = extract_funded_and_actuarial_metrics(
+        plan_id="p", plan_period="FY2024", raw=_text_raw(*blocks)
+    )
+    ava = next(item for item in facts if item.metric_name == "ava_usd")
+    assert ava.normalized_value == 500.0
+    assert ava.as_reported_unit == "usd"
+
+
 def test_issue_1211_page_scoped_money_context_avoids_cross_page_currency_leak() -> None:
     facts, diagnostics = extract_funded_and_actuarial_metrics(
         plan_id="p",

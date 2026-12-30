@@ -297,27 +297,34 @@ def _document_heading_money_scale(text_blocks: tuple[str, ...]) -> UnitScale | N
     """
     declared: set[UnitScale] = set()
     for block in text_blocks:
-        for segment in _iter_document_heading_segments(block):
-            cleaned = segment.strip()
-            if not cleaned:
-                continue
-            if _has_parseable_metric_number(cleaned):
-                scale = None
-                parenthetical_scope = _leading_parenthetical_money_unit_scope(cleaned)
-                if _MONEY_UNIT_HEADING_PATTERN.match(cleaned) or _THOUSAND_ZEROS_PATTERN.match(
-                    cleaned.lstrip()
-                ):
-                    metric_start = _first_metric_char_index(cleaned)
-                    scope_text = (
-                        cleaned[:metric_start].strip() if metric_start is not None else cleaned
-                    )
-                    scale = _detect_heading_money_scale(scope_text) if scope_text else None
-                elif parenthetical_scope is not None:
-                    scale = _detect_heading_money_scale(parenthetical_scope)
-            else:
-                scale = _detect_heading_money_scale(cleaned)
-            if scale is not None:
-                declared.add(scale)
+        for sentence in _HEADING_SENTENCE_SPLIT_PATTERN.split(block):
+            follows_metric = False
+            for segment in _iter_document_heading_segments(sentence):
+                cleaned = segment.strip()
+                if not cleaned:
+                    continue
+                if follows_metric and not _has_parseable_metric_number(cleaned):
+                    # A unit fragment trailing a metric line in the same sentence scopes
+                    # that metric only; it does not declare a document-wide scale.
+                    continue
+                if _has_parseable_metric_number(cleaned):
+                    follows_metric = True
+                    scale = None
+                    parenthetical_scope = _leading_parenthetical_money_unit_scope(cleaned)
+                    if _MONEY_UNIT_HEADING_PATTERN.match(cleaned) or _THOUSAND_ZEROS_PATTERN.match(
+                        cleaned.lstrip()
+                    ):
+                        metric_start = _first_metric_char_index(cleaned)
+                        scope_text = (
+                            cleaned[:metric_start].strip() if metric_start is not None else cleaned
+                        )
+                        scale = _detect_heading_money_scale(scope_text) if scope_text else None
+                    elif parenthetical_scope is not None:
+                        scale = _detect_heading_money_scale(parenthetical_scope)
+                else:
+                    scale = _detect_heading_money_scale(cleaned)
+                if scale is not None:
+                    declared.add(scale)
     if len(declared) == 1:
         return next(iter(declared))
     return None
