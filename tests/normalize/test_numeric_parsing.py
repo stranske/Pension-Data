@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from pension_data.normalize.financial_units import normalize_money_to_usd
 from pension_data.normalize.numeric_parsing import (
     _has_parseable_metric_number,
     detect_currency,
@@ -12,8 +13,10 @@ from pension_data.normalize.numeric_parsing import (
     explicit_money_scale,
     extract_money_unit_context,
     is_money_unit_heading,
+    parse_money_numeric_token,
     parse_numeric_token,
 )
+from pension_data.parser.pdf_pipeline import _page_line_money_scales
 
 
 def test_parse_numeric_token_skips_year_like_tokens_by_default() -> None:
@@ -95,6 +98,8 @@ def test_detect_money_scale_recognizes_table_header_unit_phrases(text: str, expe
     ("text", "expected"),
     [
         ("Schedule of Funding Progress (in thousands)", "thousand_usd"),
+        ("Schedule of Funding Progress, in thousands", "thousand_usd"),
+        ("Financial information in millions", "million_usd"),
         ("Dollar amounts in thousands", "thousand_usd"),
         ("($ in thousands)", "thousand_usd"),
         ("Amounts in millions", "million_usd"),
@@ -481,6 +486,54 @@ def test_is_money_unit_heading_rejects_metric_lines_and_keeps_prefixed_headings(
         )
         == "Amounts in thousands of Canadian dollars"
     )
+
+
+def test_prose_note_does_not_change_money_scale() -> None:
+    """#1220: narrative 'billions of dollars' prose must not declare table money scale."""
+    prose_note = "Note: The system manages billions of dollars in global equities."
+    assert detect_heading_money_scale(prose_note) is None
+    assert (
+        detect_heading_money_scale(
+            "Note: The plan invests in billions of dollars of global equities."
+        )
+        is None
+    )
+    assert detect_heading_money_scale("Holdings are measured in millions of shares.") is None
+
+    in_billions_note = "Note: The plan invests in billions of dollars of global equities."
+    heading_lines = ["(in thousands)", "AVA $510,000", prose_note, "AVA $520,000"]
+    scales = _page_line_money_scales(heading_lines)
+    assert scales[1] == "thousand_usd"
+    assert scales[3] == "thousand_usd"
+    in_billions_lines = ["(in thousands)", "AVA $510,000", in_billions_note, "AVA $520,000"]
+    assert _page_line_money_scales(in_billions_lines)[3] == "thousand_usd"
+    amount = parse_money_numeric_token(heading_lines[1])
+    assert amount == 510_000.0
+    assert normalize_money_to_usd(amount, unit_scale=scales[1]) == 510_000_000.0
+
+    retro_lines = ["AAL $612,345", "AVA $510,000", prose_note]
+    retro_scales = _page_line_money_scales(retro_lines)
+    assert retro_scales == [None, None, None]
+
+    schedule_lines = ["Schedule of Funding Progress, in thousands", "AVA $510,000"]
+    assert _page_line_money_scales(schedule_lines)[1] == "thousand_usd"
+
+    for title in (
+        "Schedule of Funding Progress, in thousands of dollars",
+        "Statement of Net Position, thousands of dollars",
+    ):
+        assert detect_heading_money_scale(title) == "thousand_usd"
+        assert _page_line_money_scales([title, "AVA $510,000"])[1] == "thousand_usd"
+
+    unaudited_title = "Schedule of Funding Progress, in thousands of dollars (unaudited)"
+    assert detect_heading_money_scale(unaudited_title) == "thousand_usd"
+    assert _page_line_money_scales([unaudited_title, "AVA $510,000"])[1] == "thousand_usd"
+    assert detect_heading_money_scale("The plan invests in billions of dollars (approx).") is None
+
+    assert detect_heading_money_scale("Schedule, in\tmillions") == "million_usd"
+    euros_title = "Schedule of Funding Progress, in thousands of euros"
+    assert detect_heading_money_scale(euros_title) == "thousand_usd"
+    assert _page_line_money_scales([euros_title, "AVA $510,000"])[1] == "thousand_usd"
 
 
 def test_extract_money_unit_context_keeps_leading_declaration_before_comma_metric() -> None:
