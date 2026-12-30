@@ -199,7 +199,7 @@ def _first_metric_char_index(text: str) -> int | None:
 
 _HEADING_SCALE_LEADIN_PATTERN = re.compile(rf"\b{_UNIT_LEADIN_FRAGMENT}\b", re.IGNORECASE)
 _HEADING_SCALE_NARRATIVE_PROSE_PATTERN = re.compile(
-    r"^\s*note\s*:" r"|\b(?:attended|manages|managed|invests|invested|paid)\b",
+    r"^(?:note\s*:|the\s+(?:plan|system|fund)\s+(?:manages?|managed|invests?|invested|pays?|paid)\b)",
     re.IGNORECASE,
 )
 
@@ -219,11 +219,12 @@ def _inline_scale_of_currency_tail_ok(cleaned: str, match_start: int, tail: str)
     trimmed = tail.strip()
     if not trimmed:
         return True
-    if re.search(r"\bof\b", trimmed, re.IGNORECASE):
-        return False
-    if re.fullmatch(r"\([^)]+\)", trimmed):
-        return bool(re.search(r",\s*$", cleaned[:match_start]))
-    return False
+    qualifier = re.fullmatch(r"\(\s*(?:as\s+of\s+)?([^)]+)\)", trimmed, re.IGNORECASE)
+    return bool(
+        qualifier
+        and not re.search(r"\bof\b", qualifier.group(1), re.IGNORECASE)
+        and re.search(r",\s*$", cleaned[:match_start])
+    )
 
 
 def explicit_money_scale(text: str) -> UnitScale | None:
@@ -277,9 +278,7 @@ def detect_heading_money_scale(text: str) -> UnitScale | None:
                 if not is_money_unit_heading(cleaned):
                     fragment_lower = fragment.lower()
                     prefix = cleaned[: match.start()]
-                    if _heading_scale_narrative_prose(cleaned) or _heading_scale_narrative_prose(
-                        prefix
-                    ):
+                    if _heading_scale_narrative_prose(prefix):
                         continue
                     if re.match(r"in\s", fragment_lower):
                         after = cleaned[match.end() :]

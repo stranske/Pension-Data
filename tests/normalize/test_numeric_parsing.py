@@ -506,11 +506,14 @@ def test_prose_note_does_not_change_money_scale() -> None:
         "Note: On average, billions of dollars were invested in global equities.",
         "Over the past decade, billions of dollars were paid to retirees.",
         "The plan invests in equities, in billions of dollars (approx).",
+        "Membership increased in thousands across the state.",
+        "Over the past decade, billions of dollars went to retirees.",
     )
     for line in prose_in_scale_lines:
         assert detect_heading_money_scale(line) is None, f"prose falsely scaled: {line!r}"
         scaled = _page_line_money_scales(["(in thousands)", "AVA $510,000", line, "AVA $520,000"])
-        assert scaled[3] == "thousand_usd", f"retroactive scale from {line!r}"
+        assert scaled[1] == scaled[3] == "thousand_usd", f"active scale changed by {line!r}"
+        assert _page_line_money_scales(["AVA $510,000", line, "AVA $520,000"]) == [None] * 3, line
 
     in_billions_note = "Note: The plan invests in billions of dollars of global equities."
     heading_lines = ["(in thousands)", "AVA $510,000", prose_note, "AVA $520,000"]
@@ -546,6 +549,19 @@ def test_prose_note_does_not_change_money_scale() -> None:
     euros_title = "Schedule of Funding Progress, in thousands of euros"
     assert detect_heading_money_scale(euros_title) == "thousand_usd"
     assert _page_line_money_scales([euros_title, "AVA $510,000"])[1] == "thousand_usd"
+
+
+@pytest.mark.parametrize(
+    ("title", "scale"),
+    [
+        ("Schedule of Benefits Paid, in thousands", "thousand_usd"),
+        ("Statement of Net Position, thousands of dollars (as of June 30, 2024)", "thousand_usd"),
+        ("Schedule, in millions of $", "million_usd"),
+    ],
+)
+def test_heading_money_scale_keeps_title_qualifiers(title: str, scale: str) -> None:
+    assert detect_heading_money_scale(title) == scale
+    assert _page_line_money_scales([title, "AVA $510,000"])[1] == scale
 
 
 def test_extract_money_unit_context_keeps_leading_declaration_before_comma_metric() -> None:
