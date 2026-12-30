@@ -500,6 +500,18 @@ def test_prose_note_does_not_change_money_scale() -> None:
     )
     assert detect_heading_money_scale("Holdings are measured in millions of shares.") is None
 
+    prose_in_scale_lines = (
+        "Note: Members attended in thousands across the state.",
+        "The system manages assets in billions across global equities.",
+        "Note: On average, billions of dollars were invested in global equities.",
+        "Over the past decade, billions of dollars were paid to retirees.",
+        "The plan invests in equities, in billions of dollars (approx).",
+    )
+    for line in prose_in_scale_lines:
+        assert detect_heading_money_scale(line) is None, f"prose falsely scaled: {line!r}"
+        scaled = _page_line_money_scales(["(in thousands)", "AVA $510,000", line, "AVA $520,000"])
+        assert scaled[3] == "thousand_usd", f"retroactive scale from {line!r}"
+
     in_billions_note = "Note: The plan invests in billions of dollars of global equities."
     heading_lines = ["(in thousands)", "AVA $510,000", prose_note, "AVA $520,000"]
     scales = _page_line_money_scales(heading_lines)
