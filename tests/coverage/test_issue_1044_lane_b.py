@@ -693,6 +693,7 @@ def test_pdf_incomplete_year_columns_do_not_invent_missing_values() -> None:
             "label": "Funded ratio",
             "value": "81.2%",
             "evidence_ref": "p.3#table",
+            "match_context": "Funded ratio | 2023 | 2024 | 81.2%",
             "complex_table": "true",
             "header_depth": "2",
             "2023": "81.2%",
