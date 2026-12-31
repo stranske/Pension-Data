@@ -137,6 +137,50 @@ def test_okfprs_fy2024_consistent_aal_ava_funded_ratio_not_auto_accept_blocked()
     assert not any(row.metric_name in funded_metrics for row in validation.review_queue_rows)
 
 
+def test_inconsistent_aal_ava_funded_ratio_routes_funded_metrics_to_review() -> None:
+    """AVA/AAL disagreeing with reported funded ratio must queue funded metrics, not auto-accept."""
+    raw = RawFundedActuarialInput(
+        source_document_id="doc:test:inconsistent-funded",
+        source_url="file://test",
+        effective_date="2024-06-30",
+        ingestion_date="2026-12-31",
+        default_money_unit_scale="usd",
+        text_blocks=(),
+        table_rows=(
+            {
+                "label": "Actuarial Accrued Liability (AAL)",
+                "value": "4694324677",
+                "evidence_ref": "p.95#table",
+            },
+            {
+                "label": "Actuarial Value of Assets (AVA)",
+                "value": "3000000000",
+                "evidence_ref": "p.95#table",
+            },
+            {
+                "label": "Funded ratio",
+                "value": "71.7%",
+                "evidence_ref": "p.95#table",
+            },
+        ),
+    )
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="TEST",
+        plan_period="FY2024",
+        raw=raw,
+    )
+    validation = validate_parser_outputs(rows=facts, diagnostics=diagnostics)
+    assert any(finding.code == "funded_ratio_inconsistent" for finding in validation.findings)
+    decisions_by_metric = {
+        decision.metric_name: decision for decision in validation.confidence_decisions
+    }
+    queued_metrics = {row.metric_name for row in validation.review_queue_rows}
+    for metric_name in ("aal_usd", "ava_usd", "funded_ratio"):
+        assert decisions_by_metric[metric_name].routing_outcome == "high_priority_review"
+        assert decisions_by_metric[metric_name].routing_outcome != "auto_accept"
+        assert metric_name in queued_metrics
+
+
 # deliberate-break: test=tests/parser/test_pdf_pipeline.py::test_unfunded_label_never_populates_aal_usd test-file=tests/parser/test_pdf_pipeline.py break-file=src/pension_data/extract/actuarial/metrics.py
 @pytest.mark.parametrize(
     "unfunded_label",
