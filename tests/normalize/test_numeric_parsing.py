@@ -511,6 +511,7 @@ def test_prose_note_does_not_change_money_scale() -> None:
         "Membership grew in thousands, according to the report.",
         "Over the past decade, billions of dollars, mostly equities, were paid.",
         "Membership increased in thousands except in rural areas.",
+        "The trustees estimated future payments, in billions (the estimate remains preliminary).",
     )
     for line in prose_in_scale_lines:
         assert detect_heading_money_scale(line) is None, f"prose falsely scaled: {line!r}"
@@ -644,6 +645,17 @@ def test_heading_money_scale_unlisted_parenthetical_comma_rule(
     assert detect_heading_money_scale(title) == scale
     page_scale = _page_line_money_scales([title, "AVA $510,000"])[1]
     assert page_scale == scale
+
+
+def test_heading_money_scale_actuarial_summary_comma_approx() -> None:
+    title = "Actuarial Valuation Summary, in thousands (approx)"
+    assert detect_heading_money_scale(title) == "thousand_usd"
+    scales = _page_line_money_scales(["(in millions)", title, "AVA $510,000", "AVA $520,000"])
+    assert scales[2] == scales[3] == "thousand_usd"
+    trustees = (
+        "The trustees estimated future payments, in billions (the estimate remains preliminary)."
+    )
+    assert detect_heading_money_scale(trustees) is None
 
 
 def test_extract_money_unit_context_keeps_leading_declaration_before_comma_metric() -> None:
