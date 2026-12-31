@@ -5,6 +5,7 @@ Pension-Data is a Python codebase for extracting, normalizing, and validating pe
 ## Current Scope
 
 - Data extraction modules for funded status, actuarial, governance, and investment domains.
+- One-PDF pilot (`one-pdf-pilot`) extracts funded/actuarial metrics and real portfolio manager positions (names, as-reported fair values/units, normalized base-currency amounts, and page-level evidence references via dynamic manager-table page discovery in `src/pension_data/interop/manager_table.py`); asset allocations, investment fees, and consultant disclosures remain on structured/prefixed orchestration inputs and are not yet extracted from real PDF tables by the pilot.
 - Normalization and unit harmonization utilities.
 - Registry/discovery/source-quality checks.
 - Query services for saved views and metric history.

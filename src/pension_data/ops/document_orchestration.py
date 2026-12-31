@@ -77,7 +77,7 @@ from pension_data.extract.persistence import (
     build_extraction_persistence_artifacts,
 )
 from pension_data.ingest.artifacts import RawArtifactIngestionInput, ingest_raw_artifacts_with_ids
-from pension_data.normalize.financial_units import UnitScale
+from pension_data.normalize.financial_units import UnitScale, normalize_money_to_usd
 from pension_data.normalize.numeric_parsing import detect_money_scale, parse_numeric_token
 from pension_data.quality.confidence import ExtractionConfidenceInput, route_confidence_rows
 from pension_data.quality.parser_output_validation import (
@@ -527,6 +527,37 @@ def _build_manager_disclosure_inputs(
                 explicit_not_disclosed=cast(bool, payload["explicit_not_disclosed"]),
                 known_not_invested=cast(bool, payload["known_not_invested"]),
                 evidence_refs=evidence_refs,
+            )
+        )
+
+    for manager_row in raw.manager_rows:
+        if not manager_row.name or not manager_row.name.strip():
+            continue
+        market_value: float | None = None
+        as_reported_market_value: float | None = None
+        as_reported_unit: UnitScale | None = None
+        if manager_row.fair_value is not None:
+            as_reported_market_value = manager_row.fair_value
+            as_reported_unit = manager_row.fair_value_unit
+            if as_reported_unit is not None:
+                market_value = normalize_money_to_usd(
+                    manager_row.fair_value, unit_scale=as_reported_unit
+                )
+        evidence_refs = (f"p.{manager_row.page + 1}#table",) if manager_row.page >= 0 else ()
+        disclosures.append(
+            ManagerFundDisclosureInput(
+                plan_id=plan_id,
+                plan_period=plan_period,
+                manager_name=manager_row.name,
+                fund_name=None,
+                commitment=None,
+                unfunded=None,
+                market_value=market_value,
+                explicit_not_disclosed=False,
+                known_not_invested=False,
+                evidence_refs=evidence_refs,
+                as_reported_market_value=as_reported_market_value,
+                as_reported_unit=as_reported_unit,
             )
         )
     return disclosures
