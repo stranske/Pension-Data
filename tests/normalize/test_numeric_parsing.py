@@ -508,6 +508,9 @@ def test_prose_note_does_not_change_money_scale() -> None:
         "The plan invests in equities, in billions of dollars (approx).",
         "Membership increased in thousands across the state.",
         "Over the past decade, billions of dollars went to retirees.",
+        "Membership grew in thousands, according to the report.",
+        "Over the past decade, billions of dollars, mostly equities, were paid.",
+        "Membership increased in thousands except in rural areas.",
     )
     for line in prose_in_scale_lines:
         assert detect_heading_money_scale(line) is None, f"prose falsely scaled: {line!r}"
@@ -557,6 +560,15 @@ def test_prose_note_does_not_change_money_scale() -> None:
         ("Schedule of Benefits Paid, in thousands", "thousand_usd"),
         ("Statement of Net Position, thousands of dollars (as of June 30, 2024)", "thousand_usd"),
         ("Schedule, in millions of $", "million_usd"),
+        ("Schedule of Funding Progress, in thousands, unaudited", "thousand_usd"),
+        ("Statement of Net Position, in thousands - June 30, 2024", "thousand_usd"),
+        ("Statement of Net Position, in thousands as of June 30, 2024", "thousand_usd"),
+        ("Schedule of Benefits Paid, in thousands (unaudited) (restated)", "thousand_usd"),
+        ("Schedule of Benefits Paid in thousands (unaudited)", "thousand_usd"),
+        ("Statement of Net Position, thousands of dollars, unaudited", "thousand_usd"),
+        ("(Unaudited, in thousands)", "thousand_usd"),
+        ("(Dollars in millions, except per share)", "million_usd"),
+        ("Note: Dollars in thousands", "thousand_usd"),
     ],
 )
 def test_heading_money_scale_keeps_title_qualifiers(title: str, scale: str) -> None:

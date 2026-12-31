@@ -199,7 +199,26 @@ def _first_metric_char_index(text: str) -> int | None:
 
 _HEADING_SCALE_LEADIN_PATTERN = re.compile(rf"\b{_UNIT_LEADIN_FRAGMENT}\b", re.IGNORECASE)
 _HEADING_SCALE_NARRATIVE_PROSE_PATTERN = re.compile(
-    r"^(?:note\s*:|the\s+(?:plan|system|fund)\s+(?:manages?|managed|invests?|invested|pays?|paid)\b)",
+    r"^(?:note\s*:(?!\s*(?:all\s+)?dollars?\s*$)|the\s+(?:plan|system|fund)\s+(?:manages?|managed|invests?|invested|pays?|paid)\b)",
+    re.IGNORECASE,
+)
+_HEADING_DATE_FRAGMENT = (
+    r"(?:(?:as\s+of|(?:for\s+the\s+)?(?:fiscal\s+)?years?\s+end(?:ed|ing))\s+)?"
+    r"(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2},?\s+\d{4}"
+    r"|\d{1,2}\s+[a-z]+\s+\d{4}|\d{4}-\d{2}-\d{2})"
+)
+_HEADING_QUALIFIER_FRAGMENT = (
+    rf"(?:(?:un)?audited|(?:as\s+)?restated|continued|{_HEADING_DATE_FRAGMENT})"
+)
+_HEADING_EXCEPTION_FRAGMENT = (
+    r"except\s+(?:for\s+)?"
+    r"(?:per[\s-]|percent|ratios?\b|as\s+(?:otherwise\s+)?(?:noted|indicated))[^.,;()]*"
+)
+# Closed vocabulary, so prose after the scale ("in thousands, according to ...") never qualifies.
+_HEADING_TITLE_QUALIFIERS_PATTERN = re.compile(
+    rf"(?:\s*(?:\(\s*{_HEADING_QUALIFIER_FRAGMENT}\s*\)"
+    rf"|(?:[,;–—-]\s*)?{_HEADING_QUALIFIER_FRAGMENT}))*"
+    rf"(?:\s*[(,;–—-]?\s*{_HEADING_EXCEPTION_FRAGMENT})?\s*\)?\s*\.?",
     re.IGNORECASE,
 )
 
@@ -217,7 +236,7 @@ def _heading_scale_leadin_prose(text: str) -> bool:
 def _inline_scale_of_currency_tail_ok(cleaned: str, match_start: int, tail: str) -> bool:
     """True when text after ``of <currency>`` is empty or a title qualifier, not more prose."""
     trimmed = tail.strip()
-    if not trimmed:
+    if _HEADING_TITLE_QUALIFIERS_PATTERN.fullmatch(trimmed):
         return True
     qualifier = re.fullmatch(r"\(\s*(?:as\s+of\s+)?([^)]+)\)", trimmed, re.IGNORECASE)
     return bool(
@@ -291,7 +310,9 @@ def detect_heading_money_scale(text: str) -> UnitScale | None:
                                 continue
                         else:
                             after_stripped = after.strip()
-                            if after_stripped and not (
+                            if not _HEADING_TITLE_QUALIFIERS_PATTERN.fullmatch(
+                                after_stripped
+                            ) and not (
                                 re.fullmatch(r"\([^)]+\)\.?", after_stripped)
                                 and re.search(r",\s*$", prefix)
                             ):
