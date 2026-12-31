@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
@@ -22,6 +22,11 @@ from pension_data.extract.persistence import (
     build_schema_component_datasets,
     extraction_persistence_contract,
     write_extraction_persistence_artifacts,
+)
+from pension_data.interop.manager_table import (
+    ManagerRow,
+    discover_manager_table_pages,
+    extract_manager_rows_from_bytes,
 )
 from pension_data.normalize.financial_units import UnitScale
 from pension_data.ops.document_orchestration import (
@@ -411,6 +416,14 @@ def _coverage_summary(
     }
 
 
+def _extract_manager_rows_from_pdf(pdf_bytes: bytes) -> tuple[ManagerRow, ...]:
+    """Discover manager-table pages dynamically and extract rows with page numbers."""
+    rows: list[ManagerRow] = []
+    for page_index in discover_manager_table_pages(pdf_bytes):
+        rows.extend(extract_manager_rows_from_bytes(pdf_bytes, page_index))
+    return tuple(rows)
+
+
 def run_one_pdf_pilot(
     *,
     pilot_input: OnePdfPilotInput,
@@ -462,12 +475,29 @@ def run_one_pdf_pilot(
             plan_period=pilot_input.plan_period,
         )
     )
-    if parser_result.raw is None or parser_result.missing_metrics:
+    manager_rows = _extract_manager_rows_from_pdf(pdf_bytes)
+    if (parser_result.raw is None and not manager_rows) or (
+        parser_result.missing_metrics and not manager_rows
+    ):
         missing = ", ".join(parser_result.missing_metrics) or "unknown"
         raise ValueError(
             f"Unable to parse required funded metrics from PDF. Missing metrics: {missing}. "
             "If this PDF is image-only, OCR fallback must be configured."
         )
+
+    if parser_result.raw is None:
+        raw_for_orchestration = RawFundedActuarialInput(
+            source_document_id=source_document_id,
+            source_url=source_url,
+            effective_date=pilot_input.effective_date,
+            ingestion_date=pilot_input.ingestion_date,
+            default_money_unit_scale=pilot_input.default_money_unit_scale,
+            text_blocks=(),
+            table_rows=(),
+            manager_rows=manager_rows,
+        )
+    else:
+        raw_for_orchestration = replace(parser_result.raw, manager_rows=manager_rows)
 
     parser_payload = {
         "stage_name": parser_result.stage_name,
@@ -480,15 +510,15 @@ def run_one_pdf_pilot(
             "text_blocks": [
                 {
                     "evidence_ref": (
-                        parser_result.raw.text_block_evidence_refs[index]
-                        if index < len(parser_result.raw.text_block_evidence_refs)
+                        raw_for_orchestration.text_block_evidence_refs[index]
+                        if index < len(raw_for_orchestration.text_block_evidence_refs)
                         else f"text:{index + 1}"
                     ),
                     "excerpt": block,
                 }
-                for index, block in enumerate(parser_result.raw.text_blocks)
+                for index, block in enumerate(raw_for_orchestration.text_blocks)
             ],
-            "table_rows": [dict(row) for row in parser_result.raw.table_rows],
+            "table_rows": [dict(row) for row in raw_for_orchestration.table_rows],
         },
     }
 
@@ -496,8 +526,6 @@ def run_one_pdf_pilot(
     run_root.mkdir(parents=True, exist_ok=True)
     parser_json = run_root / "parser_result.json"
     _write_json(parser_json, parser_payload)
-
-    raw_for_orchestration = parser_result.raw
 
     def _parser(_: SourceDocumentJobItem, __: RawArtifactRecord) -> RawFundedActuarialInput:
         return raw_for_orchestration
