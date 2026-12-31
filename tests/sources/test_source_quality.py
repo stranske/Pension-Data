@@ -7,7 +7,10 @@ from typing import Any, cast
 
 import pytest
 
-from pension_data.ops.foundation import _build_discovery_records
+from pension_data.ops.foundation import (
+    _build_discovery_records,
+    _SourceMapPlanContext,
+)
 from pension_data.sources.discovery import classify_official_resolution, discovery_resolution_rows
 from pension_data.sources.schema import SourceMapRecord
 from pension_data.sources.validate import (
@@ -210,9 +213,15 @@ def test_matching_and_missing_observations_without_other_errors_stay_unchanged()
                 },
             ]
         },
-        allowed_domains_by_plan={
-            "CA-PERS": ("reports.ca.gov",),
-            "TX-ERS": ("ers.texas.gov",),
+        source_map_context_by_plan={
+            "CA-PERS": _SourceMapPlanContext(
+                allowed_domains=("reports.ca.gov",),
+                expected_plan_identity_by_domain={"reports.ca.gov": "CA-PERS"},
+            ),
+            "TX-ERS": _SourceMapPlanContext(
+                allowed_domains=("ers.texas.gov",),
+                expected_plan_identity_by_domain={"ers.texas.gov": "TX-ERS"},
+            ),
         },
         registry_plan_ids={"CA-PERS", "TX-ERS"},
     )
@@ -253,9 +262,15 @@ def test_build_discovery_records_normalizes_matching_identity_with_explicit_mism
                 },
             ]
         },
-        allowed_domains_by_plan={
-            "CA-PERS": ("reports.ca.gov",),
-            "TX-ERS": ("ers.texas.gov",),
+        source_map_context_by_plan={
+            "CA-PERS": _SourceMapPlanContext(
+                allowed_domains=("reports.ca.gov",),
+                expected_plan_identity_by_domain={"reports.ca.gov": "CA-PERS"},
+            ),
+            "TX-ERS": _SourceMapPlanContext(
+                allowed_domains=("ers.texas.gov",),
+                expected_plan_identity_by_domain={"ers.texas.gov": "TX-ERS"},
+            ),
         },
         registry_plan_ids={"CA-PERS", "TX-ERS"},
     )
