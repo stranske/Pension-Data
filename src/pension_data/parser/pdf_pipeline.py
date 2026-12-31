@@ -118,7 +118,7 @@ _TABLE_VALUE_CELL_PATTERN = re.compile(
     r"(?:\s*(?:usd|cad|eur|gbp))?"
     r"(?:\s*(?:c\$|us\$|\$|€|£))?"
     r"(?:\s*\))?"
-    r"(?:\s*(?:\([a-z0-9]{1,3}\)|[*†‡]+))?"
+    r"(?:\s*(?:\([a-z][a-z\s-]{0,48}\)|\([a-z0-9]{1,3}\)|[*†‡]+))*"
     r"\s*$",
     re.IGNORECASE,
 )
@@ -1657,6 +1657,15 @@ def _extract_table_rows(
         ):
             # Placeholder-only row ("N/A | N/A"): skip it and keep the year headers.
             continue
+        if (
+            len(columns) >= 2
+            and active_year_headers
+            and _looks_like_metric_label(label_candidate)
+            and not non_empty_value_cells
+            and not _looks_like_prose_table_label(label_candidate, check_word_limit=False)
+        ):
+            # All-blank value cells ("ADC rate | | "): skip without clearing year headers.
+            continue
         if len(columns) >= 2 and _looks_like_metric_label(label_candidate):
             inline_years: list[str] = []
             value_columns: list[str] = []
@@ -1783,7 +1792,15 @@ def _extract_table_rows(
                 active_year_headers = ()
                 label, value = metric_like_row
             elif active_year_headers:
-                active_year_headers = ()
+                metric_label_without_values = (
+                    len(columns) <= 1
+                    and _looks_like_metric_label(collapsed_line.strip())
+                    and not _looks_like_prose_table_label(
+                        collapsed_line.strip(), check_word_limit=False
+                    )
+                )
+                if not metric_label_without_values:
+                    active_year_headers = ()
 
         if not label or not value:
             continue
