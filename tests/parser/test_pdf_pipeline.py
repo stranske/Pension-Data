@@ -17,7 +17,6 @@ from pension_data.extract.actuarial.metrics import (
     RawFundedActuarialInput,
     extract_funded_and_actuarial_metrics,
 )
-from pension_data.quality.parser_output_validation import validate_parser_outputs
 from pension_data.parser.doc_lineage_backend import DocLineagePages
 from pension_data.parser.hybrid_backend import (
     BackendMetricValue,
@@ -36,6 +35,7 @@ from pension_data.parser.pdf_pipeline import (
     _rejoin_split_label_value_lines,
     parse_pdf_to_funded_input,
 )
+from pension_data.quality.parser_output_validation import validate_parser_outputs
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "calpers_fy2024_excerpt.pdf"
 OKFPRS_ACFR_PDF = (
