@@ -6,12 +6,14 @@ import hashlib
 import json
 import math
 import os
+import re
 import tempfile
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from pension_data.extract.common.evidence import canonicalize_evidence_ref
 from pension_data.finite_guards import bounded_confidence_or_none
 from pension_data.quant import contracts, metric_engine
 from pension_data.quant.contracts import (
@@ -44,7 +46,15 @@ def _number(value: object) -> float:
     return float(value)
 
 
-def _refs(value: object) -> list[str]:
+_PAGE_LOCATOR_PATTERN = re.compile(r"^p\.(\d+)(?:#.+)?$", re.IGNORECASE)
+
+
+def _is_real_page_locator(token: str) -> bool:
+    match = _PAGE_LOCATOR_PATTERN.match(token)
+    return match is not None and int(match.group(1)) >= 1
+
+
+def _refs(value: object, *, require_page_locator: bool = False) -> list[str]:
     if isinstance(value, str):
         value = json.loads(value)
     if (
@@ -53,7 +63,16 @@ def _refs(value: object) -> list[str]:
         or any(not isinstance(ref, str) or not ref.strip() for ref in value)
     ):
         raise ValueError("non-empty page evidence_refs required")
-    return value
+    canonical: list[str] = []
+    for ref in value:
+        token = canonicalize_evidence_ref(ref)
+        if not token:
+            raise ValueError("non-empty page evidence_refs required")
+        if token not in canonical:
+            canonical.append(token)
+    if require_page_locator and not any(_is_real_page_locator(token) for token in canonical):
+        raise ValueError("page locator required in evidence_refs")
+    return canonical
 
 
 def _digest(value: bytes) -> str:
@@ -113,17 +132,28 @@ def build_quant_workspace(pilot_run_dir: Path) -> dict[str, Any]:
 
     lineage: dict[str, dict[str, Any]] = {}
 
-    def check_row(row: dict[str, Any], *, require_evidence: bool = True) -> dict[str, Any]:
+    def check_row(
+        row: dict[str, Any],
+        *,
+        require_evidence: bool = True,
+        require_confidence_key: bool = False,
+        require_page_locator: bool = False,
+    ) -> dict[str, Any]:
         if (_text(row, "plan_id"), _text(row, "plan_period")) != (plan_id, period):
             raise ValueError("row plan/period differs from pilot input")
         document = _text(row, "source_document_id")
         if document != source_document_id:
             raise ValueError("row source document differs from pilot input")
+        if require_confidence_key and "confidence" not in row:
+            raise ValueError("confidence key required")
         confidence = row.get("confidence")
         if confidence is not None and not 0 <= _number(confidence) <= 1:
             raise ValueError("confidence must be in [0, 1] or null")
         refs = row.get("evidence_refs")
-        refs = [] if not require_evidence and refs in (None, "", []) else _refs(refs)
+        if not require_evidence and refs in (None, "", []):
+            refs = []
+        else:
+            refs = _refs(refs, require_page_locator=require_page_locator)
         return {**row, "evidence_refs": refs}
 
     core: list[dict[str, Any]] = []
@@ -134,7 +164,7 @@ def build_quant_workspace(pilot_run_dir: Path) -> dict[str, Any]:
             continue
         if row.get("valid_to") is not None or row.get("superseded_at") is not None:
             continue
-        row = check_row(row)
+        row = check_row(row, require_confidence_key=True, require_page_locator=True)
         _text(row, "fact_id")
         # Validate nonblank identity without rewriting the persisted ID that
         # compute_derived_metrics retains in its source_fact_ids.
@@ -285,10 +315,15 @@ def validate_quant_workspace(payload: dict[str, Any]) -> None:
             fact = payload["fact_lineage"][fact_id]
             if fact.get("artifact_id") not in artifact_ids:
                 raise ValueError("fact lineage must resolve to a captured input artifact")
+            funded_core = fact.get("pilot_metric_name") in PILOT_CORE_METRIC_NAMES
+            if funded_core and "confidence" not in fact:
+                raise ValueError("confidence key required")
             try:
-                source_refs.update(
-                    contracts.normalize_provenance_refs(_refs(fact.get("evidence_refs")))
+                refs = _refs(
+                    fact.get("evidence_refs"),
+                    require_page_locator=funded_core,
                 )
+                source_refs.update(contracts.normalize_provenance_refs(refs))
             except ValueError as exc:
                 raise ValueError("fact lineage requires page evidence") from exc
             confidence = bounded_confidence_or_none(fact.get("confidence"))
