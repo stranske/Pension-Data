@@ -36,6 +36,7 @@ const state = {
     period: "",
     family: "",
     source: "",
+    severity: "all",
     minConfidence: 0,
   },
   savedViews: {},
@@ -320,6 +321,13 @@ function filteredRows() {
     }
     if (state.filters.source && !source.includes(normalizeLower(state.filters.source))) {
       return false;
+    }
+    const severityFilter = normalizeLower(state.filters.severity);
+    if (severityFilter && severityFilter !== "all") {
+      const rowSeverity = normalizeLower(row.severity);
+      if (rowSeverity && rowSeverity !== severityFilter) {
+        return false;
+      }
     }
     if (confidence < state.filters.minConfidence) {
       return false;
@@ -613,6 +621,7 @@ function applyFilterInputs() {
   state.filters.period = document.getElementById("filter-period").value;
   state.filters.family = document.getElementById("filter-family").value;
   state.filters.source = document.getElementById("filter-source").value;
+  state.filters.severity = document.getElementById("filter-severity").value;
   state.filters.minConfidence = Number(document.getElementById("filter-confidence").value);
   document.getElementById("filter-confidence-value").textContent = state.filters.minConfidence.toFixed(2);
   state.selectedRowIndex = null;
@@ -626,12 +635,14 @@ function bindFilterHandlers() {
   ids.forEach((id) => {
     document.getElementById(id).addEventListener("input", applyFilterInputs);
   });
+  document.getElementById("filter-severity").addEventListener("change", applyFilterInputs);
 
   document.getElementById("clear-filters").addEventListener("click", () => {
     document.getElementById("filter-entity").value = "";
     document.getElementById("filter-period").value = "";
     document.getElementById("filter-family").value = "";
     document.getElementById("filter-source").value = "";
+    document.getElementById("filter-severity").value = "all";
     document.getElementById("filter-confidence").value = "0";
     applyFilterInputs();
   });
@@ -677,6 +688,7 @@ function bindSavedViewHandlers() {
       period: view.filters?.period || "",
       family: view.filters?.family || "",
       source: view.filters?.source || "",
+      severity: view.filters?.severity || "all",
       minConfidence: Number(view.filters?.minConfidence || 0),
     };
 
@@ -684,6 +696,7 @@ function bindSavedViewHandlers() {
     document.getElementById("filter-period").value = state.filters.period;
     document.getElementById("filter-family").value = state.filters.family;
     document.getElementById("filter-source").value = state.filters.source;
+    document.getElementById("filter-severity").value = state.filters.severity;
     document.getElementById("filter-confidence").value = String(state.filters.minConfidence);
 
     renderWorkspace();
