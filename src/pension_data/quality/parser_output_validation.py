@@ -53,6 +53,10 @@ _ROW_REQUIRED_STRING_FIELDS: tuple[tuple[str, str], ...] = (
     ("normalized_unit", "normalized_unit"),
 )
 _VALID_EVIDENCE_REF = re.compile(r"^(?:p\.\d+(?:#.+)?|text:(?:\d+|unknown)|table:.+)$")
+_FUNDED_RATIO_CONSISTENCY_TOLERANCE = 0.005
+_FUNDED_RATIO_CONSISTENCY_METRICS: frozenset[str] = frozenset(
+    {"aal_usd", "ava_usd", "funded_ratio"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -305,6 +309,46 @@ def _provenance_findings(row: FundedActuarialStagingFact) -> list[ParserOutputVa
     ]
 
 
+def _funded_ratio_consistency_findings(
+    rows: Sequence[FundedActuarialStagingFact],
+) -> list[ParserOutputValidationFinding]:
+    by_metric = {row.metric_name: row for row in rows}
+    aal = by_metric.get("aal_usd")
+    ava = by_metric.get("ava_usd")
+    funded = by_metric.get("funded_ratio")
+    if aal is None or ava is None or funded is None:
+        return []
+    aal_value = aal.normalized_value
+    ava_value = ava.normalized_value
+    funded_value = funded.normalized_value
+    if not all(is_finite_number(value) for value in (aal_value, ava_value, funded_value)):
+        return []
+    if aal_value is None or ava_value is None or funded_value is None or aal_value <= 0:
+        return []
+    implied_ratio = ava_value / aal_value
+    delta = abs(implied_ratio - funded_value)
+    if delta <= _FUNDED_RATIO_CONSISTENCY_TOLERANCE:
+        return []
+    message = (
+        "AVA/AAL implied funded ratio "
+        f"{implied_ratio:.4f} differs from reported funded_ratio {funded_value:.4f} "
+        f"by {delta:.4f} (tolerance {_FUNDED_RATIO_CONSISTENCY_TOLERANCE})"
+    )
+    evidence_refs = tuple(ref for row in (aal, ava, funded) for ref in row.evidence_refs)
+    return [
+        _finding(
+            code="funded_ratio_inconsistent",
+            severity="warning",
+            plan_id=aal.plan_id,
+            plan_period=aal.plan_period,
+            metric_name=None,
+            message=message,
+            evidence_refs=evidence_refs,
+            incident_class_id="parser_output_validation_failure",
+        )
+    ]
+
+
 def _completeness_findings(
     rows: Sequence[FundedActuarialStagingFact],
 ) -> list[ParserOutputValidationFinding]:
@@ -418,7 +462,33 @@ def _route_decisions(
         )
         for row in rows
     ]
-    routed = route_confidence_rows(confidence_inputs)
+    routed = list(route_confidence_rows(confidence_inputs))
+
+    if any(finding.code == "funded_ratio_inconsistent" for finding in findings):
+        routed = [
+            ConfidenceRoutingDecision(
+                row_id=decision.row_id,
+                plan_id=decision.plan_id,
+                plan_period=decision.plan_period,
+                metric_name=decision.metric_name,
+                confidence=decision.confidence,
+                routing_outcome=(
+                    "high_priority_review"
+                    if decision.metric_name in _FUNDED_RATIO_CONSISTENCY_METRICS
+                    and decision.routing_outcome == "auto_accept"
+                    else decision.routing_outcome
+                ),
+                review_priority=(
+                    "high"
+                    if decision.metric_name in _FUNDED_RATIO_CONSISTENCY_METRICS
+                    and decision.routing_outcome == "auto_accept"
+                    else decision.review_priority
+                ),
+                publish_blocked=decision.publish_blocked,
+                evidence_refs=decision.evidence_refs,
+            )
+            for decision in routed
+        ]
 
     failure_decisions = [
         ConfidenceRoutingDecision(
@@ -555,6 +625,7 @@ def validate_parser_outputs(
         findings.extend(_provenance_findings(row))
 
     findings.extend(_completeness_findings(rows))
+    findings.extend(_funded_ratio_consistency_findings(rows))
     plan_id, plan_period = _fallback_context(rows)
     findings.extend(_diagnostic_findings(diagnostics, plan_id=plan_id, plan_period=plan_period))
     deduped_findings = _dedupe_findings(findings)

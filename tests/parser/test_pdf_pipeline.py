@@ -34,6 +34,13 @@ from pension_data.parser.pdf_pipeline import (
 )
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "calpers_fy2024_excerpt.pdf"
+OKFPRS_ACFR_PDF = (
+    Path(__file__).parents[1]
+    / "fixtures"
+    / "public_corpus"
+    / "okfprs"
+    / "2024-Combined-ACFR-OKFF.pdf"
+)
 
 
 def _base_input(*, pdf_bytes: bytes) -> PDFParserInput:
@@ -71,6 +78,62 @@ def test_real_pension_pdf_fixture_parses_end_to_end_into_extraction_ready_input(
     assert len(facts) == 7
     assert all("%pdf" not in block.lower() for block in parser_result.raw.text_blocks)
     assert all("startxref" not in block.lower() for block in parser_result.raw.text_blocks)
+
+
+def test_okfprs_fy2024_combined_acfr_pdf_parses_end_to_end() -> None:
+    assert OKFPRS_ACFR_PDF.is_file(), f"missing corpus fixture: {OKFPRS_ACFR_PDF}"
+    parser_result = parse_pdf_to_funded_input(
+        PDFParserInput(
+            source_document_id="doc:okfprs:2024:acfr",
+            source_url="file://fixtures/public_corpus/okfprs/2024-Combined-ACFR-OKFF.pdf",
+            effective_date="2024-06-30",
+            ingestion_date="2026-12-31",
+            default_money_unit_scale="usd",
+            pdf_bytes=OKFPRS_ACFR_PDF.read_bytes(),
+            parser_backend="legacy",
+            plan_period="FY2024",
+        )
+    )
+
+    assert parser_result.stage_name == "table_primary"
+    assert parser_result.raw is not None
+
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="OKFPRS",
+        plan_period="FY2024",
+        raw=parser_result.raw,
+    )
+    by_metric = {fact.metric_name: fact for fact in facts}
+    assert by_metric["aal_usd"].normalized_value == pytest.approx(4_694_324_677.0)
+    assert by_metric["ava_usd"].normalized_value == pytest.approx(3_367_100_343.0)
+    assert by_metric["funded_ratio"].normalized_value == pytest.approx(0.717)
+    assert by_metric["discount_rate"].normalized_value == pytest.approx(0.075)
+
+
+def test_unfunded_actuarial_liability_row_does_not_populate_aal_usd() -> None:
+    from pension_data.extract.actuarial.metrics import RawFundedActuarialInput
+
+    raw = RawFundedActuarialInput(
+        source_document_id="doc:test",
+        source_url="file://test",
+        effective_date="2024-06-30",
+        ingestion_date="2026-12-31",
+        default_money_unit_scale="usd",
+        text_blocks=(),
+        table_rows=(
+            {
+                "label": "Unfunded Actuarial Accrued Liability",
+                "value": "1327224334",
+                "evidence_ref": "p.96#table",
+            },
+        ),
+    )
+    facts, _ = extract_funded_and_actuarial_metrics(
+        plan_id="TEST",
+        plan_period="FY2024",
+        raw=raw,
+    )
+    assert "aal_usd" not in {fact.metric_name for fact in facts}
 
 
 def test_hybrid_docling_routes_complex_multi_year_table_from_pipeline() -> None:
@@ -251,7 +314,7 @@ def test_table_primary_emits_normalized_metric_row_contract() -> None:
     assert parser_result.raw.table_rows
     assert len(parser_result.raw.table_rows) >= 7
     assert all(
-        set(row) == {"label", "value", "evidence_ref"} for row in parser_result.raw.table_rows
+        {"label", "value", "evidence_ref"} <= set(row) for row in parser_result.raw.table_rows
     )
     assert all(row["evidence_ref"].startswith("p.1#table") for row in parser_result.raw.table_rows)
 

@@ -12,7 +12,10 @@ import pytest
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
-from pension_data.extract.actuarial.metrics import extract_funded_and_actuarial_metrics
+from pension_data.extract.actuarial.metrics import (
+    _select_table_row_value,
+    extract_funded_and_actuarial_metrics,
+)
 from pension_data.normalize.financial_units import UnitScale
 from pension_data.ops.one_pdf_pilot import resolve_one_pdf_pilot_input, run_one_pdf_pilot
 from pension_data.parser import pdf_pipeline
@@ -178,6 +181,7 @@ def test_bare_year_header_line_and_max_year_fallback_without_matching_period() -
         "label": "Funded ratio",
         "value": "81.0%",
         "evidence_ref": "p.2#table",
+        "match_context": "Funded ratio | 81.0% | 77.0%",
         "complex_table": "true",
         "header_depth": "2",
         "2024": "81.0%",
@@ -216,6 +220,30 @@ def test_bare_year_header_line_and_max_year_fallback_without_matching_period() -
     by_metric = {fact.metric_name: fact.normalized_value for fact in facts}
     assert by_metric["funded_ratio"] == pytest.approx(0.81)
     assert by_metric["aal_usd"] == pytest.approx(500_000_000.0)
+
+
+def test_select_table_row_value_ignores_percent_change_column() -> None:
+    row = {
+        "label": "AVA",
+        "value": "4.51",
+        "2024": "3,367,100,343",
+        "2023": "3,221,798,286",
+        "% Change": "4.51",
+    }
+    assert _select_table_row_value(row, target_year="2024") == "3,367,100,343"
+    assert _select_table_row_value(row, target_year=None) == "3,367,100,343"
+
+
+def test_okfprs_style_date_header_row_keeps_current_year_value() -> None:
+    lines = [
+        "July 1, 2024 July 1, 2023 % Change",
+        "Actuarial Value of Assets 3,367,100,343    3,221,798,286    4.51         ",
+    ]
+    rows = _extract_table_rows(page_number=96, lines=lines, target_year="2024")
+    assert rows
+    ava_row = rows[0]
+    assert ava_row["label"] == "Actuarial Value of Assets"
+    assert ava_row["value"] == "3,367,100,343"
 
 
 def test_doc_lineage_stage_preserves_multispace_year_headers() -> None:
@@ -481,6 +509,7 @@ def test_multiline_header_incomplete_row_does_not_invent_missing_year_and_resets
             "label": "Funded ratio",
             "value": "77.0%",
             "evidence_ref": "p.4#table",
+            "match_context": "Funded ratio 77.0%",
             "complex_table": "true",
             "header_depth": "2",
             "2023": "77.0%",
@@ -489,6 +518,7 @@ def test_multiline_header_incomplete_row_does_not_invent_missing_year_and_resets
             "label": "Discount rate",
             "value": "6.75%",
             "evidence_ref": "p.4#table",
+            "match_context": "Discount rate | 6.75%",
         },
     ]
 
@@ -684,21 +714,25 @@ def test_double_spaced_prose_variations_not_misread_as_table_rows() -> None:
             "label": "Funded ratio (FY2024)",
             "value": "81.0%",
             "evidence_ref": "p.2#table",
+            "match_context": "Funded ratio (FY2024): 81.0%",
         },
         {
             "label": "Funded ratio....",
             "value": "81.0%",
             "evidence_ref": "p.2#table",
+            "match_context": "Funded ratio.... 81.0%",
         },
         {
             "label": "AAL, est.",
             "value": "$500,000",
             "evidence_ref": "p.2#table",
+            "match_context": "AAL, est. $500,000",
         },
         {
             "label": "AAL (6.75% discount rate)",
             "value": "$500,000",
             "evidence_ref": "p.2#table",
+            "match_context": "AAL (6.75% discount rate) $480,000 $500,000",
             "complex_table": "true",
             "header_depth": "2",
             "2023": "$480,000",
@@ -723,6 +757,7 @@ def test_double_spaced_prose_variations_not_misread_as_table_rows() -> None:
             "label": "Funded ratio",
             "value": "81.0%",
             "evidence_ref": "p.1#table",
+            "match_context": "Funded ratio 77.0% 81.0%",
             "complex_table": "true",
             "header_depth": "2",
             "2023": "77.0%",
@@ -732,6 +767,7 @@ def test_double_spaced_prose_variations_not_misread_as_table_rows() -> None:
             "label": "Discount rate",
             "value": "6.75%",
             "evidence_ref": "p.1#table",
+            "match_context": "Discount rate 7.00% 6.75%",
         },
     ]
 

@@ -192,6 +192,28 @@ def test_schema_findings_keep_distinct_missing_field_messages() -> None:
     assert "required field 'parser_version' is missing or empty" in schema_messages
 
 
+def test_inconsistent_funded_ratio_routes_aal_and_ava_to_review_not_auto_accept() -> None:
+    rows = _complete_rows()
+    rows = [
+        (
+            replace(row, normalized_value=400_000_000.0, as_reported_value=400_000_000.0)
+            if row.metric_name == "ava_usd"
+            else row
+        )
+        for row in rows
+    ]
+    result = validate_parser_outputs(rows=rows)
+
+    assert any(finding.code == "funded_ratio_inconsistent" for finding in result.findings)
+    decisions_by_metric = {
+        decision.metric_name: decision for decision in result.confidence_decisions
+    }
+    assert decisions_by_metric["aal_usd"].routing_outcome == "high_priority_review"
+    assert decisions_by_metric["ava_usd"].routing_outcome == "high_priority_review"
+    assert decisions_by_metric["aal_usd"].routing_outcome != "auto_accept"
+    assert any(row.priority == "high" for row in result.review_queue_rows)
+
+
 def test_empty_rows_queue_uses_recent_timestamp() -> None:
     result = validate_parser_outputs(rows=())
 
