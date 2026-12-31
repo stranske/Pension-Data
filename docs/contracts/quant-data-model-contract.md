@@ -87,7 +87,8 @@ paths are supported. Missing, malformed or escaped declared artifacts fail close
 The optional `financial_flow_rows_json` artifact is read when declared. Its normalized
 `employer_contributions_usd`, `employee_contributions_usd`, signed `benefit_payments_usd`
 and signed `refunds_usd` map to the metric engine's corresponding `*_normalized` inputs.
-There may be at most one flow row for the selected plan/period. Missing optional amounts
+There may be at most one flow row for the selected plan/period, including rows with no
+disclosed amounts. Missing optional amounts
 remain absent; omitted cash-flow metrics have explicit warnings, never fabricated zeros.
 Disclosed zero benefit payments omit the undefined contribution-to-benefit ratio with
 an explicit zero-denominator warning; a fully disclosed net cash flow is still published.
