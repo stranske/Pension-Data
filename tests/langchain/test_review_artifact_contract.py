@@ -625,6 +625,41 @@ def test_standalone_readiness_csv_rejects_contradictory_ready_flags(
     assert any(blocker_token in ref for ref in finding["provenance_refs"])
 
 
+def test_standalone_readiness_csv_official_resolution_alone_contradicts_ready_flag(
+    tmp_path: Path,
+) -> None:
+    contract_path, readiness_path = _write_real_sources(tmp_path)
+    readiness_path.write_text(
+        "plan_id,plan_period,is_extraction_ready,official_resolution_state\n"
+        "TX-ERS,FY2024,true,available_non_official_only\n",
+        encoding="utf-8",
+    )
+    with pytest.warns(RuntimeWarning, match="non_official_only"):
+        artifact = build_extraction_quality_dashboard_artifact(
+            persistence_contract_path=contract_path,
+            readiness_csv_path=readiness_path,
+        )
+    finding = artifact["findings"][0]
+    assert finding["value"] == 0.0
+    assert finding["severity"] == "warning"
+
+
+def test_standalone_readiness_csv_third_party_tier_contradicts_ready_flag(
+    tmp_path: Path,
+) -> None:
+    with pytest.warns(RuntimeWarning, match="authority_resolution_mismatch"):
+        artifact = _build_from_rows(
+            tmp_path,
+            (
+                "CA-PERS,FY2024,state,public,available_official,"
+                "high-confidence-third-party,,,true,ready",
+            ),
+        )
+    finding = artifact["findings"][0]
+    assert finding["value"] == 0.0
+    assert finding["severity"] == "warning"
+
+
 def test_standalone_readiness_csv_legacy_three_column_rows_still_accept_ready(
     tmp_path: Path,
 ) -> None:
