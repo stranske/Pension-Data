@@ -200,7 +200,7 @@ def _first_metric_char_index(text: str) -> int | None:
 _HEADING_SCALE_LEADIN_PATTERN = re.compile(rf"\b{_UNIT_LEADIN_FRAGMENT}\b", re.IGNORECASE)
 _HEADING_SCALE_NARRATIVE_PROSE_PATTERN = re.compile(
     r"(?:^|\b)(?:note\s*:(?!\s*(?:all\s+)?dollars?\s*$)"
-    r"|the\s+(?:plan|system|fund)\s+(?:manages?|managed|invests?|invested|pays?|paid)\b)",
+    r"|the\s+(?:plan|system|fund)\s+(?:manages?|managed|invests?|invested|pays?|paid|holds?|held)\b)",
     re.IGNORECASE,
 )
 _HEADING_DATE_FRAGMENT = (

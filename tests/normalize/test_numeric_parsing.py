@@ -576,6 +576,14 @@ def test_heading_money_scale_keeps_title_qualifiers(title: str, scale: str) -> N
     assert _page_line_money_scales([title, "AVA $510,000"])[1] == scale
 
 
+@pytest.mark.parametrize("verb", ["holds", "held"])
+def test_heading_money_scale_rejects_narrative_asset_holdings(verb: str) -> None:
+    prose = f"The system {verb} assets in billions (unaudited)."
+    assert detect_heading_money_scale(prose) is None
+    scales = _page_line_money_scales(["(in thousands)", "AVA $510,000", prose, "AVA $520,000"])
+    assert scales[1] == scales[3] == "thousand_usd"
+
+
 def test_page_line_money_scales_ignores_wrapped_prose_note_after_unmatched_line() -> None:
     lines = [
         "(in thousands)",
