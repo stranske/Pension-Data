@@ -76,7 +76,8 @@ Required facts must have persisted fact IDs, finite normalized USD amounts, page
 positive AAL, nonnegative AVA, and a present `confidence` key with a finite value in
 `[0, 1]` or an explicit null. Each required fact's `evidence_refs` must include at least
 one canonical page locator after `canonicalize_evidence_ref`, such as `p.40` or
-`p.1#table`; supplemental `text:` or `table:` anchors may appear alongside a page locator
+`p.1#table` with printed page number at least 1; `p.0` and other zero-page placeholders are
+rejected. Supplemental `text:` or `table:` anchors may appear alongside a page locator
 but cannot replace it. Placeholder-only refs such as `table:unknown` or text-only anchors
 are rejected. Conflicting or
 duplicate required facts are rejected rather than selected by row order. Artifact paths

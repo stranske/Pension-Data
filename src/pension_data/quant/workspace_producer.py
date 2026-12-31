@@ -46,7 +46,12 @@ def _number(value: object) -> float:
     return float(value)
 
 
-_PAGE_LOCATOR_PATTERN = re.compile(r"^p\.\d+(?:#.+)?$", re.IGNORECASE)
+_PAGE_LOCATOR_PATTERN = re.compile(r"^p\.(\d+)(?:#.+)?$", re.IGNORECASE)
+
+
+def _is_real_page_locator(token: str) -> bool:
+    match = _PAGE_LOCATOR_PATTERN.match(token)
+    return match is not None and int(match.group(1)) >= 1
 
 
 def _refs(value: object, *, require_page_locator: bool = False) -> list[str]:
@@ -65,7 +70,7 @@ def _refs(value: object, *, require_page_locator: bool = False) -> list[str]:
             raise ValueError("non-empty page evidence_refs required")
         if token not in canonical:
             canonical.append(token)
-    if require_page_locator and not any(_PAGE_LOCATOR_PATTERN.match(token) for token in canonical):
+    if require_page_locator and not any(_is_real_page_locator(token) for token in canonical):
         raise ValueError("page locator required in evidence_refs")
     return canonical
 

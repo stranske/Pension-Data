@@ -493,12 +493,16 @@ _MISSING_CONFIDENCE_KEY = object()
     [
         ("aal_usd", "evidence_refs", ["table:unknown"], "page locator required in evidence_refs"),
         ("ava_usd", "evidence_refs", ["table:unknown"], "page locator required in evidence_refs"),
+        ("aal_usd", "evidence_refs", ["p.0"], "page locator required in evidence_refs"),
+        ("ava_usd", "evidence_refs", ["page 0"], "page locator required in evidence_refs"),
         ("aal_usd", "confidence", _MISSING_CONFIDENCE_KEY, "confidence key required"),
         ("ava_usd", "confidence", _MISSING_CONFIDENCE_KEY, "confidence key required"),
     ],
     ids=[
         "aal-placeholder-evidence",
         "ava-placeholder-evidence",
+        "aal-page-zero-locator",
+        "ava-page-zero-locator",
         "aal-missing-confidence",
         "ava-missing-confidence",
     ],
@@ -571,9 +575,15 @@ def test_page_locator_with_auxiliary_anchor_preserves_fixture_gap_and_ratio(
         assert fact["evidence_refs"] == ["p.40", "text:2"]
 
 
-def test_validate_quant_workspace_rejects_placeholder_refs_when_layers_agree() -> None:
+@pytest.mark.parametrize(
+    "placeholder",
+    [["table:unknown"], ["p.0"]],
+    ids=["table-unknown", "page-zero"],
+)
+def test_validate_quant_workspace_rejects_placeholder_refs_when_layers_agree(
+    placeholder: list[str],
+) -> None:
     payload = build_quant_workspace(_COMPLETED_PILOT)
-    placeholder = ["table:unknown"]
     for fact in payload["fact_lineage"].values():
         if fact.get("pilot_metric_name") in PILOT_CORE_METRIC_NAMES:
             fact["evidence_refs"] = placeholder
