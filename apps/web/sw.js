@@ -1,4 +1,4 @@
-const CACHE_NAME = "pension-data-web-ba59283ab672";
+const CACHE_NAME = "pension-data-web-3d5b1c919786";
 const OFFLINE_MARKER = "X-Pension-Data-Offline";
 const MUTABLE_DATA_PREFIX = "/data/";
 const MUTABLE_CONFIG_PREFIX = "/config/";

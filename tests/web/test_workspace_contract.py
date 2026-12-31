@@ -440,7 +440,7 @@ const source = fs.readFileSync({json.dumps(str(WEB_DIR / "renderer-shell" / "app
 const context = {{ document, Node: Element, window: {{ setTimeout: () => 0, clearTimeout: () => {{}} }}, console, URLSearchParams }};
 vm.runInNewContext(source, context);
 const {{ state, renderTable, bindFilterHandlers }} = context.__app;
-["table-head", "table-body", "result-count", "detail-content", "clear-filters", "filter-entity", "filter-period", "filter-family", "filter-source", "filter-confidence", "filter-confidence-value"].forEach(byId);
+["table-head", "table-body", "result-count", "detail-content", "clear-filters", "filter-entity", "filter-period", "filter-family", "filter-source", "filter-severity", "filter-confidence", "filter-confidence-value"].forEach(byId);
 state.datasets = [{{ id: "demo", rows: [
   {{ entity: "CA", plan_period: "FY2024", metric_family: "funded", metric: "funded_ratio", value: 0.81, confidence: 0.92, provenance: {{ source_document: "calpers", evidence_refs: ["p1"] }}, review_context: {json.dumps(review_context)} }},
   {{ entity: "NY", plan_period: "FY2024", metric_family: "cash", metric: "contributions", value: 1500000000, confidence: 0.75, provenance: {{ source_document: "nycers", evidence_refs: ["p2"] }} }},
@@ -448,7 +448,7 @@ state.datasets = [{{ id: "demo", rows: [
 state.selectedDatasetId = "demo";
 state.selectedRowIndex = null;
 state.config = {{ artifactBaseUrl: "https://artifacts.example.test" }};
-state.filters = {{ entity: "", period: "", family: "", source: "", minConfidence: 0 }};
+state.filters = {{ entity: "", period: "", family: "", source: "", severity: "all", minConfidence: 0 }};
 bindFilterHandlers();
 renderTable();
 const rows = byId("table-body").children;
@@ -562,13 +562,13 @@ const {{ state, normalizeWorkspaceBundle, renderTable, bindFilterHandlers, bindE
 const payload = normalizeWorkspaceBundle(workspace);
 [
   "table-head", "table-body", "result-count", "detail-content", "clear-filters",
-  "filter-entity", "filter-period", "filter-family", "filter-source", "filter-confidence",
-  "filter-confidence-value", "export-json"
+  "filter-entity", "filter-period", "filter-family", "filter-source", "filter-severity",
+  "filter-confidence", "filter-confidence-value", "export-json"
 ].forEach(byId);
 state.datasets = payload.datasets;
 state.selectedDatasetId = payload.datasets[0].id;
 state.config = {{ artifactBaseUrl: "/artifacts" }};
-state.filters = {{ entity: "", period: "", family: "", source: "", minConfidence: 0 }};
+state.filters = {{ entity: "", period: "", family: "", source: "", severity: "all", minConfidence: 0 }};
 bindFilterHandlers();
 bindExportHandlers();
 renderTable();
@@ -604,6 +604,154 @@ const detailEntries = Object.fromEntries(detail.children.map((item) => [item.chi
 const expectedDetail = {json.dumps(expected_detail)};
 for (const [label, expected] of Object.entries(expectedDetail)) {{
   if (detailEntries[label] !== expected) throw new Error(`${{label}}: expected ${{expected}}, got ${{detailEntries[label]}}`);
+}}
+"""
+    subprocess.run(["node", "-e", script], check=True, cwd=ROOT)
+
+
+def test_ui_severity_filter_aligns_table_json_and_csv_exports() -> None:
+    """Severity filter must keep table rows and export payloads aligned on generated findings."""
+    if shutil.which("node") is None:
+        pytest.skip("node is required for browser-script regression coverage")
+
+    from pension_data.langchain.review_artifact import build_extraction_quality_dashboard_artifact
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        contract_path, readiness_path = _write_readiness_sources(Path(tmp_dir))
+        artifact = build_extraction_quality_dashboard_artifact(
+            persistence_contract_path=contract_path,
+            readiness_csv_path=readiness_path,
+        )
+        workspace = findings_workspace_adapter.findings_envelope_to_workspace_bundle(
+            artifact,
+            data_origin="generated",
+            path_label="generated-findings",
+        )
+    rows = workspace["datasets"][0]["rows"]
+    ny = next(row for row in rows if row["entity"] == "NY-CTRS")
+    ny["severity"] = "blocker"
+    pilot = {
+        "entity": "LEGACY-PILOT",
+        "plan_period": "FY2024",
+        "metric_family": "funded_status",
+        "metric": "funded_ratio",
+        "value": 0.5,
+        "confidence": 0.8,
+        "provenance": {"source_document": "legacy.pdf", "evidence_refs": ["page=1"]},
+    }
+    rows.append(pilot)
+
+    script = f"""
+const fs = require("fs");
+const vm = require("vm");
+class Element {{
+  constructor(id = "") {{ this.id = id; this.children = []; this.listeners = {{}}; this._text = ""; this.value = ""; this.dataset = {{}}; this.classList = {{ add() {{}} }}; }}
+  get textContent() {{ return this._text; }}
+  set textContent(value) {{ this._text = String(value); this.children = []; }}
+  appendChild(child) {{ this.children.push(child); return child; }}
+  append(...children) {{ children.forEach((child) => this.appendChild(child)); }}
+  addEventListener(name, handler) {{ (this.listeners[name] ||= []).push(handler); }}
+  trigger(name, event = {{}}) {{ for (const handler of this.listeners[name] || []) handler(event); }}
+  setAttribute() {{}}
+}}
+const elements = new Map();
+const byId = (id) => elements.get(id) || (elements.set(id, new Element(id)), elements.get(id));
+const document = {{
+  getElementById: byId,
+  createElement: () => new Element(),
+  createDocumentFragment: () => new Element(),
+  createTextNode: (text) => {{ const node = new Element(); node.textContent = text; return node; }},
+  querySelector: () => new Element(),
+}};
+const storage = new Map();
+const localStorage = {{
+  getItem: (key) => (storage.has(key) ? storage.get(key) : null),
+  setItem: (key, value) => {{ storage.set(key, value); }},
+}};
+const source = fs.readFileSync({json.dumps(str(WEB_DIR / "renderer-shell" / "app.js"))}, "utf8")
+  .replace(/init\\(\\)\\.catch\\([\\s\\S]*$/, "")
+  + "\\nglobalThis.__app = {{ state, normalizeWorkspaceBundle, renderTable, bindFilterHandlers, bindSavedViewHandlers, flattenRows, filteredRows, buildCsv, SAVED_VIEWS_KEY, renderSavedViews }};";
+const context = {{ document, Node: Element, window: {{ setTimeout: () => 0, clearTimeout: () => {{}}, prompt: () => "severity-warning-view" }}, console, URLSearchParams, localStorage }};
+vm.runInNewContext(source, context);
+const workspace = {json.dumps(workspace)};
+const {{ state, normalizeWorkspaceBundle, renderTable, bindFilterHandlers, bindSavedViewHandlers, flattenRows, filteredRows, buildCsv, SAVED_VIEWS_KEY, persistSavedViews, renderSavedViews }} = context.__app;
+state.savedViews = {{}};
+const payload = normalizeWorkspaceBundle(workspace);
+[
+  "table-head", "table-body", "result-count", "clear-filters",
+  "filter-entity", "filter-period", "filter-family", "filter-source", "filter-severity",
+  "filter-confidence", "filter-confidence-value", "saved-view-select", "save-view", "load-view"
+].forEach(byId);
+state.datasets = payload.datasets;
+state.selectedDatasetId = payload.datasets[0].id;
+state.config = {{ artifactBaseUrl: "/artifacts" }};
+state.filters = {{ entity: "", period: "", family: "", source: "", severity: "all", minConfidence: 0 }};
+bindFilterHandlers();
+bindSavedViewHandlers();
+renderTable();
+const tableEntityIds = () => filteredRows().map((row) => row.entity);
+const exportFindingIds = () => flattenRows(filteredRows()).map((row) => row.finding_id).filter(Boolean).sort();
+const assertSeverityExport = (severity, expectedEntities) => {{
+  byId("filter-severity").value = severity;
+  byId("filter-severity").trigger("change");
+  const entities = tableEntityIds().sort();
+  if (entities.join("|") !== expectedEntities.sort().join("|")) {{
+    throw new Error(`severity=${{severity}} table entities expected ${{expectedEntities}} got ${{entities}}`);
+  }}
+  const ids = exportFindingIds();
+  const csv = buildCsv(flattenRows(filteredRows()));
+  for (const entity of expectedEntities) {{
+    if (!csv.includes(entity)) throw new Error(`csv export missing ${{entity}} for severity=${{severity}}`);
+  }}
+  for (const id of ids) {{
+    if (!csv.includes(id)) throw new Error(`csv export missing finding ${{id}}`);
+  }}
+  const json = JSON.stringify(flattenRows(filteredRows()));
+  for (const id of ids) {{
+    if (!json.includes(id)) throw new Error(`json export missing finding ${{id}} for severity=${{severity}}`);
+  }}
+  if (ids.length !== expectedEntities.filter((e) => e !== "LEGACY-PILOT").length) {{
+    throw new Error(`export finding ids did not match severity=${{severity}}`);
+  }}
+}};
+assertSeverityExport("warning", ["OR-PERS", "TX-ERS", "LEGACY-PILOT"]);
+assertSeverityExport("blocker", ["NY-CTRS", "LEGACY-PILOT"]);
+byId("filter-entity").value = "TX-ERS";
+byId("filter-entity").trigger("input");
+byId("filter-severity").value = "warning";
+byId("filter-severity").trigger("change");
+if (filteredRows().length !== 1 || filteredRows()[0].entity !== "TX-ERS") {{
+  throw new Error("severity did not combine with entity filter");
+}}
+byId("save-view").trigger("click");
+if (!state.savedViews["severity-warning-view"]) throw new Error("save view did not store filters");
+const savedName = "severity-warning-view";
+if (state.savedViews[savedName].filters.severity !== "warning") {{
+  throw new Error("saved view did not persist severity");
+}}
+renderSavedViews();
+byId("saved-view-select").value = savedName;
+byId("filter-severity").value = "info";
+byId("filter-severity").trigger("change");
+byId("load-view").trigger("click");
+if (byId("filter-severity").value !== "warning" || filteredRows()[0].entity !== "TX-ERS") {{
+  throw new Error("load view did not restore severity");
+}}
+localStorage.setItem(SAVED_VIEWS_KEY, JSON.stringify({{ "legacy-view": {{ datasetId: state.selectedDatasetId, filters: {{ entity: "", period: "", family: "", source: "", minConfidence: 0 }} }} }}));
+state.savedViews = JSON.parse(localStorage.getItem(SAVED_VIEWS_KEY));
+byId("saved-view-select").value = "legacy-view";
+byId("load-view").trigger("click");
+if (byId("filter-severity").value !== "all" || filteredRows().length !== payload.datasets[0].rows.length) {{
+  throw new Error("legacy saved view without severity did not default to all rows");
+}}
+byId("filter-severity").value = "blocker";
+byId("filter-severity").trigger("change");
+if (!filteredRows().some((row) => row.entity === "LEGACY-PILOT")) {{
+  throw new Error("pilot row without severity was hidden by severity filter");
+}}
+byId("clear-filters").trigger("click");
+if (byId("filter-severity").value !== "all" || filteredRows().length !== payload.datasets[0].rows.length) {{
+  throw new Error("clear filters did not reset severity");
 }}
 """
     subprocess.run(["node", "-e", script], check=True, cwd=ROOT)

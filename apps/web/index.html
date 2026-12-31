@@ -78,7 +78,7 @@
           <article class="panel">
             <div class="panel-head">
               <h2>Global Filters</h2>
-              <p class="hint">Entity, period, metric family, confidence, and source document.</p>
+              <p class="hint">Entity, period, metric family, severity, confidence, and source document.</p>
             </div>
             <div class="filters-grid">
               <label>
@@ -96,6 +96,15 @@
               <label>
                 Source Document
                 <input id="filter-source" type="text" placeholder="doc:funded-2024" />
+              </label>
+              <label>
+                Severity
+                <select id="filter-severity">
+                  <option value="all" selected>All</option>
+                  <option value="info">Info</option>
+                  <option value="warning">Warning</option>
+                  <option value="blocker">Blocker</option>
+                </select>
               </label>
               <label>
                 Min Confidence
