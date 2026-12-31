@@ -132,6 +132,7 @@ def build_quant_workspace(pilot_run_dir: Path) -> dict[str, Any]:
         *,
         require_evidence: bool = True,
         require_confidence_key: bool = False,
+        require_page_locator: bool = False,
     ) -> dict[str, Any]:
         if (_text(row, "plan_id"), _text(row, "plan_period")) != (plan_id, period):
             raise ValueError("row plan/period differs from pilot input")
@@ -147,7 +148,7 @@ def build_quant_workspace(pilot_run_dir: Path) -> dict[str, Any]:
         if not require_evidence and refs in (None, "", []):
             refs = []
         else:
-            refs = _refs(refs, require_page_locator=require_evidence)
+            refs = _refs(refs, require_page_locator=require_page_locator)
         return {**row, "evidence_refs": refs}
 
     core: list[dict[str, Any]] = []
@@ -158,7 +159,7 @@ def build_quant_workspace(pilot_run_dir: Path) -> dict[str, Any]:
             continue
         if row.get("valid_to") is not None or row.get("superseded_at") is not None:
             continue
-        row = check_row(row, require_confidence_key=True)
+        row = check_row(row, require_confidence_key=True, require_page_locator=True)
         _text(row, "fact_id")
         # Validate nonblank identity without rewriting the persisted ID that
         # compute_derived_metrics retains in its source_fact_ids.
