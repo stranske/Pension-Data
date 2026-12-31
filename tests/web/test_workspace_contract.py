@@ -491,7 +491,9 @@ def _write_readiness_sources(tmp_path: Path) -> tuple[Path, Path]:
         "is_extraction_ready,readiness_state\n"
         "OR-PERS,FY2024,west,public,resolved,tier_1,,,true,ready\n"
         "NY-CTRS,FY2024,east,public,unresolved,tier_2,missing_acfr,"
-        "annual_report_unavailable,false,blocked\n",
+        "annual_report_unavailable,false,blocked\n"
+        "TX-ERS,FY2024,state,public,available_non_official_only,"
+        "high-confidence-third-party,non_official_only,non_official_only,true,blocked_source\n",
         encoding="utf-8",
     )
     return contract_path, readiness_path
@@ -516,6 +518,12 @@ def test_findings_adapter_renders_generator_readiness_finding() -> None:
             path_label="generated-findings",
         )
     blocked = next(row for row in workspace["datasets"][0]["rows"] if row["entity"] == "NY-CTRS")
+    tx_contradiction = next(
+        row for row in workspace["datasets"][0]["rows"] if row["entity"] == "TX-ERS"
+    )
+    assert tx_contradiction["value"] == 0.0
+    assert tx_contradiction["severity"] == "warning"
+    assert any("non_official_only" in ref for ref in tx_contradiction["provenance_refs"])
     expected_detail = {
         "Finding ID": blocked["finding_id"],
         "Severity": blocked["severity"],

@@ -51,7 +51,14 @@ producer-to-consumer contract on checked-in fixtures rather than live multi-plan
 production acceptance.
 
 The persistence contract is used to validate that the source data describes required readiness
-columns before findings are derived from the readiness CSV. Real-data generation includes
+columns before findings are derived from the readiness CSV. For standalone readiness imports,
+`is_extraction_ready=true` must agree with any present `readiness_state`,
+`extraction_blocker_reason`, `mismatch_reason`, `official_resolution_state`, and
+`source_authority_tier` fields (the same blocker vocabulary as
+`pension_data.coverage.readiness`). A contradictory row does not vote ready; the derived finding
+stays non-ready (`value` 0.0, severity `warning`) and provenance cites the plan, period, and
+blocker. Legacy exports with only `plan_id`, `plan_period`, and `is_extraction_ready` are
+unchanged. Real-data generation includes
 `total_candidate_findings` and `truncated` metadata; if more than 25 usable findings are present,
 the generator emits a runtime warning and marks the artifact as truncated. The `compare` LangChain
 action is emitted only when at least two findings are available.
