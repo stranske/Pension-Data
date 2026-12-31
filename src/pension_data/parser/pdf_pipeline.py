@@ -1379,6 +1379,20 @@ def _is_known_metric_colon_row(line: str) -> bool:
     return _looks_like_metric_label(label) and _cell_has_metric_value(value)
 
 
+def _colon_row_blocked_by_column_split(columns: Sequence[str]) -> bool:
+    """Reject colon fallbacks when double-spaced layout leaves non-table trailing cells."""
+    if len(columns) <= 2:
+        return False
+    for cell in columns[1:]:
+        stripped = cell.strip()
+        if not stripped:
+            continue
+        if _looks_like_table_value_cell(stripped) or _looks_like_table_placeholder_cell(stripped):
+            continue
+        return True
+    return False
+
+
 def _trailing_columns_look_like_year_header(trailing_values: Sequence[str]) -> bool:
     """Recognize multiple leading years, optionally followed by text headings."""
     non_empty_values = [value.strip() for value in trailing_values if value.strip()]
@@ -1746,7 +1760,11 @@ def _extract_table_rows(
                         column for column in value_columns if _looks_like_table_value_cell(column)
                     ]
                     value = numeric_columns[-1]
-            elif not _looks_like_prose_line(collapsed_line) and ":" in collapsed_line:
+            elif (
+                not _looks_like_prose_line(collapsed_line)
+                and ":" in collapsed_line
+                and not _colon_row_blocked_by_column_split(columns)
+            ):
                 active_year_headers = ()
                 left, right = collapsed_line.split(":", 1)
                 if (
@@ -1775,7 +1793,7 @@ def _extract_table_rows(
         elif _looks_like_prose_line(collapsed_line):
             active_year_headers = ()
             continue
-        elif ":" in collapsed_line:
+        elif ":" in collapsed_line and not _colon_row_blocked_by_column_split(columns):
             active_year_headers = ()
             left, right = collapsed_line.split(":", 1)
             if (
