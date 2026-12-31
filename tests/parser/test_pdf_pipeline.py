@@ -121,6 +121,7 @@ def test_okfprs_fy2024_combined_acfr_pdf_aal_ava_funded_ratio_discount_rate() ->
     assert by_metric["discount_rate"].normalized_value == pytest.approx(0.075)
 
 
+# deliberate-break: test=tests/parser/test_pdf_pipeline.py::test_unfunded_label_never_populates_aal_usd test-file=tests/parser/test_pdf_pipeline.py break-file=src/pension_data/extract/actuarial/metrics.py
 @pytest.mark.parametrize(
     "unfunded_label",
     (
@@ -167,6 +168,42 @@ def test_unfunded_label_never_populates_aal_usd(
         raw=raw,
     )
     assert "aal_usd" not in {fact.metric_name for fact in facts}
+
+
+def test_deliberate_break_disabled_unfunded_guard_maps_unfunded_row_to_aal_usd(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Simulates removing the unfunded AAL exclusion; ``test_unfunded_label_never_populates_aal_usd`` fails."""
+    import pension_data.extract.actuarial.metrics as metrics_module
+
+    monkeypatch.setattr(
+        metrics_module,
+        "_aal_alias_match_disallowed",
+        lambda *, label: False,
+    )
+    raw = RawFundedActuarialInput(
+        source_document_id="doc:test",
+        source_url="file://test",
+        effective_date="2024-06-30",
+        ingestion_date="2026-12-31",
+        default_money_unit_scale="usd",
+        text_blocks=(),
+        table_rows=(
+            {
+                "label": "Unfunded AAL",
+                "value": "1327224334",
+                "evidence_ref": "p.96#table",
+            },
+        ),
+    )
+    facts, _ = extract_funded_and_actuarial_metrics(
+        plan_id="TEST",
+        plan_period="FY2024",
+        raw=raw,
+    )
+    aal = next((fact for fact in facts if fact.metric_name == "aal_usd"), None)
+    assert aal is not None
+    assert aal.normalized_value == pytest.approx(1_327_224_334.0)
 
 
 def test_hybrid_docling_routes_complex_multi_year_table_from_pipeline() -> None:
