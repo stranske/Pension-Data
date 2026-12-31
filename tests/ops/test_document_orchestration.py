@@ -1803,6 +1803,58 @@ def test_same_batch_retry_recovers_failed_earlier_revision() -> None:
     assert set(state.published_fact_ids) < set(retry_state.published_fact_ids)
 
 
+def test_late_fetch_in_mixed_batch_records_rejection_and_retry_stays_idempotent() -> None:
+    newer_doc = _job(
+        source_url="https://example.org/ca-2024.pdf",
+        fetched_at="2026-03-05T00:00:00Z",
+        source_document_id="doc:ca:2024:v2",
+        content=b"doc-rev2",
+    )
+    _, initial_state, _ = run_document_orchestration(documents=[newer_doc], parser=_parser)
+
+    late_doc = _job(
+        source_url="https://example.org/ca-2024.pdf",
+        fetched_at="2026-03-02T08:00:00-08:00",
+        source_document_id="doc:ca:2024:v1-late",
+        content=b"doc-v1",
+    )
+    other_plan_doc = SourceDocumentJobItem(
+        plan_id="NJ-PERS",
+        plan_period="FY2024",
+        source_url="https://example.org/nj-2024.pdf",
+        fetched_at="2026-03-05T12:00:00Z",
+        mime_type="application/pdf",
+        content_bytes=b"nj-plan-doc",
+        source_document_id="doc:nj:2024:v1",
+        effective_date="2024-06-30",
+        ingestion_date="2026-03-05",
+        default_money_unit_scale="million_usd",
+    )
+    batch = [late_doc, other_plan_doc]
+    ledger, state, artifacts = run_document_orchestration(
+        documents=batch, parser=_parser, state=initial_state
+    )
+    late_outcome, other_outcome = ledger.document_outcomes
+    assert ledger.status == "failed"
+    assert late_outcome.status == "failed"
+    assert late_outcome.artifact_id is None
+    assert late_outcome.notes == "ingestion rejected document"
+    assert other_outcome.status == "processed"
+    assert len(state.artifact_records) == 3
+    ca_active = [
+        row for row in state.artifact_records if row.is_active and row.plan_id == "CA-PERS"
+    ]
+    assert len(ca_active) == 1
+    assert hashlib.sha256(newer_doc.content_bytes).hexdigest() == ca_active[0].checksum_sha256
+
+    retry_ledger, retry_state, retry_artifacts = run_document_orchestration(
+        documents=batch, parser=_parser, state=state
+    )
+    assert retry_state == state
+    assert [outcome.status for outcome in retry_ledger.document_outcomes] == ["failed", "skipped"]
+    assert _artifact_rows(retry_artifacts, "published_rows") == []
+
+
 def test_same_batch_retry_preserves_revisions_when_first_file_was_already_seen() -> None:
     first_doc = _job(
         source_url="https://example.org/ca-2024.pdf",

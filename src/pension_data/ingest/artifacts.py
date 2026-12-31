@@ -59,6 +59,10 @@ def ingest_raw_artifacts(
     return records, metrics
 
 
+def _record_timestamp(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(UTC)
+
+
 def ingest_raw_artifacts_with_ids(
     *,
     existing_records: list[RawArtifactRecord],
@@ -69,6 +73,11 @@ def ingest_raw_artifacts_with_ids(
     Job-item contract validation (required source-document fields) runs in document
     orchestration discovery before inputs are built; this layer ingests only the
     rows callers pass through.
+
+    When a revised payload arrives with a fetch instant earlier than the active
+    artifact's observation window, the row is stored as an inactive historical
+    record (lineage preserved, newer active row unchanged) and the input mapping
+    is ``None`` so orchestration can treat the job item as rejected for publish.
     """
     records_by_id = {row.artifact_id: row for row in existing_records}
     input_artifact_ids: list[str | None] = [None] * len(inputs)
@@ -124,6 +133,23 @@ def ingest_raw_artifacts_with_ids(
         active_artifact_id = active_by_key.get(artifact_key)
         if active_artifact_id is not None:
             if artifact_id in records_by_id:
+                existing = records_by_id[artifact_id]
+                active_row = records_by_id[active_artifact_id]
+                if (
+                    not existing.is_active
+                    and existing.first_seen_at == existing.last_seen_at
+                    and fetched_time < _record_timestamp(active_row.first_seen_at)
+                ):
+                    successor_id = existing.superseded_by_artifact_id
+                    successor = (
+                        records_by_id.get(successor_id) if successor_id is not None else None
+                    )
+                    if successor is not None and successor.first_seen_at == existing.first_seen_at:
+                        input_artifact_ids[index] = artifact_id
+                    else:
+                        input_artifact_ids[index] = None
+                    unchanged_count += 1
+                    continue
                 # Keep the original lineage when replaying an already-ingested revision.
                 input_artifact_ids[index] = artifact_id
                 unchanged_count += 1
@@ -145,10 +171,56 @@ def ingest_raw_artifacts_with_ids(
                 unchanged_count += 1
                 continue
             if active_row.checksum_sha256 == checksum:
-                if fetched_time > datetime.fromisoformat(active_row.last_seen_at):
+                if fetched_time > _record_timestamp(active_row.last_seen_at):
                     records_by_id[active_artifact_id] = replace(active_row, last_seen_at=fetched_at)
                 input_artifact_ids[index] = active_artifact_id
                 unchanged_count += 1
+                continue
+            if fetched_time < _record_timestamp(active_row.first_seen_at):
+                chain = lineage_for_artifact(
+                    records=list(records_by_id.values()),
+                    artifact_id=active_artifact_id,
+                )
+                predecessor_id: str | None = None
+                successor_id = chain[0].artifact_id if chain else active_artifact_id
+                for chain_row in chain:
+                    if _record_timestamp(chain_row.first_seen_at) <= fetched_time:
+                        predecessor_id = chain_row.artifact_id
+                        continue
+                    successor_id = chain_row.artifact_id
+                    break
+                else:
+                    successor_id = active_artifact_id
+                late_record = RawArtifactRecord(
+                    artifact_id=artifact_id,
+                    plan_id=artifact_key[0],
+                    plan_period=artifact_key[1],
+                    source_url=artifact_key[2],
+                    fetched_at=fetched_at,
+                    mime_type=item.mime_type.strip(),
+                    byte_size=len(item.content_bytes),
+                    checksum_sha256=checksum,
+                    is_active=False,
+                    supersedes_artifact_id=predecessor_id,
+                    superseded_by_artifact_id=successor_id,
+                    first_seen_at=fetched_at,
+                    last_seen_at=fetched_at,
+                )
+                records_by_id[artifact_id] = late_record
+                superseded_by_checksum[(*artifact_key, checksum)].append(late_record)
+                if predecessor_id is not None:
+                    predecessor = records_by_id[predecessor_id]
+                    records_by_id[predecessor_id] = replace(
+                        predecessor,
+                        superseded_by_artifact_id=artifact_id,
+                    )
+                successor = records_by_id[successor_id]
+                records_by_id[successor_id] = replace(
+                    successor,
+                    supersedes_artifact_id=artifact_id,
+                )
+                new_count += 1
+                input_artifact_ids[index] = None
                 continue
             records_by_id[active_artifact_id] = replace(
                 active_row,
