@@ -601,6 +601,8 @@ def test_heading_money_scale_rejects_narrative_except_clause() -> None:
         ("Schedule, in millions of dollars (approx)", "million_usd"),
         ("Schedule in millions of dollars (approx)", None),
         ("Schedule, in millions of dollars (share of assets)", None),
+        ("Schedule, in millions (approx)", "million_usd"),
+        ("Schedule in millions (approx)", None),
     ],
 )
 def test_heading_money_scale_unlisted_parenthetical_comma_rule(
