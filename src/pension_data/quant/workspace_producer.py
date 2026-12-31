@@ -199,7 +199,10 @@ def build_quant_workspace(pilot_run_dir: Path) -> dict[str, Any]:
     warnings: list[str] = []
     flow_key = "financial_flow_rows_json"
     if flow_key in files:
-        for index, row in enumerate(load_rows(flow_key)):
+        flow_rows = load_rows(flow_key)
+        if len(flow_rows) > 1:
+            raise ValueError("ambiguous multiple cash-flow rows for one pilot plan/period")
+        for index, row in enumerate(flow_rows):
             disclosed = any(
                 row.get(pilot_field) is not None for pilot_field in PILOT_CASH_FLOW_FIELD_MAP
             )
@@ -236,8 +239,6 @@ def build_quant_workspace(pilot_run_dir: Path) -> dict[str, Any]:
                 "identity_kind": "artifact digest plus row index; not a persisted fact_id",
                 "pilot_to_metric_engine_fields": mapped_fields,
             }
-        if len(flows) > 1:
-            raise ValueError("ambiguous multiple cash-flow rows for one pilot plan/period")
     observations = metric_engine.compute_derived_metrics(
         core_metric_rows=core, cash_flow_rows=flows
     )

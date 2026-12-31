@@ -201,14 +201,25 @@ sys.exit(cli.main(['--pilot-run-dir', sys.argv[2], '--out', sys.argv[3]]))
         "positive-benefit",
         "positive-refund",
         "multiple-flow",
+        "mixed-flow-disclosed-first",
+        "mixed-flow-undisclosed-first",
+        "two-undisclosed-flow",
         "superseded-aal",
     ],
 )
 def test_invalid_input_never_replaces_previous_artifact(tmp_path, monkeypatch, failure):
+    flow_failures = {
+        "positive-benefit",
+        "positive-refund",
+        "multiple-flow",
+        "mixed-flow-disclosed-first",
+        "mixed-flow-undisclosed-first",
+        "two-undisclosed-flow",
+    }
     run = _pilot(
         tmp_path,
         monkeypatch,
-        cash=failure in {"positive-benefit", "positive-refund", "multiple-flow"},
+        cash=failure in flow_failures,
     )
     out = tmp_path / "quant.json"
     write_quant_workspace(out, build_quant_workspace(run))
@@ -250,10 +261,42 @@ def test_invalid_input_never_replaces_previous_artifact(tmp_path, monkeypatch, f
             manifest,
             lambda value: value["artifact_files"].update(staging_core_metrics_json=str(out)),
         )
-    elif failure in {"positive-benefit", "positive-refund", "multiple-flow"}:
+    elif failure in flow_failures:
         flow = _manifest_artifact_path(run, "financial_flow_rows_json")
+
+        def _undisclosed_template(row):
+            return {
+                **copy.deepcopy(row),
+                "employer_contributions_usd": None,
+                "employee_contributions_usd": None,
+                "benefit_payments_usd": None,
+                "refunds_usd": None,
+                "evidence_refs": [],
+            }
+
         if failure == "multiple-flow":
             _rewrite(flow, lambda rows: rows.append(copy.deepcopy(rows[0])))
+        elif failure == "mixed-flow-disclosed-first":
+            _rewrite(
+                flow,
+                lambda rows: rows.append(_undisclosed_template(rows[0])),
+            )
+        elif failure == "mixed-flow-undisclosed-first":
+            _rewrite(
+                flow,
+                lambda rows: rows.insert(0, _undisclosed_template(rows[0])),
+            )
+        elif failure == "two-undisclosed-flow":
+            _rewrite(
+                flow,
+                lambda rows: rows.__setitem__(
+                    slice(None),
+                    [
+                        _undisclosed_template(rows[0]),
+                        _undisclosed_template(rows[0]),
+                    ],
+                ),
+            )
         else:
             field = "benefit_payments_usd" if failure == "positive-benefit" else "refunds_usd"
             _rewrite(flow, lambda rows: rows[0].update({field: 1}))
@@ -282,6 +325,9 @@ def test_invalid_input_never_replaces_previous_artifact(tmp_path, monkeypatch, f
         "positive-benefit": "normalized outflow signs",
         "positive-refund": "normalized outflow signs",
         "multiple-flow": "multiple cash-flow rows",
+        "mixed-flow-disclosed-first": "multiple cash-flow rows",
+        "mixed-flow-undisclosed-first": "multiple cash-flow rows",
+        "two-undisclosed-flow": "multiple cash-flow rows",
         "superseded-aal": "eligible AAL and AVA facts are required",
     }.get(failure)
     if expected:
@@ -335,3 +381,24 @@ def test_explicit_undisclosed_flow_publishes_funded_metrics_only(tmp_path, monke
     assert all(
         row["identity_kind"] == "persisted fact_id" for row in payload["fact_lineage"].values()
     )
+
+
+def test_empty_flow_artifact_publishes_funded_metrics_only(tmp_path, monkeypatch):
+    run = _pilot(tmp_path, monkeypatch, cash=True)
+    flow = _manifest_artifact_path(run, "financial_flow_rows_json")
+    _rewrite(flow, lambda rows: rows.clear())
+    out = tmp_path / "quant.json"
+    result = subprocess.run(
+        [sys.executable, str(CLI), "--pilot-run-dir", str(run), "--out", str(out)],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(out.read_text())
+    assert _values(payload) == pytest.approx(
+        {"funded_gap_usd": 138_200_000, "unfunded_ratio": 0.2159375}
+    )
+    assert payload["scenarios"][0]["warnings"] == [
+        "net_cash_flow_usd omitted: optional cash-flow inputs absent or incomplete",
+        "contribution_to_benefit_ratio omitted: optional cash-flow inputs absent or incomplete",
+    ]
