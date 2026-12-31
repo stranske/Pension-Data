@@ -1562,10 +1562,12 @@ def _extract_year_header_tokens_from_line(line: str) -> tuple[str, ...] | None:
     if _MONTH_NAME_YEAR_HEADER_PATTERN.search(collapsed) is None:
         return None
     tokens = collapsed.replace("|", " ").split()
-    years = [year for token in tokens if (year := _parse_year_header_token(token)) is not None]
-    if len(years) < 2 or len(set(years)) != len(years):
+    parsed_years = [
+        year for token in tokens if (year := _parse_year_header_token(token)) is not None
+    ]
+    if len(parsed_years) < 2 or len(set(parsed_years)) != len(parsed_years):
         return None
-    return tuple(years)
+    return tuple(parsed_years)
 
 
 def _metric_label_embeds_table_value(label: str) -> bool:
