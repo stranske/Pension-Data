@@ -11,6 +11,7 @@ from pension_data.db.models.investment_positions import (
     PositionWarningCode,
 )
 from pension_data.extract.common.entity_ids import canonical_fund_id, canonical_manager_id
+from pension_data.normalize.financial_units import UnitScale
 
 _WARNING_MESSAGES: dict[PositionWarningCode, str] = {
     "non_disclosure": "Investment exposure is not disclosed for this plan-period.",
@@ -34,6 +35,8 @@ class ManagerFundDisclosureInput:
     known_not_invested: bool = False
     confidence: float = 1.0
     evidence_refs: tuple[str, ...] = ()
+    as_reported_market_value: float | None = None
+    as_reported_unit: UnitScale | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +155,8 @@ def build_manager_fund_positions(
             confidence=max(0.0, min(1.0, row.confidence)),
             evidence_refs=_dedupe_refs(row.evidence_refs),
             warnings=warning_codes,
+            as_reported_market_value=row.as_reported_market_value,
+            as_reported_unit=row.as_reported_unit,
         )
         positions.append(position)
         warnings.extend(_as_warning(position, code) for code in warning_codes)
