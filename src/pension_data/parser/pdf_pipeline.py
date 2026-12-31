@@ -1684,8 +1684,25 @@ def _extract_table_rows(
                 else None
             )
             if inline_metric_row is not None:
-                active_year_headers = ()
-                label, value = inline_metric_row
+                parsed_label, embedded_value = inline_metric_row
+                label = parsed_label
+                if active_year_headers and (value_columns or embedded_value):
+                    has_year_headers = True
+                    remaining_headers = list(active_year_headers)
+                    if embedded_value and remaining_headers:
+                        year_value_map[remaining_headers[0]] = embedded_value
+                        remaining_headers = remaining_headers[1:]
+                    for year, column_value in zip(remaining_headers, value_columns, strict=False):
+                        if column_value.strip():
+                            year_value_map[year] = column_value.strip()
+                    if target_year is not None:
+                        value = year_value_map.get(target_year, embedded_value)
+                    elif year_value_map:
+                        value = year_value_map[max(year_value_map, key=int)]
+                    else:
+                        value = embedded_value
+                else:
+                    value = embedded_value
             elif is_valid_table_row:
                 label = label_candidate
                 if use_pipe_position:

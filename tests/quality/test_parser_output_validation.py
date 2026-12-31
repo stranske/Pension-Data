@@ -215,6 +215,10 @@ def test_inconsistent_funded_ratio_routes_aal_and_ava_to_review_not_auto_accept(
         assert decision.routing_outcome != "auto_accept"
         assert metric_name in queued_by_metric
         assert queued_by_metric[metric_name].priority == "high"
+    assert not any(
+        anomaly.incident_class_id == "parser_low_confidence_output" for anomaly in result.anomalies
+    )
+    assert all("implied funded ratio" in anomaly.reason for anomaly in result.anomalies)
 
 
 def test_empty_rows_queue_uses_recent_timestamp() -> None:

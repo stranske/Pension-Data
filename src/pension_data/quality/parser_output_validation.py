@@ -17,6 +17,7 @@ from pension_data.db.models.review_queue import ExtractionReviewQueueRecord
 from pension_data.extract.common.ids import stable_id
 from pension_data.finite_guards import is_finite_number
 from pension_data.quality.confidence import (
+    AUTO_ACCEPT_THRESHOLD,
     ConfidenceRoutingDecision,
     ExtractionConfidenceInput,
     route_confidence_rows,
@@ -570,8 +571,42 @@ def _build_anomalies(
             )
         )
 
+    funded_ratio_inconsistent = next(
+        (finding for finding in findings if finding.code == "funded_ratio_inconsistent"),
+        None,
+    )
+
     for decision in decisions:
         if decision.review_priority != "high" or decision.publish_blocked:
+            continue
+        if (
+            funded_ratio_inconsistent is not None
+            and decision.metric_name in _FUNDED_RATIO_CONSISTENCY_METRICS
+            and decision.confidence >= AUTO_ACCEPT_THRESHOLD
+        ):
+            anomalies.append(
+                ParserOutputAnomaly(
+                    anomaly_id=stable_id(
+                        "parser-anomaly",
+                        funded_ratio_inconsistent.code,
+                        decision.plan_id,
+                        decision.plan_period,
+                        decision.metric_name,
+                        decision.row_id,
+                    ),
+                    incident_class_id=funded_ratio_inconsistent.incident_class_id,
+                    severity="warning",
+                    plan_id=decision.plan_id,
+                    plan_period=decision.plan_period,
+                    metric_name=decision.metric_name,
+                    reason=funded_ratio_inconsistent.message,
+                    publish_blocked=False,
+                    evidence_refs=funded_ratio_inconsistent.evidence_refs,
+                    runbook_path=PARSER_INCIDENT_RUNBOOKS[
+                        funded_ratio_inconsistent.incident_class_id
+                    ],
+                )
+            )
             continue
         anomalies.append(
             ParserOutputAnomaly(

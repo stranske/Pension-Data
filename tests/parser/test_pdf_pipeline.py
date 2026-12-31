@@ -237,6 +237,41 @@ def test_unfunded_label_never_populates_aal_usd(
     assert "aal_usd" not in {fact.metric_name for fact in facts}
 
 
+@pytest.mark.parametrize(
+    "text_block",
+    (
+        (
+            "Actuarial accrued liability was $4,694,324,677 and the unfunded actuarial "
+            "accrued liability was $1,327,224,334."
+        ),
+        (
+            "The unfunded actuarial accrued liability was $1,327,224,334. "
+            "Actuarial accrued liability was $4,694,324,677."
+        ),
+    ),
+)
+def test_mixed_funded_unfunded_aal_sentences_in_one_block_select_funded_aal(
+    text_block: str,
+) -> None:
+    raw = RawFundedActuarialInput(
+        source_document_id="doc:test:mixed-aal",
+        source_url="file://test",
+        effective_date="2024-06-30",
+        ingestion_date="2026-12-31",
+        default_money_unit_scale="usd",
+        text_blocks=(text_block,),
+        table_rows=(),
+    )
+    facts, _ = extract_funded_and_actuarial_metrics(
+        plan_id="TEST",
+        plan_period="FY2024",
+        raw=raw,
+    )
+    aal = next(fact for fact in facts if fact.metric_name == "aal_usd")
+    assert aal.normalized_value == pytest.approx(4_694_324_677.0)
+    assert aal.normalized_value != pytest.approx(1_327_224_334.0)
+
+
 def test_deliberate_break_disabled_unfunded_guard_maps_unfunded_row_to_aal_usd(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

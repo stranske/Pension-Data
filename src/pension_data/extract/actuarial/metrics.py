@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Literal, cast, get_args
 
@@ -125,7 +125,11 @@ class _CandidateMetric:
 
 
 def _extract_numeric_and_window_after_alias(
-    *, text: str, aliases: tuple[str, ...], metric_kind: ParserMetricKind
+    *,
+    text: str,
+    aliases: tuple[str, ...],
+    metric_kind: ParserMetricKind,
+    clause_allowed: Callable[[str], bool] | None = None,
 ) -> tuple[float, str, str] | None:
     lowered = text.lower()
     candidates: list[tuple[int, float, str, str]] = []
@@ -151,6 +155,9 @@ def _extract_numeric_and_window_after_alias(
                 for boundary in re.finditer(r"(?<!\b[A-Za-z])[.;!?](?:\s|$)", prefix):
                     sentence_start = boundary.end()
                 clause = text[sentence_start : search_start + len(local_span)].strip()
+                if clause_allowed is not None and not clause_allowed(clause):
+                    start_index = match_index + len(alias)
+                    continue
                 candidates.append((search_start, value, local_span, clause))
             start_index = match_index + len(alias)
 
@@ -397,10 +404,14 @@ def _find_candidate_in_text(
     lowered = text.lower()
     if not any(alias in lowered for alias in aliases):
         return None
-    if metric_name == "aal_usd" and _aal_alias_match_disallowed(label=lowered):
-        return None
+    clause_allowed: Callable[[str], bool] | None = (
+        _aal_clause_allowed if metric_name == "aal_usd" else None
+    )
     matched = _extract_numeric_and_window_after_alias(
-        text=text, aliases=aliases, metric_kind=metric_kind
+        text=text,
+        aliases=aliases,
+        metric_kind=metric_kind,
+        clause_allowed=clause_allowed,
     )
     if matched is None:
         return None
@@ -424,7 +435,7 @@ def _find_candidate_in_text(
         confidence=0.84,
         evidence_ref=evidence_ref,
         money_scale_source=scale_source,
-        match_context=text,
+        match_context=sentence,
     )
 
 
@@ -469,18 +480,39 @@ def _aal_alias_match_disallowed(*, label: str) -> bool:
     return "unfunded" in label
 
 
+def _aal_clause_allowed(clause: str) -> bool:
+    return not _aal_alias_match_disallowed(label=clause.lower())
+
+
+def _discount_rate_rank_context(candidate: _CandidateMetric) -> str:
+    if candidate.extraction_method == "table_lookup":
+        context = candidate.match_context
+        return context.split("|", 1)[0].strip()
+    return candidate.match_context
+
+
+def _evidence_ref_page_sort_key(evidence_ref: str) -> tuple[int, str]:
+    page_match = re.search(r"^p\.(\d+)", evidence_ref.strip())
+    page_number = int(page_match.group(1)) if page_match is not None else 0
+    return (page_number, evidence_ref)
+
+
 def _discount_rate_candidate_rank(
-    candidate: _CandidateMetric, *, text: str
-) -> tuple[int, float, str]:
+    candidate: _CandidateMetric,
+) -> tuple[int, float, tuple[int, str]]:
     """Lower sort key ranks earlier (preferred)."""
-    lowered = text.lower()
+    lowered = _discount_rate_rank_context(candidate).lower()
     if "ldrom" in lowered:
         rank = 2
     elif "gasb" in lowered or "funding" in lowered:
         rank = 0
     else:
         rank = 1
-    return (rank, -candidate.confidence, candidate.evidence_ref)
+    return (
+        rank,
+        -candidate.confidence,
+        _evidence_ref_page_sort_key(candidate.evidence_ref),
+    )
 
 
 def _find_candidate_in_table_row(
@@ -582,10 +614,7 @@ def _resolve_candidates(
         )
 
     if metric_name == "discount_rate":
-        chosen = sorted(
-            candidates,
-            key=lambda item: _discount_rate_candidate_rank(item, text=item.match_context),
-        )[0]
+        chosen = sorted(candidates, key=_discount_rate_candidate_rank)[0]
     else:
         chosen = sorted(
             candidates,

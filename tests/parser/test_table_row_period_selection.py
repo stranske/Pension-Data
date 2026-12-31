@@ -246,6 +246,51 @@ def test_okfprs_style_date_header_row_keeps_current_year_value() -> None:
     assert ava_row["value"] == "3,367,100,343"
 
 
+def test_embedded_label_value_row_keeps_year_headers_for_following_ratio() -> None:
+    lines = [
+        "2024    2023",
+        "Actuarial Value of Assets 3,367,100,343    3,221,798,286    4.51",
+        "Funded ratio    71.7%    70.0%",
+    ]
+    rows = _extract_table_rows(page_number=95, lines=lines, target_year="2024")
+    by_label = {row["label"]: row for row in rows}
+    assert by_label["Actuarial Value of Assets"]["value"] == "3,367,100,343"
+    assert by_label["Funded ratio"]["value"] == "71.7%"
+
+
+def test_discount_rate_plain_rows_on_different_pages_prefer_earlier_page() -> None:
+    raw = pdf_pipeline.RawFundedActuarialInput(
+        source_document_id="doc:test:discount-pages",
+        source_url="file://test",
+        effective_date="2024-06-30",
+        ingestion_date="2026-12-31",
+        default_money_unit_scale="usd",
+        text_blocks=(),
+        table_rows=(
+            {
+                "label": "Discount rate",
+                "value": "6.50%",
+                "evidence_ref": "p.10#table",
+                "match_context": "Discount rate   6.50%",
+            },
+            {
+                "label": "Discount rate",
+                "value": "7.50%",
+                "evidence_ref": "p.9#table",
+                "match_context": "Discount rate   7.50%",
+            },
+        ),
+    )
+    facts, _ = extract_funded_and_actuarial_metrics(
+        plan_id="TEST",
+        plan_period="FY2024",
+        raw=raw,
+    )
+    discount = next(fact for fact in facts if fact.metric_name == "discount_rate")
+    assert discount.normalized_value == pytest.approx(0.075)
+    assert discount.evidence_refs == ("p.9#table",)
+
+
 def test_doc_lineage_stage_preserves_multispace_year_headers() -> None:
     document = DocLineagePages(
         page_lines=(
