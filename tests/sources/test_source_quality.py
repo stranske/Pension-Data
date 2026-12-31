@@ -333,6 +333,63 @@ def test_resolve_seed_expected_plan_identity_raises_when_domain_identities_ambig
         )
 
 
+def test_build_discovery_records_raises_when_host_has_no_mapped_identity() -> None:
+    context = _SourceMapPlanContext(
+        allowed_domains=("reports.ca.gov", "orphan.example.gov"),
+        expected_plan_identity_by_domain={"reports.ca.gov": "CA-PERS"},
+    )
+    with pytest.raises(ValueError, match="has no source-map expected_plan_identity"):
+        _build_discovery_records(
+            fixture={
+                "discovered_records": [
+                    {
+                        "plan_id": "CA-PERS",
+                        "plan_period": "FY2024",
+                        "cohort": "state",
+                        "source_url": "https://orphan.example.gov/pensions/ca-pers-fy2024.pdf",
+                        "source_authority_tier": "official",
+                        "official_resolution_state": "available_official",
+                        "expected_plan_identity": "CA-PERS",
+                        "observed_plan_identity": None,
+                        "mismatch_reason": None,
+                    }
+                ]
+            },
+            source_map_context_by_plan={"CA-PERS": context},
+            registry_plan_ids={"CA-PERS"},
+        )
+
+
+def test_build_discovery_records_raises_when_seed_identity_is_ambiguous_for_host() -> None:
+    context = _SourceMapPlanContext(
+        allowed_domains=("texas.gov", "ers.texas.gov"),
+        expected_plan_identity_by_domain={
+            "texas.gov": "TX-ERS-A",
+            "ers.texas.gov": "TX-ERS-B",
+        },
+    )
+    with pytest.raises(ValueError, match="ambiguous source-map expected_plan_identity"):
+        _build_discovery_records(
+            fixture={
+                "discovered_records": [
+                    {
+                        "plan_id": "TX-ERS",
+                        "plan_period": "FY2024",
+                        "cohort": "state",
+                        "source_url": "https://ers.texas.gov/reports/tx-ers-fy2024.pdf",
+                        "source_authority_tier": "official-mirror",
+                        "official_resolution_state": "available_official",
+                        "expected_plan_identity": "TX-ERS-B",
+                        "observed_plan_identity": None,
+                        "mismatch_reason": None,
+                    }
+                ]
+            },
+            source_map_context_by_plan={"TX-ERS": context},
+            registry_plan_ids={"TX-ERS"},
+        )
+
+
 def test_source_map_seed_host_conflict_categorizes_as_source_map_breakage() -> None:
     message = (
         "ValueError: conflicting expected_plan_identity for "
