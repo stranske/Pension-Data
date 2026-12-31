@@ -140,7 +140,14 @@ def ingest_raw_artifacts_with_ids(
                     and existing.first_seen_at == existing.last_seen_at
                     and fetched_time < _record_timestamp(active_row.first_seen_at)
                 ):
-                    input_artifact_ids[index] = None
+                    successor_id = existing.superseded_by_artifact_id
+                    successor = (
+                        records_by_id.get(successor_id) if successor_id is not None else None
+                    )
+                    if successor is not None and successor.first_seen_at == existing.first_seen_at:
+                        input_artifact_ids[index] = artifact_id
+                    else:
+                        input_artifact_ids[index] = None
                     unchanged_count += 1
                     continue
                 # Keep the original lineage when replaying an already-ingested revision.
@@ -170,6 +177,7 @@ def ingest_raw_artifacts_with_ids(
                 unchanged_count += 1
                 continue
             if fetched_time < _record_timestamp(active_row.first_seen_at):
+                predecessor_id = active_row.supersedes_artifact_id
                 late_record = RawArtifactRecord(
                     artifact_id=artifact_id,
                     plan_id=artifact_key[0],
@@ -180,18 +188,23 @@ def ingest_raw_artifacts_with_ids(
                     byte_size=len(item.content_bytes),
                     checksum_sha256=checksum,
                     is_active=False,
-                    supersedes_artifact_id=None,
+                    supersedes_artifact_id=predecessor_id,
                     superseded_by_artifact_id=active_artifact_id,
                     first_seen_at=fetched_at,
                     last_seen_at=fetched_at,
                 )
                 records_by_id[artifact_id] = late_record
                 superseded_by_checksum[(*artifact_key, checksum)].append(late_record)
-                if active_row.supersedes_artifact_id is None:
-                    records_by_id[active_artifact_id] = replace(
-                        active_row,
-                        supersedes_artifact_id=artifact_id,
+                if predecessor_id is not None:
+                    predecessor = records_by_id[predecessor_id]
+                    records_by_id[predecessor_id] = replace(
+                        predecessor,
+                        superseded_by_artifact_id=artifact_id,
                     )
+                records_by_id[active_artifact_id] = replace(
+                    active_row,
+                    supersedes_artifact_id=artifact_id,
+                )
                 new_count += 1
                 input_artifact_ids[index] = None
                 continue

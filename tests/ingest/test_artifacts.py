@@ -201,6 +201,68 @@ def test_existing_records_with_multiple_active_rows_for_same_key_raise() -> None
         )
 
 
+def test_same_instant_superseded_revision_retry_returns_id_late_retry_returns_none() -> None:
+    """Equal-instant revisions plus a later active row; retries differ by lineage role."""
+    instant = "2026-03-02T00:00:00Z"
+    v1 = _input(fetched_at=instant, content=b"v1")
+    v2 = _input(fetched_at=instant, content=b"v2")
+    records, _ = ingest_raw_artifacts(existing_records=[], inputs=[v1])
+    records, _ = ingest_raw_artifacts(existing_records=records, inputs=[v2])
+    records, _ = ingest_raw_artifacts(
+        existing_records=records,
+        inputs=[_input(fetched_at="2026-03-10T00:00:00Z", content=b"v3")],
+    )
+    inactive_v1 = [
+        row
+        for row in records
+        if not row.is_active and row.checksum_sha256 == hashlib.sha256(b"v1").hexdigest()
+    ][0]
+    v1_retry_id = inactive_v1.artifact_id
+
+    _, _, retry_ids = ingest_raw_artifacts_with_ids(existing_records=records, inputs=[v1])
+    assert retry_ids == [v1_retry_id]
+
+    march5_v2 = _input(fetched_at="2026-03-05T00:00:00Z", content=b"v2-late-bytes")
+    late_march2 = _input(fetched_at="2026-03-02T08:00:00-08:00", content=b"late-only")
+    split_records, _, _ = ingest_raw_artifacts_with_ids(existing_records=[], inputs=[march5_v2])
+    split_records, _, late_ids = ingest_raw_artifacts_with_ids(
+        existing_records=split_records, inputs=[late_march2]
+    )
+    assert late_ids == [None]
+    _, _, late_retry_ids = ingest_raw_artifacts_with_ids(
+        existing_records=split_records, inputs=[late_march2]
+    )
+    assert late_retry_ids == [None]
+
+
+def test_late_revision_spliced_into_lineage_when_active_has_predecessor() -> None:
+    records, _ = ingest_raw_artifacts(
+        existing_records=[],
+        inputs=[_input(fetched_at="2026-03-01T00:00:00Z", content=b"a")],
+    )
+    records, _ = ingest_raw_artifacts(
+        existing_records=records,
+        inputs=[_input(fetched_at="2026-03-05T00:00:00Z", content=b"b")],
+    )
+    active_b = [row for row in records if row.is_active][0]
+    records, _, late_ids = ingest_raw_artifacts_with_ids(
+        existing_records=records,
+        inputs=[_input(fetched_at="2026-03-03T00:00:00Z", content=b"c")],
+    )
+    assert late_ids == [None]
+    late_c = [
+        row
+        for row in records
+        if not row.is_active and row.checksum_sha256 == hashlib.sha256(b"c").hexdigest()
+    ][0]
+    lineage_b = lineage_for_artifact(records=records, artifact_id=active_b.artifact_id)
+    lineage_c = lineage_for_artifact(records=records, artifact_id=late_c.artifact_id)
+    assert [row.checksum_sha256 for row in lineage_b] == [
+        hashlib.sha256(label).hexdigest() for label in (b"a", b"c", b"b")
+    ]
+    assert [row.artifact_id for row in lineage_c] == [row.artifact_id for row in lineage_b]
+
+
 def test_lineage_query_returns_supersession_chain_for_audit() -> None:
     first_records, _ = ingest_raw_artifacts(
         existing_records=[],
