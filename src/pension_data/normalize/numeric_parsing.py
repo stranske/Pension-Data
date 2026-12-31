@@ -203,6 +203,10 @@ _HEADING_SCALE_NARRATIVE_PROSE_PATTERN = re.compile(
     r"|the\s+(?:plan|system|fund)\s+(?:manages?|managed|invests?|invested|pays?|paid|holds?|held)\b)",
     re.IGNORECASE,
 )
+_HEADING_REPORTING_UNIT_NOTE_PATTERN = re.compile(
+    rf"note\s*:\s*amounts\s+are\s+expressed\s+in\s+{_UNIT_SCALE_NOUN_FRAGMENT}\s*\.?",
+    re.IGNORECASE,
+)
 _HEADING_DATE_FRAGMENT = (
     r"(?:(?:as\s+of|(?:for\s+the\s+)?(?:fiscal\s+)?years?\s+end(?:ed|ing))\s+)?"
     r"(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2},?\s+\d{4}"
@@ -227,6 +231,8 @@ _HEADING_TITLE_QUALIFIERS_PATTERN = re.compile(
 
 def _heading_scale_narrative_prose(text: str) -> bool:
     """Return true when ``text`` is narrative prose, not a table or page heading."""
+    if _HEADING_REPORTING_UNIT_NOTE_PATTERN.fullmatch(text.strip()):
+        return False
     return _HEADING_SCALE_NARRATIVE_PROSE_PATTERN.search(text) is not None
 
 

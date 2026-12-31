@@ -596,6 +596,31 @@ def test_page_line_money_scales_ignores_wrapped_prose_note_after_unmatched_line(
     assert scales[1] == scales[3] == "thousand_usd"
 
 
+@pytest.mark.parametrize("initial_heading", [(), ("(in thousands)",)])
+@pytest.mark.parametrize(
+    "declaration",
+    [("Note: Amounts are expressed in millions",), ("Note: Amounts are expressed in", "millions")],
+    ids=["complete", "wrapped"],
+)
+def test_page_line_money_scales_accepts_reporting_unit_note(
+    initial_heading: tuple[str, ...], declaration: tuple[str, ...]
+) -> None:
+    lines = [*initial_heading, "AVA $510,000", *declaration, "AVA $520,000"]
+    scales = _page_line_money_scales(lines)
+    assert scales[len(initial_heading)] == ("thousand_usd" if initial_heading else "million_usd")
+    assert scales[-1] == "million_usd"
+
+
+def test_page_line_money_scales_rejects_prose_after_wrapped_reporting_unit_stub() -> None:
+    lines = [
+        "(in thousands)",
+        "Note: Amounts are expressed in",
+        "billions of shares.",
+        "AVA $520,000",
+    ]
+    assert _page_line_money_scales(lines)[-1] == "thousand_usd"
+
+
 def test_heading_money_scale_rejects_narrative_except_clause() -> None:
     prose = "Benefits were paid in millions, except per-capita payments remained flat."
     assert detect_heading_money_scale(prose) is None
