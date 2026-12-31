@@ -26,6 +26,7 @@ from pension_data.quant.contracts import (
 from pension_data.quant.workspace_producer import (
     DEFAULT_QUANT_WORKSPACE_PATH,
     build_quant_workspace,
+    validate_quant_workspace,
     write_quant_workspace,
 )
 
@@ -482,6 +483,120 @@ def test_invalid_required_fact_fails_cli_and_preserves_published_artifact(
     assert result.returncode == 1, result.stdout + result.stderr
     assert error in result.stderr
     assert out.read_bytes() == before
+
+
+_MISSING_CONFIDENCE_KEY = object()
+
+
+@pytest.mark.parametrize(
+    ("metric_name", "field", "value", "error"),
+    [
+        ("aal_usd", "evidence_refs", ["table:unknown"], "page locator required in evidence_refs"),
+        ("ava_usd", "evidence_refs", ["table:unknown"], "page locator required in evidence_refs"),
+        ("aal_usd", "evidence_refs", ["p.0"], "page locator required in evidence_refs"),
+        ("ava_usd", "evidence_refs", ["page 0"], "page locator required in evidence_refs"),
+        ("aal_usd", "confidence", _MISSING_CONFIDENCE_KEY, "confidence key required"),
+        ("ava_usd", "confidence", _MISSING_CONFIDENCE_KEY, "confidence key required"),
+    ],
+    ids=[
+        "aal-placeholder-evidence",
+        "ava-placeholder-evidence",
+        "aal-page-zero-locator",
+        "ava-page-zero-locator",
+        "aal-missing-confidence",
+        "ava-missing-confidence",
+    ],
+)
+def test_placeholder_only_required_fact_fails_cli_and_preserves_published_artifact(
+    tmp_path: Path, metric_name: str, field: str, value: object, error: str
+) -> None:
+    # deliberate-break: test=tests/quant/test_contracts.py::test_placeholder_only_required_fact_fails_cli_and_preserves_published_artifact[aal-placeholder-evidence] test-file=tests/quant/test_contracts.py break-file=src/pension_data/quant/workspace_producer.py
+    run_dir = tmp_path / "completed_pilot_run"
+    shutil.copytree(_COMPLETED_PILOT, run_dir)
+    out = tmp_path / DEFAULT_QUANT_WORKSPACE_PATH
+    write_quant_workspace(out, build_quant_workspace(run_dir))
+    before = out.read_bytes()
+    core = run_dir / "extraction_persistence/staging_core_metrics.json"
+    rows = json.loads(core.read_text(encoding="utf-8"))
+    row = next(row for row in rows if row["metric_name"] == metric_name)
+    if value is _MISSING_CONFIDENCE_KEY:
+        del row["confidence"]
+    else:
+        row[field] = value
+    core.write_text(json.dumps(rows), encoding="utf-8")
+
+    result = subprocess.run(
+        [sys.executable, str(_CLI), "--pilot-run-dir", str(run_dir), "--out", str(out)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert error in result.stderr
+    assert out.read_bytes() == before
+
+
+def test_explicit_null_confidence_with_page_locator_publishes_fixture_metrics(
+    tmp_path: Path,
+) -> None:
+    run_dir = tmp_path / "completed_pilot_run"
+    shutil.copytree(_COMPLETED_PILOT, run_dir)
+    core = run_dir / "extraction_persistence/staging_core_metrics.json"
+    rows = json.loads(core.read_text(encoding="utf-8"))
+    for row in rows:
+        row["confidence"] = None
+    core.write_text(json.dumps(rows), encoding="utf-8")
+
+    payload = build_quant_workspace(run_dir)
+    assert _metric_values(payload) == pytest.approx(
+        {"funded_gap_usd": 138_200_000.0, "unfunded_ratio": 138_200_000.0 / 640_000_000.0}
+    )
+    assert all(fact["confidence"] is None for fact in payload["fact_lineage"].values())
+
+
+def test_page_locator_with_auxiliary_anchor_preserves_fixture_gap_and_ratio(
+    tmp_path: Path,
+) -> None:
+    run_dir = tmp_path / "completed_pilot_run"
+    shutil.copytree(_COMPLETED_PILOT, run_dir)
+    core = run_dir / "extraction_persistence/staging_core_metrics.json"
+    rows = json.loads(core.read_text(encoding="utf-8"))
+    for row in rows:
+        row["evidence_refs"] = ["p.40", "text:2"]
+    core.write_text(json.dumps(rows), encoding="utf-8")
+
+    payload = build_quant_workspace(run_dir)
+    expected_gap = 138_200_000.0
+    expected_ratio = expected_gap / 640_000_000.0
+    assert _metric_values(payload) == pytest.approx(
+        {"funded_gap_usd": expected_gap, "unfunded_ratio": expected_ratio}
+    )
+    for fact in payload["fact_lineage"].values():
+        assert fact["evidence_refs"] == ["p.40", "text:2"]
+
+
+@pytest.mark.parametrize(
+    "placeholder",
+    [["table:unknown"], ["p.0"]],
+    ids=["table-unknown", "page-zero"],
+)
+def test_validate_quant_workspace_rejects_placeholder_refs_when_layers_agree(
+    placeholder: list[str],
+) -> None:
+    payload = build_quant_workspace(_COMPLETED_PILOT)
+    for fact in payload["fact_lineage"].values():
+        if fact.get("pilot_metric_name") in PILOT_CORE_METRIC_NAMES:
+            fact["evidence_refs"] = placeholder
+    for metric in payload["metric_lineage"]:
+        if metric["metric_name"] in {"funded_gap_usd", "unfunded_ratio"}:
+            metric["provenance_refs"] = placeholder
+    for series in payload["scenarios"][0]["series"]:
+        if series["metric_name"] in {"funded_gap_usd", "unfunded_ratio"}:
+            for point in series["points"]:
+                point["provenance_refs"] = placeholder
+
+    with pytest.raises(ValueError, match="fact lineage requires page evidence"):
+        validate_quant_workspace(payload)
 
 
 @pytest.mark.parametrize(
