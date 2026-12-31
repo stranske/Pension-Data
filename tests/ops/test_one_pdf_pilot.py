@@ -1208,3 +1208,232 @@ def test_escalation_and_declared_authority_survive_to_bundle_and_api(
     assert {row["source_document_id"] for row in api_rows} == set(expected_by_doc)
     for row in api_rows:
         assert row["review_context"] == expected_by_doc[row["source_document_id"]]
+
+
+def test_one_pdf_pilot_extracts_okfprs_manager_positions_from_pdf_bytes(tmp_path: Path) -> None:
+    """Real PDF-in test: OKFPRS 2024 ACFR yields manager positions with page evidence."""
+    okfprs_pdf = (
+        Path(__file__).resolve().parents[1]
+        / "fixtures"
+        / "public_corpus"
+        / "okfprs"
+        / "2024-Combined-ACFR-OKFF.pdf"
+    )
+    assert okfprs_pdf.is_file()
+
+    result = run_one_pdf_pilot(
+        pilot_input=OnePdfPilotInput(
+            pdf_path=okfprs_pdf,
+            plan_id="OKFPRS",
+            plan_period="FY2024",
+            effective_date="2024-06-30",
+            ingestion_date="2026-01-01",
+        ),
+        output_root=tmp_path / "outputs",
+        run_id="okfprs-manager-positions",
+    )
+
+    relationships = json.loads(
+        Path(result["staging_manager_fund_vehicle_relationships_json"]).read_text(encoding="utf-8")
+    )
+    # Printed page -83- (0-based page index 84, PDF page 85) lists 62 portfolio rows.
+    assert len(relationships) == 62
+    for row in relationships:
+        assert row["evidence_refs"] == ["p.85#table"]
+
+    rel_by_name = {row["manager_name"]: row for row in relationships}
+    assert len(rel_by_name) == 62
+
+    core_metrics = json.loads(Path(result["staging_core_metrics_json"]).read_text(encoding="utf-8"))
+    holding_rows = [
+        row
+        for row in core_metrics
+        if row["metric_family"] == "holding" and row["metric_name"] == "market_value"
+    ]
+    assert len(holding_rows) == 62
+    holding_by_name = {row["manager_name"]: row for row in holding_rows}
+
+    # Spot-check three printed rows from OKFPRS page -83- (PDF page 85, Fair Value in 000s):
+    # - WCM Investment Management: Equity, 187,958 ($187,958,000)
+    # - Garcia Hamilton & Associates: Fixed Income, 54,860 ($54,860,000)
+    # - Ardian Early Secondary Fund  VI (double space preserved verbatim): Other Assets, 33,551
+    spot_checks = (
+        ("WCM Investment Management", 187_958.0, 187_958_000.0),
+        ("Garcia Hamilton & Associates", 54_860.0, 54_860_000.0),
+        ("Ardian Early Secondary Fund  VI", 33_551.0, 33_551_000.0),
+    )
+    for printed_name, expected_reported, expected_usd in spot_checks:
+        assert printed_name in rel_by_name, f"missing manager relationship: {printed_name!r}"
+        assert rel_by_name[printed_name]["evidence_refs"] == ["p.85#table"]
+        assert holding_by_name[printed_name]["as_reported_value"] == expected_reported
+        assert holding_by_name[printed_name]["as_reported_unit"] == "thousand_usd"
+        assert holding_by_name[printed_name]["normalized_value"] == expected_usd
+        assert holding_by_name[printed_name]["normalized_unit"] == "usd"
+        assert holding_by_name[printed_name]["evidence_refs"] == ["p.85#table"]
+
+    # Zero-value dash row ("-$") is preserved with 0.0 reported and normalized value.
+    assert holding_by_name["Chautauqua Capital Management"]["as_reported_value"] == 0.0
+    assert holding_by_name["Chautauqua Capital Management"]["normalized_value"] == 0.0
+
+    # Exact printed total on page -83- is $3,712,750 (000s) = $3,712,750,000.
+    assert sum(row["as_reported_value"] for row in holding_rows) == 3_712_750.0
+    assert sum(row["normalized_value"] for row in holding_rows) == 3_712_750_000.0
+
+
+def _build_multipage_winansi_pdf(pages: list[list[str]]) -> bytes:
+    writer = PdfWriter()
+    for lines in pages:
+        page = writer.add_blank_page(width=612, height=792)
+        page[NameObject("/Resources")] = DictionaryObject(
+            {
+                NameObject("/Font"): DictionaryObject(
+                    {
+                        NameObject("/F1"): DictionaryObject(
+                            {
+                                NameObject("/Type"): NameObject("/Font"),
+                                NameObject("/Subtype"): NameObject("/Type1"),
+                                NameObject("/BaseFont"): NameObject("/Helvetica"),
+                                NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
+                            }
+                        )
+                    }
+                )
+            }
+        )
+        ops = ["BT /F1 12 Tf"]
+        for index, line in enumerate(lines):
+            escaped = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+            ops.append(f"1 0 0 1 60 {730 - 20 * index} Tm ({escaped}) Tj")
+        ops.append("ET")
+        stream = DecodedStreamObject()
+        stream.set_data("\n".join(ops).encode("cp1252"))
+        page[NameObject("/Contents")] = stream
+    buffer = BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+def test_one_pdf_pilot_discovers_manager_table_on_non_hardcoded_page(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "multipage.pdf"
+    pdf_path.write_bytes(
+        _build_multipage_winansi_pdf(
+            [
+                [
+                    "Funded Ratio: 78.4%",
+                    "AAL: $640 million",
+                    "AVA: $501.8 million",
+                    "Discount Rate: 6.8%",
+                    "Employer Contribution Rate: 12.4%",
+                    "Employee Contribution Rate: 7.5%",
+                    "Participant Count: 325000",
+                ],
+                [
+                    "Portfolio by Investment Type and Manager",
+                    "Fair Value (in millions)",
+                    "  Alpha  Capital Partners Equity 42 60.0% 30.0%",
+                    "  Beta Fixed Advisors Fixed Income - 0.0% 0.0%",
+                ],
+                [
+                    "Appendix notes with no manager table.",
+                ],
+            ]
+        )
+    )
+
+    result = run_one_pdf_pilot(
+        pilot_input=OnePdfPilotInput(
+            pdf_path=pdf_path,
+            plan_id="SYNTH-MP",
+            plan_period="FY2024",
+            effective_date="2024-06-30",
+            ingestion_date="2026-01-01",
+            default_money_unit_scale="thousand_usd",
+        ),
+        output_root=tmp_path / "outputs",
+        run_id="multipage-manager-discovery",
+    )
+
+    relationships = json.loads(
+        Path(result["staging_manager_fund_vehicle_relationships_json"]).read_text(encoding="utf-8")
+    )
+    assert len(relationships) == 2
+    rel_by_name = {row["manager_name"]: row for row in relationships}
+    assert set(rel_by_name) == {"Alpha  Capital Partners", "Beta Fixed Advisors"}
+    assert rel_by_name["Alpha  Capital Partners"]["evidence_refs"] == ["p.2#table"]
+    assert rel_by_name["Beta Fixed Advisors"]["evidence_refs"] == ["p.2#table"]
+
+    core_metrics = json.loads(Path(result["staging_core_metrics_json"]).read_text(encoding="utf-8"))
+    holdings = {
+        row["manager_name"]: row
+        for row in core_metrics
+        if row["metric_family"] == "holding" and row["metric_name"] == "market_value"
+    }
+    assert holdings["Alpha  Capital Partners"]["as_reported_value"] == 42.0
+    assert holdings["Alpha  Capital Partners"]["as_reported_unit"] == "million_usd"
+    assert holdings["Alpha  Capital Partners"]["normalized_value"] == 42_000_000.0
+    assert holdings["Alpha  Capital Partners"]["normalized_unit"] == "usd"
+    assert holdings["Beta Fixed Advisors"]["as_reported_value"] == 0.0
+    assert holdings["Beta Fixed Advisors"]["normalized_value"] == 0.0
+    assert any(row["metric_name"] == "funded_ratio" for row in core_metrics)
+
+
+def test_one_pdf_pilot_preserves_non_usd_currency_on_manager_table(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "canadian_managers.pdf"
+    pdf_path.write_bytes(
+        _build_multipage_winansi_pdf(
+            [
+                [
+                    "Portfolio by Investment Type and Manager",
+                    "Fair Value (in thousands of Canadian dollars)",
+                    "  Maple Leaf Equity Partners Equity 12,500 100.0% 100.0%",
+                ],
+            ]
+        )
+    )
+
+    result = run_one_pdf_pilot(
+        pilot_input=OnePdfPilotInput(
+            pdf_path=pdf_path,
+            plan_id="CA-ONT",
+            plan_period="FY2024",
+            effective_date="2024-06-30",
+            ingestion_date="2026-01-01",
+        ),
+        output_root=tmp_path / "outputs",
+        run_id="canadian-manager-table",
+    )
+
+    core_metrics = json.loads(Path(result["staging_core_metrics_json"]).read_text(encoding="utf-8"))
+    holding = next(
+        row
+        for row in core_metrics
+        if row["metric_family"] == "holding" and row["manager_name"] == "Maple Leaf Equity Partners"
+    )
+    assert holding["as_reported_value"] == 12_500.0
+    assert holding["as_reported_unit"] == "thousand_cad"
+    assert holding["normalized_value"] == 12_500_000.0
+    assert holding["normalized_unit"] == "cad"
+    assert holding["evidence_refs"] == ["p.1#table"]
+
+    coverage = json.loads(Path(result["coverage_summary_json"]).read_text(encoding="utf-8"))
+    assert coverage["has_required_funded_metrics"] is False
+    assert coverage["escalation_required"] is True
+    assert "funded_ratio" in coverage["missing_required_metrics"]
+
+
+def test_manager_table_detects_money_scale_after_spurious_row_like_line(tmp_path: Path) -> None:
+    pdf_bytes = _build_multipage_winansi_pdf(
+        [
+            [
+                "  Spurious Equity 1 100.0% 100.0%",
+                "Fair Value (in thousands of U.S. dollars)",
+                "  Real Manager Equity 187,958 50.0% 50.0%",
+            ],
+        ]
+    )
+    from pension_data.interop.manager_table import extract_manager_rows_from_bytes
+
+    rows = extract_manager_rows_from_bytes(pdf_bytes, 0)
+    real_row = next(row for row in rows if row.name == "Real Manager")
+    assert real_row.fair_value == 187_958.0
+    assert real_row.fair_value_unit == "thousand_usd"

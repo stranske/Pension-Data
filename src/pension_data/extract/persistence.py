@@ -32,6 +32,7 @@ from pension_data.extract.investment.manager_positions import (
     ExtractionWarning as PositionExtractionWarning,
 )
 from pension_data.finite_guards import finite_or_none
+from pension_data.normalize.financial_units import currency_from_unit_scale
 
 NON_DISCLOSED_MANAGER_NAME = "[not_disclosed]"
 UNKNOWN_MANAGER_NAME = "[unknown_manager]"
@@ -546,6 +547,21 @@ def persist_manager_positions(
         ):
             if metric_value is None:
                 continue
+            as_reported_value = (
+                row.as_reported_market_value
+                if metric_name == "market_value" and row.as_reported_market_value is not None
+                else metric_value
+            )
+            as_reported_unit = (
+                row.as_reported_unit
+                if metric_name == "market_value" and row.as_reported_unit is not None
+                else "usd"
+            )
+            normalized_unit = (
+                currency_from_unit_scale(row.as_reported_unit)
+                if metric_name == "market_value" and row.as_reported_unit is not None
+                else "usd"
+            )
             metric_rows.append(
                 {
                     "fact_id": _stable_id(
@@ -566,10 +582,10 @@ def persist_manager_positions(
                     "plan_period": row.plan_period,
                     "metric_family": "holding",
                     "metric_name": metric_name,
-                    "as_reported_value": metric_value,
+                    "as_reported_value": as_reported_value,
                     "normalized_value": finite_or_none(metric_value),
-                    "as_reported_unit": "usd",
-                    "normalized_unit": "usd",
+                    "as_reported_unit": as_reported_unit,
+                    "normalized_unit": normalized_unit,
                     "manager_name": manager_name,
                     "fund_name": row.fund_name,
                     "vehicle_name": None,

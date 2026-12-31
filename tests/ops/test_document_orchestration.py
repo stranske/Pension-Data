@@ -1876,3 +1876,113 @@ def test_rejected_revision_cannot_claim_the_valid_revision_artifact() -> None:
     assert state.processed_artifact_ids == (state.artifact_records[0].artifact_id,)
     published = _artifact_rows(artifacts, "published_rows")
     assert {row["source_document_id"] for row in published} == {valid.source_document_id}
+
+
+def test_manager_table_rows_coexist_with_prefixed_positions_and_preserve_names() -> None:
+    from pension_data.interop.manager_table import ManagerRow
+
+    document = _job(
+        source_url="https://example.org/ca-2024.pdf",
+        fetched_at="2026-03-03T00:00:00Z",
+        source_document_id="doc:ca:2024:mixed-managers",
+        content=b"doc-mixed-managers",
+    )
+
+    def _parser_with_manager_rows(
+        item: SourceDocumentJobItem, artifact: object
+    ) -> RawFundedActuarialInput:
+        base = _parser(item, artifact)
+        return replace(
+            base,
+            manager_rows=(
+                ManagerRow(
+                    name="Ardian Early Secondary Fund  VI",
+                    asset_class="Other Assets",
+                    page=84,
+                    fair_value=33_551.0,
+                    fair_value_unit="thousand_usd",
+                ),
+            ),
+        )
+
+    ledger, _, artifacts = run_document_orchestration(
+        documents=[document],
+        parser=_parser_with_manager_rows,
+        state=DocumentOrchestrationState(),
+        run_id="run-mixed-managers",
+    )
+
+    assert ledger.status == "success"
+    relationships = cast(
+        list[dict[str, object]], _artifact_rows(artifacts, "manager_relationship_rows")
+    )
+    by_name = {str(row["manager_name"]): row for row in relationships}
+    assert "Alpha Capital" in by_name
+    assert "Ardian Early Secondary Fund  VI" in by_name
+    assert by_name["Ardian Early Secondary Fund  VI"]["evidence_refs"] == ["p.85#table"]
+
+    published = cast(list[dict[str, object]], _artifact_rows(artifacts, "published_rows"))
+    ardian_holding = next(
+        row
+        for row in published
+        if row.get("metric_family") == "holding"
+        and row.get("manager_name") == "Ardian Early Secondary Fund  VI"
+    )
+    assert ardian_holding["as_reported_value"] == 33_551.0
+    assert ardian_holding["as_reported_unit"] == "thousand_usd"
+    assert ardian_holding["normalized_value"] == 33_551_000.0
+    assert ardian_holding["normalized_unit"] == "usd"
+    assert ardian_holding["evidence_refs"] == ["p.85#table"]
+
+
+def test_manager_table_row_without_unit_skips_silent_normalization() -> None:
+    from pension_data.interop.manager_table import ManagerRow
+
+    document = _job(
+        source_url="https://example.org/unitless-manager.pdf",
+        fetched_at="2026-03-03T00:00:00Z",
+        source_document_id="doc:unitless-manager",
+        content=b"doc-unitless-manager",
+    )
+
+    def _parser_with_unitless_fair_value(
+        item: SourceDocumentJobItem, artifact: object
+    ) -> RawFundedActuarialInput:
+        base = _parser(item, artifact)
+        return replace(
+            base,
+            default_money_unit_scale="usd",
+            manager_rows=(
+                ManagerRow(
+                    name="Mystery Manager",
+                    asset_class="Equity",
+                    page=0,
+                    fair_value=187_958.0,
+                    fair_value_unit=None,
+                ),
+            ),
+        )
+
+    ledger, _, artifacts = run_document_orchestration(
+        documents=[document],
+        parser=_parser_with_unitless_fair_value,
+        state=DocumentOrchestrationState(),
+        run_id="run-unitless-manager",
+    )
+
+    assert ledger.status == "success"
+    relationships = cast(
+        list[dict[str, object]], _artifact_rows(artifacts, "manager_relationship_rows")
+    )
+    assert any(row.get("manager_name") == "Mystery Manager" for row in relationships)
+    published = cast(list[dict[str, object]], _artifact_rows(artifacts, "published_rows"))
+    assert not any(
+        row.get("metric_family") == "holding" and row.get("manager_name") == "Mystery Manager"
+        for row in published
+    )
+
+    warnings = cast(list[dict[str, object]], _artifact_rows(artifacts, "extraction_warning_rows"))
+    assert any(
+        row.get("code") == "partial_disclosure" and row.get("manager_name") == "Mystery Manager"
+        for row in warnings
+    )

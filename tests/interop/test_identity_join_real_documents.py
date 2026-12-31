@@ -7,7 +7,10 @@ import json
 from pathlib import Path
 
 from pension_data.interop.identity_join import load_identity_map, resolve_names
-from pension_data.interop.manager_table import extract_manager_rows
+from pension_data.interop.manager_table import (
+    discover_manager_table_pages,
+    extract_manager_rows,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 PDF = ROOT / "tests" / "fixtures" / "public_corpus" / "okfprs" / "2024-Combined-ACFR-OKFF.pdf"
@@ -48,6 +51,10 @@ def test_manager_table_rows_match_the_page() -> None:
 
     garcia = next(row for row in rows if row.name == "Garcia Hamilton & Associates")
     assert garcia.asset_class == "Fixed Income"
+    assert garcia.fair_value == 54_860.0
+    assert garcia.fair_value_unit == "thousand_usd"
+
+    assert discover_manager_table_pages(PDF.read_bytes()) == (page_index,)
 
 
 def test_real_documents_identity_map_matches_pin() -> None:

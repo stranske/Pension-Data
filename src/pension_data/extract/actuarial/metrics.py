@@ -15,6 +15,7 @@ from pension_data.db.models.funded_actuarial import (
     MetricExtractionMethod,
 )
 from pension_data.extract.common.evidence import table_evidence_ref, text_block_evidence_ref
+from pension_data.interop.manager_table import ManagerRow
 from pension_data.normalize.financial_units import (
     UnitScale,
     currency_from_unit_scale,
@@ -105,6 +106,7 @@ class RawFundedActuarialInput:
     text_block_money_scales: tuple[UnitScale | None, ...] = ()
     # The parser has already resolved heading scope for every row and text block.
     money_scales_are_page_scoped: bool = False
+    manager_rows: tuple[ManagerRow, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
