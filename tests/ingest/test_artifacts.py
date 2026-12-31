@@ -263,6 +263,27 @@ def test_late_revision_spliced_into_lineage_when_active_has_predecessor() -> Non
     assert [row.artifact_id for row in lineage_c] == [row.artifact_id for row in lineage_b]
 
 
+def test_late_revision_before_root_predecessor_stays_chronological() -> None:
+    records, _ = ingest_raw_artifacts(
+        existing_records=[],
+        inputs=[_input(fetched_at="2026-03-01T00:00:00Z", content=b"a")],
+    )
+    records, _ = ingest_raw_artifacts(
+        existing_records=records,
+        inputs=[_input(fetched_at="2026-03-05T00:00:00Z", content=b"b")],
+    )
+    active_b = [row for row in records if row.is_active][0]
+    records, _, late_ids = ingest_raw_artifacts_with_ids(
+        existing_records=records,
+        inputs=[_input(fetched_at="2026-02-20T00:00:00Z", content=b"c")],
+    )
+    assert late_ids == [None]
+    lineage_b = lineage_for_artifact(records=records, artifact_id=active_b.artifact_id)
+    assert [row.checksum_sha256 for row in lineage_b] == [
+        hashlib.sha256(label).hexdigest() for label in (b"c", b"a", b"b")
+    ]
+
+
 def test_lineage_query_returns_supersession_chain_for_audit() -> None:
     first_records, _ = ingest_raw_artifacts(
         existing_records=[],

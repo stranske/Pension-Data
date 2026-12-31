@@ -177,7 +177,20 @@ def ingest_raw_artifacts_with_ids(
                 unchanged_count += 1
                 continue
             if fetched_time < _record_timestamp(active_row.first_seen_at):
-                predecessor_id = active_row.supersedes_artifact_id
+                chain = lineage_for_artifact(
+                    records=list(records_by_id.values()),
+                    artifact_id=active_artifact_id,
+                )
+                predecessor_id: str | None = None
+                successor_id = chain[0].artifact_id if chain else active_artifact_id
+                for chain_row in chain:
+                    if _record_timestamp(chain_row.first_seen_at) <= fetched_time:
+                        predecessor_id = chain_row.artifact_id
+                        continue
+                    successor_id = chain_row.artifact_id
+                    break
+                else:
+                    successor_id = active_artifact_id
                 late_record = RawArtifactRecord(
                     artifact_id=artifact_id,
                     plan_id=artifact_key[0],
@@ -189,7 +202,7 @@ def ingest_raw_artifacts_with_ids(
                     checksum_sha256=checksum,
                     is_active=False,
                     supersedes_artifact_id=predecessor_id,
-                    superseded_by_artifact_id=active_artifact_id,
+                    superseded_by_artifact_id=successor_id,
                     first_seen_at=fetched_at,
                     last_seen_at=fetched_at,
                 )
@@ -201,8 +214,9 @@ def ingest_raw_artifacts_with_ids(
                         predecessor,
                         superseded_by_artifact_id=artifact_id,
                     )
-                records_by_id[active_artifact_id] = replace(
-                    active_row,
+                successor = records_by_id[successor_id]
+                records_by_id[successor_id] = replace(
+                    successor,
                     supersedes_artifact_id=artifact_id,
                 )
                 new_count += 1
