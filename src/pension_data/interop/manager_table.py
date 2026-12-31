@@ -10,8 +10,8 @@ from pathlib import Path
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
-from pension_data.normalize.financial_units import UnitScale
-from pension_data.normalize.numeric_parsing import detect_heading_money_scale
+from pension_data.normalize.financial_units import UnitScale, replace_unit_scale_currency
+from pension_data.normalize.numeric_parsing import detect_currency, detect_heading_money_scale
 
 _ASSET_CLASSES: tuple[str, ...] = (
     "Fixed Income",
@@ -63,13 +63,18 @@ def _parse_manager_line(line: str) -> tuple[str, str, float | None] | None:
 
 
 def _detect_page_money_scale(page_text: str) -> UnitScale | None:
+    header_lines: list[str] = []
+    detected_scale: UnitScale | None = None
     for line in page_text.splitlines():
         if _parse_manager_line(line) is not None:
             break
-        scale = detect_heading_money_scale(line)
-        if scale is not None:
-            return scale
-    return None
+        header_lines.append(line)
+        if detected_scale is None:
+            detected_scale = detect_heading_money_scale(line)
+    if detected_scale is None:
+        return None
+    currency = detect_currency("\n".join(header_lines), fallback="usd")
+    return replace_unit_scale_currency(detected_scale, currency=currency)
 
 
 def discover_manager_table_pages(pdf_bytes: bytes) -> tuple[int, ...]:

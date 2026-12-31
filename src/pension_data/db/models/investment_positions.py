@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from pension_data.normalize.financial_units import UnitScale
+
 PositionCompleteness = Literal["complete", "partial", "not_disclosed"]
 SecurityDisclosureState = Literal["disclosed", "not_disclosed", "known_not_invested"]
 SecurityPositionSource = Literal["13f", "own_holdings_file", "acfr", "ab2833", "manual"]
@@ -31,6 +33,8 @@ class PlanManagerFundPosition:
     confidence: float = 1.0
     evidence_refs: tuple[str, ...] = ()
     warnings: tuple[PositionWarningCode, ...] = ()
+    as_reported_market_value: float | None = None
+    as_reported_unit: UnitScale | None = None
 
     @property
     def is_disclosed(self) -> bool:

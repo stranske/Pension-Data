@@ -1258,18 +1258,25 @@ def test_one_pdf_pilot_extracts_okfprs_manager_positions_from_pdf_bytes(tmp_path
     # - Garcia Hamilton & Associates: Fixed Income, 54,860 ($54,860,000)
     # - Ardian Early Secondary Fund  VI (double space preserved verbatim): Other Assets, 33,551
     spot_checks = (
-        ("WCM Investment Management", 187_958_000.0),
-        ("Garcia Hamilton & Associates", 54_860_000.0),
-        ("Ardian Early Secondary Fund  VI", 33_551_000.0),
+        ("WCM Investment Management", 187_958.0, 187_958_000.0),
+        ("Garcia Hamilton & Associates", 54_860.0, 54_860_000.0),
+        ("Ardian Early Secondary Fund  VI", 33_551.0, 33_551_000.0),
     )
-    for printed_name, expected_usd in spot_checks:
+    for printed_name, expected_reported, expected_usd in spot_checks:
         assert printed_name in rel_by_name, f"missing manager relationship: {printed_name!r}"
         assert rel_by_name[printed_name]["evidence_refs"] == ["p.85#table"]
+        assert holding_by_name[printed_name]["as_reported_value"] == expected_reported
+        assert holding_by_name[printed_name]["as_reported_unit"] == "thousand_usd"
         assert holding_by_name[printed_name]["normalized_value"] == expected_usd
         assert holding_by_name[printed_name]["normalized_unit"] == "usd"
         assert holding_by_name[printed_name]["evidence_refs"] == ["p.85#table"]
 
+    # Zero-value dash row ("-$") is preserved with 0.0 reported and normalized value.
+    assert holding_by_name["Chautauqua Capital Management"]["as_reported_value"] == 0.0
+    assert holding_by_name["Chautauqua Capital Management"]["normalized_value"] == 0.0
+
     # Exact printed total on page -83- is $3,712,750 (000s) = $3,712,750,000.
+    assert sum(row["as_reported_value"] for row in holding_rows) == 3_712_750.0
     assert sum(row["normalized_value"] for row in holding_rows) == 3_712_750_000.0
 
 
@@ -1361,6 +1368,49 @@ def test_one_pdf_pilot_discovers_manager_table_on_non_hardcoded_page(tmp_path: P
         for row in core_metrics
         if row["metric_family"] == "holding" and row["metric_name"] == "market_value"
     }
+    assert holdings["Alpha  Capital Partners"]["as_reported_value"] == 42.0
+    assert holdings["Alpha  Capital Partners"]["as_reported_unit"] == "million_usd"
     assert holdings["Alpha  Capital Partners"]["normalized_value"] == 42_000_000.0
+    assert holdings["Alpha  Capital Partners"]["normalized_unit"] == "usd"
+    assert holdings["Beta Fixed Advisors"]["as_reported_value"] == 0.0
     assert holdings["Beta Fixed Advisors"]["normalized_value"] == 0.0
     assert any(row["metric_name"] == "funded_ratio" for row in core_metrics)
+
+
+def test_one_pdf_pilot_preserves_non_usd_currency_on_manager_table(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "canadian_managers.pdf"
+    pdf_path.write_bytes(
+        _build_multipage_winansi_pdf(
+            [
+                [
+                    "Portfolio by Investment Type and Manager",
+                    "Fair Value (in thousands of Canadian dollars)",
+                    "  Maple Leaf Equity Partners Equity 12,500 100.0% 100.0%",
+                ],
+            ]
+        )
+    )
+
+    result = run_one_pdf_pilot(
+        pilot_input=OnePdfPilotInput(
+            pdf_path=pdf_path,
+            plan_id="CA-ONT",
+            plan_period="FY2024",
+            effective_date="2024-06-30",
+            ingestion_date="2026-01-01",
+        ),
+        output_root=tmp_path / "outputs",
+        run_id="canadian-manager-table",
+    )
+
+    core_metrics = json.loads(Path(result["staging_core_metrics_json"]).read_text(encoding="utf-8"))
+    holding = next(
+        row
+        for row in core_metrics
+        if row["metric_family"] == "holding" and row["manager_name"] == "Maple Leaf Equity Partners"
+    )
+    assert holding["as_reported_value"] == 12_500.0
+    assert holding["as_reported_unit"] == "thousand_cad"
+    assert holding["normalized_value"] == 12_500_000.0
+    assert holding["normalized_unit"] == "cad"
+    assert holding["evidence_refs"] == ["p.1#table"]

@@ -1928,5 +1928,8 @@ def test_manager_table_rows_coexist_with_prefixed_positions_and_preserve_names()
         if row.get("metric_family") == "holding"
         and row.get("manager_name") == "Ardian Early Secondary Fund  VI"
     )
+    assert ardian_holding["as_reported_value"] == 33_551.0
+    assert ardian_holding["as_reported_unit"] == "thousand_usd"
     assert ardian_holding["normalized_value"] == 33_551_000.0
+    assert ardian_holding["normalized_unit"] == "usd"
     assert ardian_holding["evidence_refs"] == ["p.85#table"]
