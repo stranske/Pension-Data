@@ -363,6 +363,40 @@ def test_fixture_pipeline_fails_when_source_map_plan_id_is_not_in_registry(tmp_p
     assert "not present in registry seed" in ledger.failures[0].message
 
 
+def test_fixture_pipeline_fails_when_source_map_seed_host_identities_conflict(
+    tmp_path: Path,
+) -> None:
+    source_map_text = (FIXTURE_DIR / "source_map.csv").read_text(encoding="utf-8")
+    conflict_row = (
+        "CA-PERS,California Public Employees' Retirement System,TX-ERS,"
+        "https://reports.ca.gov/conflict-path,reports.ca.gov,annual_report,single_page,5,1,official,,,,\n"
+    )
+    source_map_path = tmp_path / "source_map_conflict.csv"
+    source_map_path.write_text(source_map_text + conflict_row, encoding="utf-8")
+
+    fixture_payload = _load_fixture_payload("foundation_fixture_success.json")
+    fixture_payload["source_map_seed"] = source_map_path.name
+    fixture_path = tmp_path / "fixture-source-map-identity-conflict.json"
+    fixture_path.write_text(json.dumps(fixture_payload, indent=2, sort_keys=True), encoding="utf-8")
+    (tmp_path / "registry_seed.csv").write_text(
+        (FIXTURE_DIR / "registry_seed.csv").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+
+    ledger, _artifact_paths = run_foundation_fixture_pipeline(
+        fixture_path=fixture_path,
+        output_root=tmp_path,
+        run_id="fixture-source-map-identity-conflict",
+        started_at="2026-03-02T00:00:00+00:00",
+        completed_at="2026-03-02T00:00:10+00:00",
+    )
+    assert ledger.status == "failed"
+    assert len(ledger.failures) == 1
+    assert ledger.failures[0].stage == "source_map"
+    assert ledger.failures[0].category == "source_map_breakage"
+    assert "conflicting expected_plan_identity" in ledger.failures[0].message
+
+
 @pytest.mark.parametrize(
     "align_row_expected_identity",
     [False, True],
