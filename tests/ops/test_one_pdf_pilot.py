@@ -1414,3 +1414,26 @@ def test_one_pdf_pilot_preserves_non_usd_currency_on_manager_table(tmp_path: Pat
     assert holding["normalized_value"] == 12_500_000.0
     assert holding["normalized_unit"] == "cad"
     assert holding["evidence_refs"] == ["p.1#table"]
+
+    coverage = json.loads(Path(result["coverage_summary_json"]).read_text(encoding="utf-8"))
+    assert coverage["has_required_funded_metrics"] is False
+    assert coverage["escalation_required"] is True
+    assert "funded_ratio" in coverage["missing_required_metrics"]
+
+
+def test_manager_table_detects_money_scale_after_spurious_row_like_line(tmp_path: Path) -> None:
+    pdf_bytes = _build_multipage_winansi_pdf(
+        [
+            [
+                "  Spurious Equity 1 100.0% 100.0%",
+                "Fair Value (in thousands of U.S. dollars)",
+                "  Real Manager Equity 187,958 50.0% 50.0%",
+            ],
+        ]
+    )
+    from pension_data.interop.manager_table import extract_manager_rows_from_bytes
+
+    rows = extract_manager_rows_from_bytes(pdf_bytes, 0)
+    real_row = next(row for row in rows if row.name == "Real Manager")
+    assert real_row.fair_value == 187_958.0
+    assert real_row.fair_value_unit == "thousand_usd"

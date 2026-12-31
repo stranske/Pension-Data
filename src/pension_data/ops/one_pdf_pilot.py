@@ -16,6 +16,7 @@ from pension_data.coverage.component_completeness import (
     build_component_coverage_report_from_manifest,
 )
 from pension_data.db.models.artifacts import RawArtifactRecord
+from pension_data.db.models.funded_actuarial import FUNDED_ACTUARIAL_REQUIRED_METRICS
 from pension_data.export.workspace_bundle import build_workspace_bundle, write_workspace_bundle
 from pension_data.extract.actuarial.metrics import RawFundedActuarialInput
 from pension_data.extract.persistence import (
@@ -416,6 +417,17 @@ def _coverage_summary(
     }
 
 
+def _parsed_any_required_funded_metric(
+    *,
+    missing_metrics: tuple[str, ...],
+    raw: RawFundedActuarialInput | None,
+) -> bool:
+    if raw is None:
+        return False
+    missing = set(missing_metrics)
+    return any(metric not in missing for metric in FUNDED_ACTUARIAL_REQUIRED_METRICS)
+
+
 def _extract_manager_rows_from_pdf(pdf_bytes: bytes) -> tuple[ManagerRow, ...]:
     """Discover manager-table pages dynamically and extract rows with page numbers."""
     rows: list[ManagerRow] = []
@@ -476,13 +488,28 @@ def run_one_pdf_pilot(
         )
     )
     manager_rows = _extract_manager_rows_from_pdf(pdf_bytes)
-    if (parser_result.raw is None and not manager_rows) or (
-        parser_result.missing_metrics and not manager_rows
-    ):
+    has_partial_funded = _parsed_any_required_funded_metric(
+        missing_metrics=parser_result.missing_metrics,
+        raw=parser_result.raw,
+    )
+    if not manager_rows and (parser_result.raw is None or parser_result.missing_metrics):
         missing = ", ".join(parser_result.missing_metrics) or "unknown"
         raise ValueError(
             f"Unable to parse required funded metrics from PDF. Missing metrics: {missing}. "
             "If this PDF is image-only, OCR fallback must be configured."
+        )
+    if not has_partial_funded and manager_rows:
+        missing_metrics = parser_result.missing_metrics or FUNDED_ACTUARIAL_REQUIRED_METRICS
+        extra_flags = (
+            ("missing_required_funded_metrics",)
+            if "missing_required_funded_metrics" not in parser_result.actionable_flags
+            else ()
+        )
+        parser_result = replace(
+            parser_result,
+            escalation_required=True,
+            missing_metrics=missing_metrics,
+            actionable_flags=(*parser_result.actionable_flags, *extra_flags),
         )
 
     if parser_result.raw is None:

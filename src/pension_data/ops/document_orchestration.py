@@ -538,10 +538,11 @@ def _build_manager_disclosure_inputs(
         as_reported_unit: UnitScale | None = None
         if manager_row.fair_value is not None:
             as_reported_market_value = manager_row.fair_value
-            as_reported_unit = manager_row.fair_value_unit or raw.default_money_unit_scale
-            market_value = normalize_money_to_usd(
-                manager_row.fair_value, unit_scale=as_reported_unit
-            )
+            as_reported_unit = manager_row.fair_value_unit
+            if as_reported_unit is not None:
+                market_value = normalize_money_to_usd(
+                    manager_row.fair_value, unit_scale=as_reported_unit
+                )
         evidence_refs = (f"p.{manager_row.page + 1}#table",) if manager_row.page >= 0 else ()
         disclosures.append(
             ManagerFundDisclosureInput(

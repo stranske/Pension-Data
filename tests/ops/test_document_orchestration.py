@@ -1933,3 +1933,56 @@ def test_manager_table_rows_coexist_with_prefixed_positions_and_preserve_names()
     assert ardian_holding["normalized_value"] == 33_551_000.0
     assert ardian_holding["normalized_unit"] == "usd"
     assert ardian_holding["evidence_refs"] == ["p.85#table"]
+
+
+def test_manager_table_row_without_unit_skips_silent_normalization() -> None:
+    from pension_data.interop.manager_table import ManagerRow
+
+    document = _job(
+        source_url="https://example.org/unitless-manager.pdf",
+        fetched_at="2026-03-03T00:00:00Z",
+        source_document_id="doc:unitless-manager",
+        content=b"doc-unitless-manager",
+    )
+
+    def _parser_with_unitless_fair_value(
+        item: SourceDocumentJobItem, artifact: object
+    ) -> RawFundedActuarialInput:
+        base = _parser(item, artifact)
+        return replace(
+            base,
+            default_money_unit_scale="usd",
+            manager_rows=(
+                ManagerRow(
+                    name="Mystery Manager",
+                    asset_class="Equity",
+                    page=0,
+                    fair_value=187_958.0,
+                    fair_value_unit=None,
+                ),
+            ),
+        )
+
+    ledger, _, artifacts = run_document_orchestration(
+        documents=[document],
+        parser=_parser_with_unitless_fair_value,
+        state=DocumentOrchestrationState(),
+        run_id="run-unitless-manager",
+    )
+
+    assert ledger.status == "success"
+    relationships = cast(
+        list[dict[str, object]], _artifact_rows(artifacts, "manager_relationship_rows")
+    )
+    assert any(row.get("manager_name") == "Mystery Manager" for row in relationships)
+    published = cast(list[dict[str, object]], _artifact_rows(artifacts, "published_rows"))
+    assert not any(
+        row.get("metric_family") == "holding" and row.get("manager_name") == "Mystery Manager"
+        for row in published
+    )
+
+    warnings = cast(list[dict[str, object]], _artifact_rows(artifacts, "extraction_warning_rows"))
+    assert any(
+        row.get("code") == "partial_disclosure" and row.get("manager_name") == "Mystery Manager"
+        for row in warnings
+    )

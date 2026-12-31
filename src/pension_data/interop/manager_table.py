@@ -63,17 +63,15 @@ def _parse_manager_line(line: str) -> tuple[str, str, float | None] | None:
 
 
 def _detect_page_money_scale(page_text: str) -> UnitScale | None:
-    header_lines: list[str] = []
     detected_scale: UnitScale | None = None
     for line in page_text.splitlines():
-        if _parse_manager_line(line) is not None:
+        scale = detect_heading_money_scale(line)
+        if scale is not None:
+            detected_scale = scale
             break
-        header_lines.append(line)
-        if detected_scale is None:
-            detected_scale = detect_heading_money_scale(line)
     if detected_scale is None:
         return None
-    currency = detect_currency("\n".join(header_lines), fallback="usd")
+    currency = detect_currency(page_text, fallback="usd")
     return replace_unit_scale_currency(detected_scale, currency=currency)
 
 
