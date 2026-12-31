@@ -231,11 +231,18 @@ _HEADING_COMMA_SCALE_TITLE_PREFIX_PATTERN = re.compile(
     r"(?:^(?:schedule|statement)\b|^\(|^note:\s*(?:all\s+)?dollars?\b)",
     re.IGNORECASE,
 )
+_HEADING_COMMA_SCALE_TITLE_SUFFIX_PATTERN = re.compile(
+    r"\b(?:summary|schedule|statement)\s*,?\s*$",
+    re.IGNORECASE,
+)
 
 
 def _heading_comma_scale_title_prefix(prefix: str) -> bool:
     """True when ``prefix`` looks like a table title before comma-led ``in <scale> (...)``."""
-    return _HEADING_COMMA_SCALE_TITLE_PREFIX_PATTERN.match(prefix.strip()) is not None
+    trimmed = prefix.strip()
+    if _HEADING_COMMA_SCALE_TITLE_PREFIX_PATTERN.match(trimmed) is not None:
+        return True
+    return _HEADING_COMMA_SCALE_TITLE_SUFFIX_PATTERN.search(trimmed) is not None
 
 
 def _heading_scale_narrative_prose(text: str) -> bool:

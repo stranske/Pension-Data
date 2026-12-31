@@ -647,6 +647,17 @@ def test_heading_money_scale_unlisted_parenthetical_comma_rule(
     assert page_scale == scale
 
 
+def test_heading_money_scale_actuarial_summary_comma_approx() -> None:
+    title = "Actuarial Valuation Summary, in thousands (approx)"
+    assert detect_heading_money_scale(title) == "thousand_usd"
+    scales = _page_line_money_scales(["(in millions)", title, "AVA $510,000", "AVA $520,000"])
+    assert scales[2] == scales[3] == "thousand_usd"
+    trustees = (
+        "The trustees estimated future payments, in billions (the estimate remains preliminary)."
+    )
+    assert detect_heading_money_scale(trustees) is None
+
+
 def test_extract_money_unit_context_keeps_leading_declaration_before_comma_metric() -> None:
     # #1211: comma-separated segment mixes heading clause with a funded-ratio metric.
     assert (
