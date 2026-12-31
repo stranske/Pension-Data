@@ -192,6 +192,35 @@ def test_schema_findings_keep_distinct_missing_field_messages() -> None:
     assert "required field 'parser_version' is missing or empty" in schema_messages
 
 
+def test_inconsistent_funded_ratio_routes_aal_and_ava_to_review_not_auto_accept() -> None:
+    rows = _complete_rows()
+    rows = [
+        (
+            replace(row, normalized_value=400_000_000.0, as_reported_value=400_000_000.0)
+            if row.metric_name == "ava_usd"
+            else row
+        )
+        for row in rows
+    ]
+    result = validate_parser_outputs(rows=rows)
+
+    assert any(finding.code == "funded_ratio_inconsistent" for finding in result.findings)
+    decisions_by_metric = {
+        decision.metric_name: decision for decision in result.confidence_decisions
+    }
+    queued_by_metric = {row.metric_name: row for row in result.review_queue_rows}
+    for metric_name in ("aal_usd", "ava_usd", "funded_ratio"):
+        decision = decisions_by_metric[metric_name]
+        assert decision.routing_outcome == "high_priority_review"
+        assert decision.routing_outcome != "auto_accept"
+        assert metric_name in queued_by_metric
+        assert queued_by_metric[metric_name].priority == "high"
+    assert not any(
+        anomaly.incident_class_id == "parser_low_confidence_output" for anomaly in result.anomalies
+    )
+    assert all("implied funded ratio" in anomaly.reason for anomaly in result.anomalies)
+
+
 def test_empty_rows_queue_uses_recent_timestamp() -> None:
     result = validate_parser_outputs(rows=())
 
