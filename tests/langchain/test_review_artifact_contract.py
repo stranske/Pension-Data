@@ -543,6 +543,11 @@ def test_multi_source_plan_period_findings_are_unambiguous(tmp_path: Path) -> No
     ]
     assert ca_2024["citations"] == forward["source_artifact_ids"]
 
+    tx_2024 = findings_by_id["finding:TX-ERS:FY2024:extraction-readiness"]
+    assert tx_2024["value"] == 0.0
+    assert tx_2024["severity"] == "warning"
+    assert any("non_official_only" in ref for ref in tx_2024["provenance_refs"])
+
     compare = next(a for a in forward["langchain_actions"] if a["action"] == "compare")
     assert len(set(compare["finding_ids"])) == 2
 
@@ -581,6 +586,95 @@ def test_multi_source_plan_period_without_official_ready_source_is_warning(
     assert any("official_source_unresolved" in ref for ref in finding["provenance_refs"])
     assert any("stale_period" in ref for ref in finding["provenance_refs"])
     assert [action["action"] for action in artifact["langchain_actions"]] == ["explain"]
+
+
+@pytest.mark.parametrize(
+    ("row_suffix", "blocker_token"),
+    [
+        (
+            "not_found,high-confidence-third-party,,official_source_unresolved,true,blocked_source",
+            "official_source_unresolved",
+        ),
+        (
+            "available_official,official,wrong_plan,wrong_plan,true,blocked_quality",
+            "wrong_plan",
+        ),
+        (
+            "available_official,official,stale_period,stale_period,true,blocked_quality",
+            "stale_period",
+        ),
+        (
+            "available_non_official_only,high-confidence-third-party,non_official_only,"
+            "non_official_only,true,blocked_source",
+            "non_official_only",
+        ),
+    ],
+    ids=["blocked_source", "wrong_plan", "stale_period", "non_official_only"],
+)
+def test_standalone_readiness_csv_rejects_contradictory_ready_flags(
+    tmp_path: Path,
+    row_suffix: str,
+    blocker_token: str,
+) -> None:
+    row = f"CA-PERS,FY2024,state,public,{row_suffix}"
+    with pytest.warns(RuntimeWarning, match="CA-PERS FY2024"):
+        artifact = _build_from_rows(tmp_path, (row,))
+    finding = artifact["findings"][0]
+    assert finding["value"] == 0.0
+    assert finding["severity"] == "warning"
+    assert any(blocker_token in ref for ref in finding["provenance_refs"])
+
+
+def test_standalone_readiness_csv_official_resolution_alone_contradicts_ready_flag(
+    tmp_path: Path,
+) -> None:
+    contract_path, readiness_path = _write_real_sources(tmp_path)
+    readiness_path.write_text(
+        "plan_id,plan_period,is_extraction_ready,official_resolution_state\n"
+        "TX-ERS,FY2024,true,available_non_official_only\n",
+        encoding="utf-8",
+    )
+    with pytest.warns(RuntimeWarning, match="non_official_only"):
+        artifact = build_extraction_quality_dashboard_artifact(
+            persistence_contract_path=contract_path,
+            readiness_csv_path=readiness_path,
+        )
+    finding = artifact["findings"][0]
+    assert finding["value"] == 0.0
+    assert finding["severity"] == "warning"
+
+
+def test_standalone_readiness_csv_third_party_tier_contradicts_ready_flag(
+    tmp_path: Path,
+) -> None:
+    with pytest.warns(RuntimeWarning, match="authority_resolution_mismatch"):
+        artifact = _build_from_rows(
+            tmp_path,
+            (
+                "CA-PERS,FY2024,state,public,available_official,"
+                "high-confidence-third-party,,,true,ready",
+            ),
+        )
+    finding = artifact["findings"][0]
+    assert finding["value"] == 0.0
+    assert finding["severity"] == "warning"
+
+
+def test_standalone_readiness_csv_legacy_three_column_rows_still_accept_ready(
+    tmp_path: Path,
+) -> None:
+    contract_path, readiness_path = _write_real_sources(tmp_path)
+    readiness_path.write_text(
+        "plan_id,plan_period,is_extraction_ready\nOR-PERS,FY2024,true\n",
+        encoding="utf-8",
+    )
+    artifact = build_extraction_quality_dashboard_artifact(
+        persistence_contract_path=contract_path,
+        readiness_csv_path=readiness_path,
+    )
+    finding = artifact["findings"][0]
+    assert finding["value"] == 1.0
+    assert finding["severity"] == "info"
 
 
 def test_validator_rejects_duplicate_finding_ids() -> None:

@@ -17,6 +17,7 @@ from pension_data.coverage.readiness import (
     load_readiness_run_binding,
     readiness_run_binding_path_for_csv,
 )
+from pension_data.sources.schema import is_official_source_authority_tier
 
 REVIEWABLE_FINDINGS_SCHEMA_VERSION = 1
 REVIEWABLE_FINDINGS_ARTIFACT_TYPE = "pension_data.reviewable_findings"
@@ -519,6 +520,99 @@ def _readiness_row_is_official_ready(row: Mapping[str, str]) -> bool:
     }
 
 
+_READINESS_BLOCKED_STATES = frozenset({"blocked_source", "blocked_quality"})
+_READINESS_BLOCKER_MISMATCH_REASONS = frozenset({"wrong_plan", "stale_period", "non_official_only"})
+_READINESS_BLOCKED_OFFICIAL_RESOLUTION = frozenset(
+    {"not_found", "available_non_official_only", "unresolved"}
+)
+
+
+def _readiness_row_derived_blocker(row: Mapping[str, str]) -> str:
+    """Return operator-facing blocker text aligned with coverage.readiness derivation."""
+    mismatch = (row.get("mismatch_reason") or "").strip().lower()
+    if mismatch in _READINESS_BLOCKER_MISMATCH_REASONS:
+        return mismatch
+    resolution = (row.get("official_resolution_state") or "").strip().lower()
+    if resolution == "available_non_official_only":
+        return "non_official_only"
+    if resolution == "not_found":
+        return "official_source_unresolved"
+    blocker = (row.get("extraction_blocker_reason") or "").strip()
+    if blocker:
+        return blocker
+    if mismatch == "non_official_only":
+        return "non_official_only"
+    if resolution in _READINESS_BLOCKED_OFFICIAL_RESOLUTION:
+        return (
+            "non_official_only"
+            if resolution == "available_non_official_only"
+            else ("official_source_unresolved")
+        )
+    tier = (row.get("source_authority_tier") or "").strip()
+    if tier and not is_official_source_authority_tier(tier):
+        return "authority_resolution_mismatch"
+    return ""
+
+
+def _readiness_row_ready_flag_contradicts_context(row: Mapping[str, str]) -> bool:
+    """True when is_extraction_ready=true disagrees with authority, blocker, or state columns."""
+    if not _readiness_row_is_ready(row) or not _readiness_has_source_context(row):
+        return False
+    readiness_state = (row.get("readiness_state") or "").strip().lower()
+    if readiness_state in _READINESS_BLOCKED_STATES:
+        return True
+    mismatch = (row.get("mismatch_reason") or "").strip().lower()
+    if mismatch in _READINESS_BLOCKER_MISMATCH_REASONS:
+        return True
+    resolution = (row.get("official_resolution_state") or "").strip().lower()
+    if resolution in _READINESS_BLOCKED_OFFICIAL_RESOLUTION:
+        return True
+    if (row.get("extraction_blocker_reason") or "").strip():
+        return True
+    tier = (row.get("source_authority_tier") or "").strip()
+    return bool(tier and not is_official_source_authority_tier(tier))
+
+
+def _readiness_row_counts_for_all_ready(
+    row: Mapping[str, str],
+    *,
+    plan_id: str,
+    plan_period: str,
+) -> bool:
+    if not _readiness_row_is_ready(row):
+        return False
+    if _readiness_row_ready_flag_contradicts_context(row):
+        blocker = _readiness_row_derived_blocker(row) or "readiness_context_mismatch"
+        warnings.warn(
+            f"readiness CSV row for {plan_id} {plan_period} sets is_extraction_ready=true "
+            f"but source context indicates blocked ({blocker}); treating row as not ready",
+            RuntimeWarning,
+            stacklevel=4,
+        )
+        return False
+    return True
+
+
+def _readiness_row_counts_for_official_ready(
+    row: Mapping[str, str],
+    *,
+    plan_id: str,
+    plan_period: str,
+) -> bool:
+    if not _readiness_row_is_official_ready(row):
+        return False
+    if _readiness_row_ready_flag_contradicts_context(row):
+        blocker = _readiness_row_derived_blocker(row) or "readiness_context_mismatch"
+        warnings.warn(
+            f"readiness CSV row for {plan_id} {plan_period} sets is_extraction_ready=true "
+            f"but source context indicates blocked ({blocker}); row cannot vote official ready",
+            RuntimeWarning,
+            stacklevel=4,
+        )
+        return False
+    return True
+
+
 def _readiness_has_source_context(row: Mapping[str, str]) -> bool:
     return any(
         (row.get(column) or "").strip()
@@ -527,6 +621,7 @@ def _readiness_has_source_context(row: Mapping[str, str]) -> bool:
             "readiness_state",
             "extraction_blocker_reason",
             "mismatch_reason",
+            "official_resolution_state",
         )
     )
 
@@ -559,8 +654,14 @@ def _finding_from_readiness_rows(
     readiness_path: Path,
 ) -> dict[str, Any]:
     """Aggregate source rows for one plan-period into a single deterministic finding."""
-    all_ready = all(_readiness_row_is_ready(row) for row in rows)
-    has_official_ready = any(_readiness_row_is_official_ready(row) for row in rows)
+    all_ready = all(
+        _readiness_row_counts_for_all_ready(row, plan_id=plan_id, plan_period=plan_period)
+        for row in rows
+    )
+    has_official_ready = any(
+        _readiness_row_counts_for_official_ready(row, plan_id=plan_id, plan_period=plan_period)
+        for row in rows
+    )
     is_ready = all_ready or has_official_ready
 
     provenance_refs = [f"{readiness_path.as_posix()}#{plan_id}:{plan_period}"]
