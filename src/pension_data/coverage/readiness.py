@@ -94,6 +94,7 @@ def _select_resolution_record(records: list[SourceMapRecord]) -> SourceMapRecord
             _RESOLUTION_PRIORITY[row.official_resolution_state],
             is_official_source_authority_tier(row.source_authority_tier),
             not _authority_resolution_consistency_errors(row),
+            derive_readiness_state(row) == "ready",
             row.source_url,
         ),
         reverse=True,
