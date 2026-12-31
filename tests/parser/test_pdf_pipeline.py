@@ -13,7 +13,10 @@ import pytest
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
-from pension_data.extract.actuarial.metrics import extract_funded_and_actuarial_metrics
+from pension_data.extract.actuarial.metrics import (
+    RawFundedActuarialInput,
+    extract_funded_and_actuarial_metrics,
+)
 from pension_data.parser.doc_lineage_backend import DocLineagePages
 from pension_data.parser.hybrid_backend import (
     BackendMetricValue,
@@ -32,8 +35,16 @@ from pension_data.parser.pdf_pipeline import (
     _rejoin_split_label_value_lines,
     parse_pdf_to_funded_input,
 )
+from pension_data.quality.parser_output_validation import validate_parser_outputs
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "calpers_fy2024_excerpt.pdf"
+OKFPRS_ACFR_PDF = (
+    Path(__file__).parents[1]
+    / "fixtures"
+    / "public_corpus"
+    / "okfprs"
+    / "2024-Combined-ACFR-OKFF.pdf"
+)
 
 
 def _base_input(*, pdf_bytes: bytes) -> PDFParserInput:
@@ -71,6 +82,230 @@ def test_real_pension_pdf_fixture_parses_end_to_end_into_extraction_ready_input(
     assert len(facts) == 7
     assert all("%pdf" not in block.lower() for block in parser_result.raw.text_blocks)
     assert all("startxref" not in block.lower() for block in parser_result.raw.text_blocks)
+
+
+def _okfprs_fy2024_combined_acfr_parser_result() -> PDFParserResult:
+    assert OKFPRS_ACFR_PDF.is_file(), f"missing corpus fixture: {OKFPRS_ACFR_PDF}"
+    return parse_pdf_to_funded_input(
+        PDFParserInput(
+            source_document_id="doc:okfprs:2024:acfr",
+            source_url="file://fixtures/public_corpus/okfprs/2024-Combined-ACFR-OKFF.pdf",
+            effective_date="2024-06-30",
+            ingestion_date="2026-12-31",
+            default_money_unit_scale="usd",
+            pdf_bytes=OKFPRS_ACFR_PDF.read_bytes(),
+            parser_backend="legacy",
+            plan_period="FY2024",
+        )
+    )
+
+
+def test_okfprs_fy2024_combined_acfr_pdf_parses_end_to_end() -> None:
+    parser_result = _okfprs_fy2024_combined_acfr_parser_result()
+    assert parser_result.stage_name == "table_primary"
+    assert parser_result.raw is not None
+
+
+def test_okfprs_fy2024_combined_acfr_pdf_aal_ava_funded_ratio_discount_rate() -> None:
+    """Regression for issue #1224 / parser d001613c: page-95 FY2024 table dollars, not % Change cells."""
+    parser_result = _okfprs_fy2024_combined_acfr_parser_result()
+    assert parser_result.raw is not None
+    facts, _ = extract_funded_and_actuarial_metrics(
+        plan_id="OKFPRS",
+        plan_period="FY2024",
+        raw=parser_result.raw,
+    )
+    by_metric = {fact.metric_name: fact for fact in facts}
+    aal = by_metric["aal_usd"].normalized_value
+    ava = by_metric["ava_usd"].normalized_value
+    assert aal == pytest.approx(4_694_324_677.0)
+    assert ava == pytest.approx(3_367_100_343.0)
+    # d001613c wrongly took Unfunded AAL dollars or adjacent % Change cells.
+    assert aal != pytest.approx(1_327_224_334.0)
+    assert aal != pytest.approx(10_130_000.0)
+    assert ava != pytest.approx(4_510_000.0)
+    assert by_metric["funded_ratio"].normalized_value == pytest.approx(0.717)
+    assert by_metric["discount_rate"].normalized_value == pytest.approx(0.075)
+    assert by_metric["discount_rate"].normalized_value != pytest.approx(0.0535)
+
+
+def test_okfprs_fy2024_consistent_aal_ava_funded_ratio_not_auto_accept_blocked() -> None:
+    """Consistent OKFPRS FY2024 triple should not land funded metrics in review for inconsistency."""
+    parser_result = _okfprs_fy2024_combined_acfr_parser_result()
+    assert parser_result.raw is not None
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="OKFPRS",
+        plan_period="FY2024",
+        raw=parser_result.raw,
+    )
+    validation = validate_parser_outputs(rows=facts, diagnostics=diagnostics)
+    assert not any(finding.code == "funded_ratio_inconsistent" for finding in validation.findings)
+    funded_metrics = {"aal_usd", "ava_usd", "funded_ratio"}
+    assert not any(row.metric_name in funded_metrics for row in validation.review_queue_rows)
+
+
+def test_inconsistent_aal_ava_funded_ratio_routes_funded_metrics_to_review() -> None:
+    """AVA/AAL disagreeing with reported funded ratio must queue funded metrics, not auto-accept."""
+    raw = RawFundedActuarialInput(
+        source_document_id="doc:test:inconsistent-funded",
+        source_url="file://test",
+        effective_date="2024-06-30",
+        ingestion_date="2026-12-31",
+        default_money_unit_scale="usd",
+        text_blocks=(),
+        table_rows=(
+            {
+                "label": "Actuarial Accrued Liability (AAL)",
+                "value": "4694324677",
+                "evidence_ref": "p.95#table",
+            },
+            {
+                "label": "Actuarial Value of Assets (AVA)",
+                "value": "3000000000",
+                "evidence_ref": "p.95#table",
+            },
+            {
+                "label": "Funded ratio",
+                "value": "71.7%",
+                "evidence_ref": "p.95#table",
+            },
+        ),
+    )
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="TEST",
+        plan_period="FY2024",
+        raw=raw,
+    )
+    validation = validate_parser_outputs(rows=facts, diagnostics=diagnostics)
+    assert any(finding.code == "funded_ratio_inconsistent" for finding in validation.findings)
+    decisions_by_metric = {
+        decision.metric_name: decision for decision in validation.confidence_decisions
+    }
+    queued_metrics = {row.metric_name for row in validation.review_queue_rows}
+    for metric_name in ("aal_usd", "ava_usd", "funded_ratio"):
+        assert decisions_by_metric[metric_name].routing_outcome == "high_priority_review"
+        assert decisions_by_metric[metric_name].routing_outcome != "auto_accept"
+        assert metric_name in queued_metrics
+
+
+# deliberate-break: test=tests/parser/test_pdf_pipeline.py::test_unfunded_label_never_populates_aal_usd test-file=tests/parser/test_pdf_pipeline.py break-file=src/pension_data/extract/actuarial/metrics.py
+@pytest.mark.parametrize(
+    "unfunded_label",
+    (
+        "Unfunded Actuarial Accrued Liability",
+        "Unfunded AAL",
+        "Actuarial accrued liability — unfunded",
+    ),
+)
+@pytest.mark.parametrize("via_text_block", (False, True))
+def test_unfunded_label_never_populates_aal_usd(
+    unfunded_label: str,
+    via_text_block: bool,
+) -> None:
+    unfunded_value = "1327224334"
+    if via_text_block:
+        raw = RawFundedActuarialInput(
+            source_document_id="doc:test",
+            source_url="file://test",
+            effective_date="2024-06-30",
+            ingestion_date="2026-12-31",
+            default_money_unit_scale="usd",
+            text_blocks=(f"{unfunded_label} ${unfunded_value}",),
+            table_rows=(),
+        )
+    else:
+        raw = RawFundedActuarialInput(
+            source_document_id="doc:test",
+            source_url="file://test",
+            effective_date="2024-06-30",
+            ingestion_date="2026-12-31",
+            default_money_unit_scale="usd",
+            text_blocks=(),
+            table_rows=(
+                {
+                    "label": unfunded_label,
+                    "value": unfunded_value,
+                    "evidence_ref": "p.96#table",
+                },
+            ),
+        )
+    facts, _ = extract_funded_and_actuarial_metrics(
+        plan_id="TEST",
+        plan_period="FY2024",
+        raw=raw,
+    )
+    assert "aal_usd" not in {fact.metric_name for fact in facts}
+
+
+@pytest.mark.parametrize(
+    "text_block",
+    (
+        (
+            "Actuarial accrued liability was $4,694,324,677 and the unfunded actuarial "
+            "accrued liability was $1,327,224,334."
+        ),
+        (
+            "The unfunded actuarial accrued liability was $1,327,224,334. "
+            "Actuarial accrued liability was $4,694,324,677."
+        ),
+    ),
+)
+def test_mixed_funded_unfunded_aal_sentences_in_one_block_select_funded_aal(
+    text_block: str,
+) -> None:
+    raw = RawFundedActuarialInput(
+        source_document_id="doc:test:mixed-aal",
+        source_url="file://test",
+        effective_date="2024-06-30",
+        ingestion_date="2026-12-31",
+        default_money_unit_scale="usd",
+        text_blocks=(text_block,),
+        table_rows=(),
+    )
+    facts, _ = extract_funded_and_actuarial_metrics(
+        plan_id="TEST",
+        plan_period="FY2024",
+        raw=raw,
+    )
+    aal = next(fact for fact in facts if fact.metric_name == "aal_usd")
+    assert aal.normalized_value == pytest.approx(4_694_324_677.0)
+    assert aal.normalized_value != pytest.approx(1_327_224_334.0)
+
+
+def test_deliberate_break_disabled_unfunded_guard_maps_unfunded_row_to_aal_usd(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Simulates removing the unfunded AAL exclusion; ``test_unfunded_label_never_populates_aal_usd`` fails."""
+    import pension_data.extract.actuarial.metrics as metrics_module
+
+    monkeypatch.setattr(
+        metrics_module,
+        "_aal_alias_match_disallowed",
+        lambda *, label: False,
+    )
+    raw = RawFundedActuarialInput(
+        source_document_id="doc:test",
+        source_url="file://test",
+        effective_date="2024-06-30",
+        ingestion_date="2026-12-31",
+        default_money_unit_scale="usd",
+        text_blocks=(),
+        table_rows=(
+            {
+                "label": "Unfunded AAL",
+                "value": "1327224334",
+                "evidence_ref": "p.96#table",
+            },
+        ),
+    )
+    facts, _ = extract_funded_and_actuarial_metrics(
+        plan_id="TEST",
+        plan_period="FY2024",
+        raw=raw,
+    )
+    aal = next((fact for fact in facts if fact.metric_name == "aal_usd"), None)
+    assert aal is not None
+    assert aal.normalized_value == pytest.approx(1_327_224_334.0)
 
 
 def test_hybrid_docling_routes_complex_multi_year_table_from_pipeline() -> None:
@@ -251,7 +486,7 @@ def test_table_primary_emits_normalized_metric_row_contract() -> None:
     assert parser_result.raw.table_rows
     assert len(parser_result.raw.table_rows) >= 7
     assert all(
-        set(row) == {"label", "value", "evidence_ref"} for row in parser_result.raw.table_rows
+        {"label", "value", "evidence_ref"} <= set(row) for row in parser_result.raw.table_rows
     )
     assert all(row["evidence_ref"].startswith("p.1#table") for row in parser_result.raw.table_rows)
 

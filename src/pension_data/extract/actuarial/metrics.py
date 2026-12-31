@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Literal, cast, get_args
 
@@ -66,8 +66,9 @@ _UNIT_SCALES: frozenset[str] = frozenset(get_args(UnitScale))
 
 PARSER_VERSION = "funded_actuarial_v1"
 _VALUE_TOLERANCE = 1e-9
-_YEAR_KEY_PATTERN = re.compile(r"(?:19|20)\d{2}")
+_YEAR_KEY_PATTERN = re.compile(r"^(?:19|20)\d{2}$")
 _YEAR_TOKEN_PATTERN = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
+_TABLE_CHANGE_COLUMN_KEY_PATTERN = re.compile(r"(?i)^%?\s*change|change\s*%?$")
 _VALUE_TRAILING_UNIT_PATTERN = re.compile(
     r"(?:\s*(?:in\s+)?(?:thousands?|millions?|billions?|bn|mm|k)\b"
     r"|\s+in\s+000(?:'?s)?(?![\w]|[,.]\d)"
@@ -120,10 +121,15 @@ class _CandidateMetric:
     confidence: float
     evidence_ref: str
     money_scale_source: MoneyScaleSource | None = None
+    match_context: str = ""
 
 
 def _extract_numeric_and_window_after_alias(
-    *, text: str, aliases: tuple[str, ...], metric_kind: ParserMetricKind
+    *,
+    text: str,
+    aliases: tuple[str, ...],
+    metric_kind: ParserMetricKind,
+    clause_allowed: Callable[[str], bool] | None = None,
 ) -> tuple[float, str, str] | None:
     lowered = text.lower()
     candidates: list[tuple[int, float, str, str]] = []
@@ -149,6 +155,9 @@ def _extract_numeric_and_window_after_alias(
                 for boundary in re.finditer(r"(?<!\b[A-Za-z])[.;!?](?:\s|$)", prefix):
                     sentence_start = boundary.end()
                 clause = text[sentence_start : search_start + len(local_span)].strip()
+                if clause_allowed is not None and not clause_allowed(clause):
+                    start_index = match_index + len(alias)
+                    continue
                 candidates.append((search_start, value, local_span, clause))
             start_index = match_index + len(alias)
 
@@ -395,8 +404,14 @@ def _find_candidate_in_text(
     lowered = text.lower()
     if not any(alias in lowered for alias in aliases):
         return None
+    clause_allowed: Callable[[str], bool] | None = (
+        _aal_clause_allowed if metric_name == "aal_usd" else None
+    )
     matched = _extract_numeric_and_window_after_alias(
-        text=text, aliases=aliases, metric_kind=metric_kind
+        text=text,
+        aliases=aliases,
+        metric_kind=metric_kind,
+        clause_allowed=clause_allowed,
     )
     if matched is None:
         return None
@@ -420,6 +435,7 @@ def _find_candidate_in_text(
         confidence=0.84,
         evidence_ref=evidence_ref,
         money_scale_source=scale_source,
+        match_context=sentence,
     )
 
 
@@ -434,22 +450,69 @@ def extract_plan_period_year(plan_period: str | None) -> str | None:
 
 
 def _select_table_row_value(row: dict[str, str], *, target_year: str | None) -> str:
-    year_keys_in_row = {key.strip() for key in row if _YEAR_KEY_PATTERN.fullmatch(key.strip())}
+    year_keys_in_row = {
+        key.strip()
+        for key in row
+        if _YEAR_KEY_PATTERN.fullmatch(key.strip())
+        and not _TABLE_CHANGE_COLUMN_KEY_PATTERN.fullmatch(key.strip())
+    }
     year_values = {
         key.strip(): raw_value.strip()
         for key, raw_value in row.items()
-        if _YEAR_KEY_PATTERN.fullmatch(key.strip()) and raw_value.strip()
+        if _YEAR_KEY_PATTERN.fullmatch(key.strip())
+        and not _TABLE_CHANGE_COLUMN_KEY_PATTERN.fullmatch(key.strip())
+        and raw_value.strip()
     }
     if year_keys_in_row or year_values:
+        ordered_years = sorted(year_values, key=int, reverse=True)
         if target_year is not None:
             if target_year in year_keys_in_row:
                 return year_values.get(target_year, "")
-            if year_values:
-                return year_values[max(year_values, key=int)]
+            if ordered_years:
+                return year_values[ordered_years[0]]
             return row.get("value", "").strip()
-        if year_values:
-            return year_values[max(year_values, key=int)]
+        if ordered_years:
+            return year_values[ordered_years[0]]
     return row.get("value", "").strip()
+
+
+def _aal_alias_match_disallowed(*, label: str) -> bool:
+    return "unfunded" in label
+
+
+def _aal_clause_allowed(clause: str) -> bool:
+    return not _aal_alias_match_disallowed(label=clause.lower())
+
+
+def _discount_rate_rank_context(candidate: _CandidateMetric) -> str:
+    if candidate.extraction_method == "table_lookup":
+        context = candidate.match_context
+        return context.split("|", 1)[0].strip()
+    return candidate.match_context
+
+
+def _evidence_ref_page_sort_key(evidence_ref: str) -> tuple[int, str]:
+    page_match = re.search(r"^p\.(\d+)", evidence_ref.strip())
+    page_number = int(page_match.group(1)) if page_match is not None else 0
+    return (page_number, evidence_ref)
+
+
+def _discount_rate_candidate_rank(
+    candidate: _CandidateMetric,
+) -> tuple[int, float, tuple[int, str]]:
+    """Lower sort key ranks earlier (preferred)."""
+    lowered = _discount_rate_rank_context(candidate).lower()
+    if "ldrom" in lowered:
+        rank = 2
+    elif "gasb" in lowered or "funding" in lowered:
+        rank = 0
+    else:
+        rank = 1
+    return (
+        rank,
+        -candidate.confidence,
+        _evidence_ref_page_sort_key(candidate.evidence_ref),
+    )
 
 
 def _find_candidate_in_table_row(
@@ -468,6 +531,8 @@ def _find_candidate_in_table_row(
         return None
     if not any(alias in label for alias in aliases):
         return None
+    if metric_name == "aal_usd" and _aal_alias_match_disallowed(label=label):
+        return None
     value_text = _select_table_row_value(row, target_year=target_year)
     if not value_text:
         return None
@@ -475,6 +540,10 @@ def _find_candidate_in_table_row(
     numeric = parse_value(value_text)
     if numeric is None:
         return None
+    match_context = row.get("match_context", label).strip() or label
+    label_money_scale = _table_row_label_money_scale(match_context) or _table_row_label_money_scale(
+        label
+    )
     heading_money_scale = (
         _coerce_unit_scale(row.get(TABLE_ROW_MONEY_SCALE_KEY)) or document_heading_money_scale
     )
@@ -485,8 +554,8 @@ def _find_candidate_in_table_row(
         fallback_money_scale=fallback_money_scale,
         heading_money_scale=heading_money_scale,
         unit_context=unit_context,
-        row_context=label,
-        row_label_money_scale=_table_row_label_money_scale(label),
+        row_context=match_context,
+        row_label_money_scale=label_money_scale,
     )
     evidence_ref = table_evidence_ref(row.get("evidence_ref"))
     return _CandidateMetric(
@@ -499,6 +568,7 @@ def _find_candidate_in_table_row(
         confidence=0.93,
         evidence_ref=evidence_ref,
         money_scale_source=scale_source,
+        match_context=match_context,
     )
 
 
@@ -543,15 +613,18 @@ def _resolve_candidates(
             )
         )
 
-    chosen = sorted(
-        candidates,
-        key=lambda item: (
-            item.confidence,
-            item.extraction_method == "table_lookup",
-            item.evidence_ref,
-        ),
-        reverse=True,
-    )[0]
+    if metric_name == "discount_rate":
+        chosen = sorted(candidates, key=_discount_rate_candidate_rank)[0]
+    else:
+        chosen = sorted(
+            candidates,
+            key=lambda item: (
+                item.confidence,
+                item.extraction_method == "table_lookup",
+                item.evidence_ref,
+            ),
+            reverse=True,
+        )[0]
     return chosen, diagnostics
 
 

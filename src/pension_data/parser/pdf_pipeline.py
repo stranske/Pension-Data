@@ -45,7 +45,8 @@ _PAGE_FOOTER_LINE_PATTERN = re.compile(r"(?i)^page\s+\d{1,4}\s*$")
 _TABLE_SPLIT_PATTERN = re.compile(r"\s{2,}|\|")
 _NON_PRINTABLE_PATTERN = re.compile(r"[^\x20-\x7E€£]")
 _VALUE_TOKEN_PATTERN = re.compile(
-    r"[-+]?(?:(?:cad|eur|gbp|usd)\s+|(?:c\$|us\$|\$|€|£)\s*)?\d[\d,]*(?:\.\d+)?%?",
+    r"[-+]?(?:(?:cad|eur|gbp|usd)\s+|(?:c\$|us\$|\$|€|£)\s*)?\d[\d,]*(?:\.\d+)?%?"
+    r"(?:\s*(?:c\$|us\$|\$|€|£))?",
     re.IGNORECASE,
 )
 _LEADING_MONEY_UNIT_ANNOTATION_PATTERN = re.compile(
@@ -101,6 +102,9 @@ _LABEL_EMBEDDED_VALUE_PATTERN = re.compile(
     r"(?:(?:c\$|us\$|\$|€|£)\s*\d|\d\s*%|\b(?:19|20)\d{2}\s*[:,]\s*\d)",
     re.IGNORECASE,
 )
+_METRIC_LABEL_TRAILING_TABLE_VALUE_PATTERN = re.compile(
+    r"\d{1,3}(?:,\d{3})+(?:\.\d+)?\s*(?:\$)?\s*$",
+)
 _TABLE_VALUE_CELL_PATTERN = re.compile(
     r"^\s*"
     r"(?:\(\s*)?"
@@ -112,6 +116,7 @@ _TABLE_VALUE_CELL_PATTERN = re.compile(
     r"(?:\s*%)?"
     r"(?:\s*(?:million|billion|thousand|mn|bn|mm|m|b|k|percent|pct))?"
     r"(?:\s*(?:usd|cad|eur|gbp))?"
+    r"(?:\s*(?:c\$|us\$|\$|€|£))?"
     r"(?:\s*\))?"
     r"(?:\s*(?:\([a-z0-9]{1,3}\)|[*†‡]+))?"
     r"\s*$",
@@ -461,7 +466,10 @@ def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
     if _looks_like_prose_line(line):
         return None
 
+    lowered_line = line.lower()
     for hint, pattern in _METRIC_HINT_PATTERNS:
+        if hint in {"aal", "actuarial accrued liability"} and "unfunded" in lowered_line:
+            continue
         hint_match = pattern.search(line)
         if hint_match is None:
             continue
@@ -1513,11 +1521,71 @@ def _page_line_money_scales(lines: Sequence[str]) -> list[UnitScale | None]:
     return scales
 
 
+_YEAR_IN_TOKEN_PATTERN = re.compile(r"\b((?:19|20)\d{2})\b")
+
+
 def _parse_year_header_token(token: str) -> str | None:
-    match = _YEAR_HEADER_PATTERN.fullmatch(token.strip())
+    stripped = token.strip().rstrip(",")
+    match = _YEAR_HEADER_PATTERN.fullmatch(stripped)
     if match is None:
         return None
     return match.group("year")
+
+
+_MONTH_NAME_YEAR_HEADER_PATTERN = re.compile(
+    r"(?i)\b(?:january|february|march|april|may|june|july|august|september|october|"
+    r"november|december)\b"
+)
+
+
+def _extract_year_header_tokens_from_line(line: str) -> tuple[str, ...] | None:
+    """Extract ordered fiscal years from date-style headers such as ``July 1, 2024 July 1, 2023``."""
+    collapsed = _coerce_printable(line).strip()
+    if not collapsed:
+        return None
+    first_word = collapsed.split(maxsplit=1)[0]
+    if _looks_like_metric_label(collapsed) or _looks_like_metric_label(first_word):
+        return None
+
+    year_column_count = _year_header_column_count(collapsed)
+    if year_column_count is not None:
+        tokens = re.sub(r"(?i)\bfy\s+", "FY", collapsed.replace("|", " ")).split()
+        is_year = [_parse_year_header_token(token) is not None for token in tokens]
+        first_year = is_year.index(True)
+        years = tuple(
+            year
+            for token in tokens[first_year:]
+            if (year := _parse_year_header_token(token)) is not None
+        )
+        if len(years) >= 2 and len(set(years)) == len(years):
+            return years
+        return None
+
+    if "% change" not in collapsed.lower():
+        return None
+    if _MONTH_NAME_YEAR_HEADER_PATTERN.search(collapsed) is None:
+        return None
+    tokens = collapsed.replace("|", " ").split()
+    parsed_years = [
+        year for token in tokens if (year := _parse_year_header_token(token)) is not None
+    ]
+    if len(parsed_years) < 2 or len(set(parsed_years)) != len(parsed_years):
+        return None
+    return tuple(parsed_years)
+
+
+def _metric_label_embeds_table_value(label: str) -> bool:
+    return _METRIC_LABEL_TRAILING_TABLE_VALUE_PATTERN.search(label.strip()) is not None
+
+
+def _metric_row_prefers_inline_parser(
+    *,
+    collapsed_line: str,
+    label_candidate: str,
+) -> tuple[str, str] | None:
+    if not _metric_label_embeds_table_value(label_candidate):
+        return None
+    return _metric_like_row_from_line(collapsed_line)
 
 
 def _extract_year_header_line(columns: Sequence[str]) -> tuple[str, ...] | None:
@@ -1562,6 +1630,8 @@ def _extract_table_rows(
         header_years = _extract_year_header_line(
             [column.strip() for column in columns if column.strip()]
         )
+        if header_years is None:
+            header_years = _extract_year_header_tokens_from_line(line)
         if header_years is not None:
             active_year_headers = header_years
             continue
@@ -1609,7 +1679,35 @@ def _extract_table_rows(
                     label_candidate, check_word_limit=False
                 ) and _has_valid_table_value_cells(value_columns)
 
-            if is_valid_table_row:
+            inline_metric_row = (
+                _metric_row_prefers_inline_parser(
+                    collapsed_line=collapsed_line,
+                    label_candidate=label_candidate,
+                )
+                if is_valid_table_row
+                else None
+            )
+            if inline_metric_row is not None:
+                parsed_label, embedded_value = inline_metric_row
+                label = parsed_label
+                if active_year_headers and (value_columns or embedded_value):
+                    has_year_headers = True
+                    remaining_headers = list(active_year_headers)
+                    if embedded_value and remaining_headers:
+                        year_value_map[remaining_headers[0]] = embedded_value
+                        remaining_headers = remaining_headers[1:]
+                    for year, column_value in zip(remaining_headers, value_columns, strict=False):
+                        if column_value.strip():
+                            year_value_map[year] = column_value.strip()
+                    if target_year is not None:
+                        value = year_value_map.get(target_year, embedded_value)
+                    elif year_value_map:
+                        value = year_value_map[max(year_value_map, key=int)]
+                    else:
+                        value = embedded_value
+                else:
+                    value = embedded_value
+            elif is_valid_table_row:
                 label = label_candidate
                 if use_pipe_position:
                     has_year_headers = True
@@ -1649,6 +1747,10 @@ def _extract_table_rows(
                 ):
                     label, value = left.strip(), right.strip()
             else:
+                if ":" not in collapsed_line:
+                    metric_like_fallback = _metric_like_row_from_line(collapsed_line)
+                    if metric_like_fallback is not None:
+                        label, value = metric_like_fallback
                 active_year_headers = ()
         elif (
             len(columns) >= 2
@@ -1674,7 +1776,9 @@ def _extract_table_rows(
             ):
                 label, value = left.strip(), right.strip()
         else:
-            metric_like_row = _metric_like_row_from_line(collapsed_line)
+            metric_like_row = None
+            if not (":" in collapsed_line and "(" in collapsed_line.split(":", maxsplit=1)[1]):
+                metric_like_row = _metric_like_row_from_line(collapsed_line)
             if metric_like_row is not None:
                 active_year_headers = ()
                 label, value = metric_like_row
@@ -1687,6 +1791,7 @@ def _extract_table_rows(
             "label": label,
             "value": value,
             "evidence_ref": f"p.{page_number}#table",
+            "match_context": collapsed_line,
         }
         if has_year_headers:
             row["complex_table"] = "true"
