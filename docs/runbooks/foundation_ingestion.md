@@ -7,6 +7,13 @@ Incident scope: source-map breakage, robots restrictions, and revised-file anoma
 
 Use this runbook when the foundation fixture pipeline (`registry -> source-map -> discovery -> ingestion -> coverage`) fails in CI or local operator runs.
 
+## Plan identity precedence
+
+During discovery, `expected_plan_identity` comes from the validated source-map seed for the
+plan and discovered URL host, not from the discovery row alone. Compare `observed_plan_identity`
+against that seed value before clearing a redundant observation; mismatches set `mismatch_reason`
+to `wrong_plan` and keep both identities on quarantined rows.
+
 ## Failure Classes
 
 - `source_map_breakage`: source-map load/validation fails before discovery starts.

@@ -154,6 +154,15 @@ def load_source_map(path: str | Path) -> list[SourceMapEntry]:
 def _validate_basic_entry_fields(entry: SourceMapEntry) -> list[ValidationFinding]:
     findings: list[ValidationFinding] = []
 
+    if not entry.expected_plan_identity.strip():
+        findings.append(
+            ValidationFinding(
+                code="missing_expected_plan_identity",
+                plan_id=entry.plan_id,
+                message="expected_plan_identity must be a non-empty string",
+            )
+        )
+
     parsed = urlparse(entry.seed_url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         findings.append(

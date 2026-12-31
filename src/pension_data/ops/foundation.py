@@ -22,6 +22,7 @@ from pension_data.sources.schema import (
     MismatchReason,
     OfficialResolutionState,
     SourceAuthorityTier,
+    SourceMapEntry,
     SourceMapRecord,
 )
 from pension_data.sources.validate import (
@@ -77,6 +78,14 @@ class FoundationRunLedger:
     stage_metrics: tuple[StageLedgerMetric, ...]
     failures: tuple[FailureLedgerRow, ...]
     execution_id: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class _SourceMapPlanContext:
+    """Source-map seed bindings for one plan_id used during discovery."""
+
+    allowed_domains: tuple[str, ...]
+    expected_plan_identity_by_domain: dict[str, str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,6 +172,84 @@ def _parse_mismatch_reason(raw: str | None) -> MismatchReason | None:
     return raw
 
 
+def _host_matches_allowed_domain(host: str, domain: str) -> bool:
+    return host == domain or host.endswith(f".{domain}")
+
+
+def _build_source_map_contexts(
+    entries: list[SourceMapEntry],
+) -> dict[str, _SourceMapPlanContext]:
+    """Project validated source-map seeds into per-plan discovery context."""
+    domains_by_plan: dict[str, set[str]] = {}
+    identity_by_plan_and_domain: dict[str, dict[str, str]] = {}
+    identity_by_plan_and_seed_host: dict[str, dict[str, str]] = {}
+
+    for entry in entries:
+        plan_id = entry.plan_id
+        identity = entry.expected_plan_identity.strip()
+        if not identity:
+            continue
+
+        seed_host = (urlparse(entry.seed_url).hostname or "").lower().strip()
+        if seed_host:
+            host_map = identity_by_plan_and_seed_host.setdefault(plan_id, {})
+            prior_host_identity = host_map.get(seed_host)
+            if prior_host_identity is not None and prior_host_identity != identity:
+                raise ValueError(
+                    "conflicting expected_plan_identity for "
+                    f"{plan_id} seed host {seed_host!r}: "
+                    f"{prior_host_identity!r} vs {identity!r}"
+                )
+            host_map[seed_host] = identity
+
+        domain_map = identity_by_plan_and_domain.setdefault(plan_id, {})
+        for domain in entry.allowed_domains:
+            normalized_domain = domain.lower().strip()
+            if not normalized_domain:
+                continue
+            domains_by_plan.setdefault(plan_id, set()).add(normalized_domain)
+            prior_identity = domain_map.get(normalized_domain)
+            if prior_identity is not None and prior_identity != identity:
+                raise ValueError(
+                    "conflicting expected_plan_identity for "
+                    f"{plan_id} allowed domain {normalized_domain!r}: "
+                    f"{prior_identity!r} vs {identity!r}"
+                )
+            domain_map[normalized_domain] = identity
+
+    contexts: dict[str, _SourceMapPlanContext] = {}
+    for plan_id, domains in domains_by_plan.items():
+        contexts[plan_id] = _SourceMapPlanContext(
+            allowed_domains=tuple(sorted(domains)),
+            expected_plan_identity_by_domain=identity_by_plan_and_domain[plan_id],
+        )
+    return contexts
+
+
+def _resolve_seed_expected_plan_identity(
+    *,
+    plan_id: str,
+    host: str,
+    context: _SourceMapPlanContext,
+) -> str:
+    """Resolve the source-map seed identity for one discovered URL host."""
+    matching_identities = {
+        identity
+        for domain, identity in context.expected_plan_identity_by_domain.items()
+        if _host_matches_allowed_domain(host, domain)
+    }
+    if not matching_identities:
+        raise ValueError(
+            "discovery URL host " f"'{host}' has no source-map expected_plan_identity for {plan_id}"
+        )
+    if len(matching_identities) > 1:
+        raise ValueError(
+            "ambiguous source-map expected_plan_identity for "
+            f"{plan_id} host '{host}': {sorted(matching_identities)}"
+        )
+    return next(iter(matching_identities))
+
+
 def categorize_failure(*, stage: StageName, message: str) -> FailureCategory:
     """Map stage errors to actionable failure categories for operators."""
     normalized = message.lower()
@@ -182,7 +269,7 @@ def categorize_failure(*, stage: StageName, message: str) -> FailureCategory:
 def _build_discovery_records(
     *,
     fixture: dict[str, object],
-    allowed_domains_by_plan: dict[str, tuple[str, ...]],
+    source_map_context_by_plan: dict[str, _SourceMapPlanContext],
     registry_plan_ids: set[str],
 ) -> list[SourceMapRecord]:
     discovered_rows = _require_list_of_objects(fixture, "discovered_records")
@@ -204,21 +291,8 @@ def _build_discovery_records(
         resolution_state = _parse_resolution_state(
             _require_string(row, "official_resolution_state")
         )
-        expected_plan_identity = _require_string(row, "expected_plan_identity")
         observed_plan_identity = _optional_string(row, "observed_plan_identity")
         mismatch_reason = _parse_mismatch_reason(_optional_string(row, "mismatch_reason"))
-        if (
-            observed_plan_identity is not None
-            and observed_plan_identity != expected_plan_identity
-            and mismatch_reason is None
-        ):
-            mismatch_reason = "wrong_plan"
-        elif (
-            observed_plan_identity is not None
-            and observed_plan_identity == expected_plan_identity
-            and mismatch_reason != "wrong_plan"
-        ):
-            observed_plan_identity = None
 
         if "robot" in source_url.lower():
             raise PermissionError(f"robots restriction blocked discovery URL: {source_url}")
@@ -231,13 +305,35 @@ def _build_discovery_records(
         if plan_id not in registry_plan_ids:
             raise ValueError(f"discovery plan_id '{plan_id}' is not present in registry seed")
 
-        allowed_domains = allowed_domains_by_plan.get(plan_id)
-        if allowed_domains is None:
+        plan_context = source_map_context_by_plan.get(plan_id)
+        if plan_context is None:
             raise ValueError(f"discovery record references unknown plan_id '{plan_id}'")
-        if not any(host == domain or host.endswith(f".{domain}") for domain in allowed_domains):
+        if not any(
+            _host_matches_allowed_domain(host, domain) for domain in plan_context.allowed_domains
+        ):
             raise ValueError(
                 f"discovery URL host '{host}' is not in source-map allowed domains for {plan_id}"
             )
+
+        expected_plan_identity = _resolve_seed_expected_plan_identity(
+            plan_id=plan_id,
+            host=host,
+            context=plan_context,
+        )
+        _require_string(row, "expected_plan_identity")
+
+        if (
+            observed_plan_identity is not None
+            and observed_plan_identity != expected_plan_identity
+            and mismatch_reason is None
+        ):
+            mismatch_reason = "wrong_plan"
+        elif (
+            observed_plan_identity is not None
+            and observed_plan_identity == expected_plan_identity
+            and mismatch_reason != "wrong_plan"
+        ):
+            observed_plan_identity = None
 
         records.append(
             SourceMapRecord(
@@ -316,7 +412,7 @@ def run_foundation_fixture_pipeline(
     failures: list[FailureLedgerRow] = []
     has_error = False
 
-    source_map_entries_by_plan: dict[str, tuple[str, ...]] = {}
+    source_map_context_by_plan: dict[str, _SourceMapPlanContext] = {}
     discovery_records: list[SourceMapRecord] = []
     registry_plan_ids: set[str] = set()
 
@@ -374,10 +470,7 @@ def run_foundation_fixture_pipeline(
                         "source-map plan_id values are not present in registry seed: "
                         + ", ".join(unknown_plan_ids)
                     )
-                source_map_entries_by_plan = {
-                    entry.plan_id: tuple(domain.lower() for domain in entry.allowed_domains)
-                    for entry in source_map_entries
-                }
+                source_map_context_by_plan = _build_source_map_contexts(source_map_entries)
                 stage_metrics.append(
                     StageLedgerMetric(
                         stage="source_map",
@@ -392,7 +485,7 @@ def run_foundation_fixture_pipeline(
             if stage == "discovery":
                 discovery_records = _build_discovery_records(
                     fixture=fixture,
-                    allowed_domains_by_plan=source_map_entries_by_plan,
+                    source_map_context_by_plan=source_map_context_by_plan,
                     registry_plan_ids=registry_plan_ids,
                 )
                 validation_error_count = 0

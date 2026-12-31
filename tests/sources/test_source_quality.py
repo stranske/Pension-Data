@@ -7,15 +7,39 @@ from typing import Any, cast
 
 import pytest
 
-from pension_data.ops.foundation import _build_discovery_records
+from pension_data.ops.foundation import (
+    _build_discovery_records,
+    _build_source_map_contexts,
+    _resolve_seed_expected_plan_identity,
+    _SourceMapPlanContext,
+    categorize_failure,
+)
 from pension_data.sources.discovery import classify_official_resolution, discovery_resolution_rows
-from pension_data.sources.schema import SourceMapRecord
+from pension_data.sources.schema import CrawlConstraints, SourceMapEntry, SourceMapRecord
 from pension_data.sources.validate import (
     SourceValidationError,
     authority_resolution_consistency_errors,
     validate_source_map,
     validate_source_map_record,
 )
+
+
+def _source_map_seed_entry(**overrides: object) -> SourceMapEntry:
+    defaults: dict[str, object] = {
+        "plan_id": "CA-PERS",
+        "plan_name": "CalPERS",
+        "expected_plan_identity": "CA-PERS",
+        "seed_url": "https://reports.ca.gov/pensions",
+        "allowed_domains": ("reports.ca.gov",),
+        "doc_type_hints": ("annual_report",),
+        "pagination_hints": ("single_page",),
+        "crawl_constraints": CrawlConstraints(max_pages=5, max_depth=1),
+        "source_authority_tier": "official",
+        "mismatch_reason": None,
+        "overrides": None,
+    }
+    defaults.update(overrides)
+    return SourceMapEntry(**defaults)  # type: ignore[arg-type]
 
 
 def _valid_record() -> SourceMapRecord:
@@ -210,9 +234,15 @@ def test_matching_and_missing_observations_without_other_errors_stay_unchanged()
                 },
             ]
         },
-        allowed_domains_by_plan={
-            "CA-PERS": ("reports.ca.gov",),
-            "TX-ERS": ("ers.texas.gov",),
+        source_map_context_by_plan={
+            "CA-PERS": _SourceMapPlanContext(
+                allowed_domains=("reports.ca.gov",),
+                expected_plan_identity_by_domain={"reports.ca.gov": "CA-PERS"},
+            ),
+            "TX-ERS": _SourceMapPlanContext(
+                allowed_domains=("ers.texas.gov",),
+                expected_plan_identity_by_domain={"ers.texas.gov": "TX-ERS"},
+            ),
         },
         registry_plan_ids={"CA-PERS", "TX-ERS"},
     )
@@ -221,6 +251,182 @@ def test_matching_and_missing_observations_without_other_errors_stay_unchanged()
         assert record.mismatch_reason is None
         assert record.observed_plan_identity is None
         assert validate_source_map_record(record) == []
+
+
+def test_build_source_map_contexts_raises_on_conflicting_seed_host_identities() -> None:
+    entries = [
+        _source_map_seed_entry(
+            seed_url="https://reports.ca.gov/path-a",
+            expected_plan_identity="CA-PERS",
+        ),
+        _source_map_seed_entry(
+            seed_url="https://reports.ca.gov/path-b",
+            expected_plan_identity="TX-ERS",
+        ),
+    ]
+    with pytest.raises(ValueError, match="conflicting expected_plan_identity.*seed host"):
+        _build_source_map_contexts(entries)
+
+
+def test_build_source_map_contexts_raises_on_conflicting_domain_identities() -> None:
+    entries = [
+        _source_map_seed_entry(
+            seed_url="https://a.example.gov/seed",
+            allowed_domains=("shared.example.gov",),
+            expected_plan_identity="CA-PERS",
+        ),
+        _source_map_seed_entry(
+            seed_url="https://b.example.gov/seed",
+            allowed_domains=("shared.example.gov",),
+            expected_plan_identity="TX-ERS",
+        ),
+    ]
+    with pytest.raises(ValueError, match="allowed domain 'shared.example.gov'"):
+        _build_source_map_contexts(entries)
+
+
+def test_build_source_map_contexts_resolves_overlapping_domains_with_one_identity() -> None:
+    entry = _source_map_seed_entry(
+        allowed_domains=("ers.texas.gov", "texas.gov"),
+        expected_plan_identity="TX-ERS",
+    )
+    contexts = _build_source_map_contexts([entry])
+    context = contexts["CA-PERS"]
+    assert context.expected_plan_identity_by_domain["ers.texas.gov"] == "TX-ERS"
+    assert context.expected_plan_identity_by_domain["texas.gov"] == "TX-ERS"
+    assert (
+        _resolve_seed_expected_plan_identity(
+            plan_id="CA-PERS",
+            host="ers.texas.gov",
+            context=context,
+        )
+        == "TX-ERS"
+    )
+
+
+def test_resolve_seed_expected_plan_identity_raises_when_host_has_no_mapped_identity() -> None:
+    context = _SourceMapPlanContext(
+        allowed_domains=("reports.ca.gov", "unknown.example.gov"),
+        expected_plan_identity_by_domain={"reports.ca.gov": "CA-PERS"},
+    )
+    with pytest.raises(ValueError, match="has no source-map expected_plan_identity"):
+        _resolve_seed_expected_plan_identity(
+            plan_id="CA-PERS",
+            host="unknown.example.gov",
+            context=context,
+        )
+
+
+def test_resolve_seed_expected_plan_identity_raises_when_domain_identities_ambiguous() -> None:
+    context = _SourceMapPlanContext(
+        allowed_domains=("texas.gov", "ers.texas.gov"),
+        expected_plan_identity_by_domain={
+            "texas.gov": "TX-ERS-A",
+            "ers.texas.gov": "TX-ERS-B",
+        },
+    )
+    with pytest.raises(ValueError, match="ambiguous source-map expected_plan_identity"):
+        _resolve_seed_expected_plan_identity(
+            plan_id="TX-ERS",
+            host="ers.texas.gov",
+            context=context,
+        )
+
+
+def test_build_discovery_records_raises_when_host_has_no_mapped_identity() -> None:
+    context = _SourceMapPlanContext(
+        allowed_domains=("reports.ca.gov", "orphan.example.gov"),
+        expected_plan_identity_by_domain={"reports.ca.gov": "CA-PERS"},
+    )
+    with pytest.raises(ValueError, match="has no source-map expected_plan_identity"):
+        _build_discovery_records(
+            fixture={
+                "discovered_records": [
+                    {
+                        "plan_id": "CA-PERS",
+                        "plan_period": "FY2024",
+                        "cohort": "state",
+                        "source_url": "https://orphan.example.gov/pensions/ca-pers-fy2024.pdf",
+                        "source_authority_tier": "official",
+                        "official_resolution_state": "available_official",
+                        "expected_plan_identity": "CA-PERS",
+                        "observed_plan_identity": None,
+                        "mismatch_reason": None,
+                    }
+                ]
+            },
+            source_map_context_by_plan={"CA-PERS": context},
+            registry_plan_ids={"CA-PERS"},
+        )
+
+
+def test_build_discovery_records_raises_when_seed_identity_is_ambiguous_for_host() -> None:
+    context = _SourceMapPlanContext(
+        allowed_domains=("texas.gov", "ers.texas.gov"),
+        expected_plan_identity_by_domain={
+            "texas.gov": "TX-ERS-A",
+            "ers.texas.gov": "TX-ERS-B",
+        },
+    )
+    with pytest.raises(ValueError, match="ambiguous source-map expected_plan_identity"):
+        _build_discovery_records(
+            fixture={
+                "discovered_records": [
+                    {
+                        "plan_id": "TX-ERS",
+                        "plan_period": "FY2024",
+                        "cohort": "state",
+                        "source_url": "https://ers.texas.gov/reports/tx-ers-fy2024.pdf",
+                        "source_authority_tier": "official-mirror",
+                        "official_resolution_state": "available_official",
+                        "expected_plan_identity": "TX-ERS-B",
+                        "observed_plan_identity": None,
+                        "mismatch_reason": None,
+                    }
+                ]
+            },
+            source_map_context_by_plan={"TX-ERS": context},
+            registry_plan_ids={"TX-ERS"},
+        )
+
+
+def test_source_map_seed_host_conflict_categorizes_as_source_map_breakage() -> None:
+    message = (
+        "ValueError: conflicting expected_plan_identity for "
+        "CA-PERS seed host 'reports.ca.gov': 'CA-PERS' vs 'TX-ERS'"
+    )
+    assert categorize_failure(stage="source_map", message=message) == "source_map_breakage"
+
+
+def test_build_discovery_records_uses_seed_identity_and_flags_wrong_plan_before_clearing() -> None:
+    records = _build_discovery_records(
+        fixture={
+            "discovered_records": [
+                {
+                    "plan_id": "TX-ERS",
+                    "plan_period": "FY2024",
+                    "cohort": "state",
+                    "source_url": "https://ers.texas.gov/reports/tx-ers-fy2024.pdf",
+                    "source_authority_tier": "official-mirror",
+                    "official_resolution_state": "available_official",
+                    "expected_plan_identity": "CA-PERS",
+                    "observed_plan_identity": "CA-PERS",
+                    "mismatch_reason": None,
+                }
+            ]
+        },
+        source_map_context_by_plan={
+            "TX-ERS": _SourceMapPlanContext(
+                allowed_domains=("ers.texas.gov",),
+                expected_plan_identity_by_domain={"ers.texas.gov": "TX-ERS"},
+            ),
+        },
+        registry_plan_ids={"TX-ERS"},
+    )
+    record = records[0]
+    assert record.expected_plan_identity == "TX-ERS"
+    assert record.observed_plan_identity == "CA-PERS"
+    assert record.mismatch_reason == "wrong_plan"
 
 
 def test_build_discovery_records_normalizes_matching_identity_with_explicit_mismatch_reasons() -> (
@@ -253,9 +459,15 @@ def test_build_discovery_records_normalizes_matching_identity_with_explicit_mism
                 },
             ]
         },
-        allowed_domains_by_plan={
-            "CA-PERS": ("reports.ca.gov",),
-            "TX-ERS": ("ers.texas.gov",),
+        source_map_context_by_plan={
+            "CA-PERS": _SourceMapPlanContext(
+                allowed_domains=("reports.ca.gov",),
+                expected_plan_identity_by_domain={"reports.ca.gov": "CA-PERS"},
+            ),
+            "TX-ERS": _SourceMapPlanContext(
+                allowed_domains=("ers.texas.gov",),
+                expected_plan_identity_by_domain={"ers.texas.gov": "TX-ERS"},
+            ),
         },
         registry_plan_ids={"CA-PERS", "TX-ERS"},
     )

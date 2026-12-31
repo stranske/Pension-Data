@@ -172,10 +172,16 @@ def test_foundation_readiness_csv_and_one_pdf_pilot_persistence_build_findings_a
     assert {action["action"] for action in artifact["langchain_actions"]} == {"explain", "compare"}
 
 
+@pytest.mark.parametrize(
+    "align_row_expected_identity",
+    [False, True],
+    ids=["observed_only_mismatch", "both_identities_match_ca_pers"],
+)
 def test_unflagged_tx_ers_plan_identity_mismatch_flows_to_blocked_dashboard_finding(
     tmp_path: Path,
+    align_row_expected_identity: bool,
 ) -> None:
-    """Single-field TX-ERS identity mismatch flows from readiness CSV into a warning finding."""
+    """TX-ERS identity mismatch flows from readiness CSV into a warning finding."""
     persistence_contract_path = _produce_pilot_persistence_contract(
         tmp_path / "pilot_out",
         run_id="calpers-excerpt-tx-ers-mismatch-proof",
@@ -189,6 +195,8 @@ def test_unflagged_tx_ers_plan_identity_mismatch_flows_to_blocked_dashboard_find
     ]
     assert len(tx_rows) == 1
     tx_rows[0]["observed_plan_identity"] = "CA-PERS"
+    if align_row_expected_identity:
+        tx_rows[0]["expected_plan_identity"] = "CA-PERS"
     assert tx_rows[0]["mismatch_reason"] is None
 
     fixture_dir = tmp_path / "mutated_fixture"
