@@ -13,7 +13,10 @@ import pytest
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
-from pension_data.extract.actuarial.metrics import extract_funded_and_actuarial_metrics
+from pension_data.extract.actuarial.metrics import (
+    RawFundedActuarialInput,
+    extract_funded_and_actuarial_metrics,
+)
 from pension_data.parser.doc_lineage_backend import DocLineagePages
 from pension_data.parser.hybrid_backend import (
     BackendMetricValue,
@@ -80,9 +83,9 @@ def test_real_pension_pdf_fixture_parses_end_to_end_into_extraction_ready_input(
     assert all("startxref" not in block.lower() for block in parser_result.raw.text_blocks)
 
 
-def test_okfprs_fy2024_combined_acfr_pdf_parses_end_to_end() -> None:
+def _okfprs_fy2024_combined_acfr_parser_result() -> PDFParserResult:
     assert OKFPRS_ACFR_PDF.is_file(), f"missing corpus fixture: {OKFPRS_ACFR_PDF}"
-    parser_result = parse_pdf_to_funded_input(
+    return parse_pdf_to_funded_input(
         PDFParserInput(
             source_document_id="doc:okfprs:2024:acfr",
             source_url="file://fixtures/public_corpus/okfprs/2024-Combined-ACFR-OKFF.pdf",
@@ -95,10 +98,18 @@ def test_okfprs_fy2024_combined_acfr_pdf_parses_end_to_end() -> None:
         )
     )
 
+
+def test_okfprs_fy2024_combined_acfr_pdf_parses_end_to_end() -> None:
+    parser_result = _okfprs_fy2024_combined_acfr_parser_result()
     assert parser_result.stage_name == "table_primary"
     assert parser_result.raw is not None
 
-    facts, diagnostics = extract_funded_and_actuarial_metrics(
+
+def test_okfprs_fy2024_combined_acfr_pdf_aal_ava_funded_ratio_discount_rate() -> None:
+    """Regression for issue #1224 / parser d001613c: page-95 FY2024 table dollars, not % Change cells."""
+    parser_result = _okfprs_fy2024_combined_acfr_parser_result()
+    assert parser_result.raw is not None
+    facts, _ = extract_funded_and_actuarial_metrics(
         plan_id="OKFPRS",
         plan_period="FY2024",
         raw=parser_result.raw,
@@ -110,24 +121,46 @@ def test_okfprs_fy2024_combined_acfr_pdf_parses_end_to_end() -> None:
     assert by_metric["discount_rate"].normalized_value == pytest.approx(0.075)
 
 
-def test_unfunded_actuarial_liability_row_does_not_populate_aal_usd() -> None:
-    from pension_data.extract.actuarial.metrics import RawFundedActuarialInput
-
-    raw = RawFundedActuarialInput(
-        source_document_id="doc:test",
-        source_url="file://test",
-        effective_date="2024-06-30",
-        ingestion_date="2026-12-31",
-        default_money_unit_scale="usd",
-        text_blocks=(),
-        table_rows=(
-            {
-                "label": "Unfunded Actuarial Accrued Liability",
-                "value": "1327224334",
-                "evidence_ref": "p.96#table",
-            },
-        ),
-    )
+@pytest.mark.parametrize(
+    "unfunded_label",
+    (
+        "Unfunded Actuarial Accrued Liability",
+        "Unfunded AAL",
+        "Actuarial accrued liability — unfunded",
+    ),
+)
+@pytest.mark.parametrize("via_text_block", (False, True))
+def test_unfunded_label_never_populates_aal_usd(
+    unfunded_label: str,
+    via_text_block: bool,
+) -> None:
+    unfunded_value = "1327224334"
+    if via_text_block:
+        raw = RawFundedActuarialInput(
+            source_document_id="doc:test",
+            source_url="file://test",
+            effective_date="2024-06-30",
+            ingestion_date="2026-12-31",
+            default_money_unit_scale="usd",
+            text_blocks=(f"{unfunded_label} ${unfunded_value}",),
+            table_rows=(),
+        )
+    else:
+        raw = RawFundedActuarialInput(
+            source_document_id="doc:test",
+            source_url="file://test",
+            effective_date="2024-06-30",
+            ingestion_date="2026-12-31",
+            default_money_unit_scale="usd",
+            text_blocks=(),
+            table_rows=(
+                {
+                    "label": unfunded_label,
+                    "value": unfunded_value,
+                    "evidence_ref": "p.96#table",
+                },
+            ),
+        )
     facts, _ = extract_funded_and_actuarial_metrics(
         plan_id="TEST",
         plan_period="FY2024",
