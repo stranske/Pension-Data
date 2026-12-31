@@ -199,7 +199,8 @@ def _first_metric_char_index(text: str) -> int | None:
 
 _HEADING_SCALE_LEADIN_PATTERN = re.compile(rf"\b{_UNIT_LEADIN_FRAGMENT}\b", re.IGNORECASE)
 _HEADING_SCALE_NARRATIVE_PROSE_PATTERN = re.compile(
-    r"^(?:note\s*:(?!\s*(?:all\s+)?dollars?\s*$)|the\s+(?:plan|system|fund)\s+(?:manages?|managed|invests?|invested|pays?|paid)\b)",
+    r"(?:^|\b)(?:note\s*:(?!\s*(?:all\s+)?dollars?\s*$)"
+    r"|the\s+(?:plan|system|fund)\s+(?:manages?|managed|invests?|invested|pays?|paid)\b)",
     re.IGNORECASE,
 )
 _HEADING_DATE_FRAGMENT = (
@@ -211,8 +212,9 @@ _HEADING_QUALIFIER_FRAGMENT = (
     rf"(?:(?:un)?audited|(?:as\s+)?restated|continued|{_HEADING_DATE_FRAGMENT})"
 )
 _HEADING_EXCEPTION_FRAGMENT = (
-    r"except\s+(?:for\s+)?"
-    r"(?:per[\s-]|percent|ratios?\b|as\s+(?:otherwise\s+)?(?:noted|indicated))[^.,;()]*"
+    r"except\s+(?:for\s+)?(?:per[\s-]+(?:share|unit|member|capita)"
+    r"(?:\s+(?:data|amounts?|figures?|values?))?"
+    r"|percent(?:ages?)?|ratios?|as\s+(?:otherwise\s+)?(?:noted|indicated))"
 )
 # Closed vocabulary, so prose after the scale ("in thousands, according to ...") never qualifies.
 _HEADING_TITLE_QUALIFIERS_PATTERN = re.compile(
@@ -310,11 +312,17 @@ def detect_heading_money_scale(text: str) -> UnitScale | None:
                                 continue
                         else:
                             after_stripped = after.strip()
+                            unlisted_parenthetical = re.fullmatch(r"\(([^)]+)\)\.?", after_stripped)
                             if not _HEADING_TITLE_QUALIFIERS_PATTERN.fullmatch(
                                 after_stripped
                             ) and not (
-                                re.fullmatch(r"\([^)]+\)\.?", after_stripped)
+                                unlisted_parenthetical is not None
                                 and re.search(r",\s*$", prefix)
+                                and not re.search(
+                                    r"\bof\b",
+                                    unlisted_parenthetical.group(1),
+                                    re.IGNORECASE,
+                                )
                             ):
                                 # "in thousands across the state" vs ", in thousands (unaudited)".
                                 continue

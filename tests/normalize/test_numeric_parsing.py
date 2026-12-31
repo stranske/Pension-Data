@@ -576,6 +576,39 @@ def test_heading_money_scale_keeps_title_qualifiers(title: str, scale: str) -> N
     assert _page_line_money_scales([title, "AVA $510,000"])[1] == scale
 
 
+def test_page_line_money_scales_ignores_wrapped_prose_note_after_unmatched_line() -> None:
+    lines = [
+        "(in thousands)",
+        "AVA $510,000",
+        "Investment activity",
+        "Note: The system manages assets in billions (unaudited).",
+        "AVA $520,000",
+    ]
+    scales = _page_line_money_scales(lines)
+    assert scales[1] == scales[3] == "thousand_usd"
+
+
+def test_heading_money_scale_rejects_narrative_except_clause() -> None:
+    prose = "Benefits were paid in millions, except per-capita payments remained flat."
+    assert detect_heading_money_scale(prose) is None
+    scaled = _page_line_money_scales(["(in thousands)", "AVA $510,000", prose, "AVA $520,000"])
+    assert scaled[1] == scaled[3] == "thousand_usd"
+
+
+@pytest.mark.parametrize(
+    ("title", "scale"),
+    [
+        ("Schedule, in millions of dollars (approx)", "million_usd"),
+        ("Schedule in millions of dollars (approx)", None),
+        ("Schedule, in millions of dollars (share of assets)", None),
+    ],
+)
+def test_heading_money_scale_unlisted_parenthetical_comma_rule(
+    title: str, scale: str | None
+) -> None:
+    assert detect_heading_money_scale(title) == scale
+
+
 def test_extract_money_unit_context_keeps_leading_declaration_before_comma_metric() -> None:
     # #1211: comma-separated segment mixes heading clause with a funded-ratio metric.
     assert (
