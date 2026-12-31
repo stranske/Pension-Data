@@ -26,6 +26,7 @@ from pension_data.extract.actuarial.metrics import (
 )
 from pension_data.normalize.financial_units import UnitScale
 from pension_data.normalize.numeric_parsing import (
+    _heading_scale_narrative_prose,
     detect_heading_money_scale,
     is_money_unit_heading,
 )
@@ -1498,11 +1499,14 @@ def _page_line_money_scales(lines: Sequence[str]) -> list[UnitScale | None]:
         candidate_line = line
         heading_scale = detect_heading_money_scale(line)
         if heading_scale is None and previous_unmatched_line:
-            # PDF text extraction can wrap the unit phrase itself onto a second line.
-            joined_line = f"{previous_unmatched_line} {line}"
-            heading_scale = detect_heading_money_scale(joined_line)
-            if heading_scale is not None:
-                candidate_line = joined_line
+            stripped_line = line.lstrip()
+            if not _heading_scale_narrative_prose(stripped_line):
+                # PDF text extraction can wrap the unit phrase itself onto a second line.
+                joined_line = f"{previous_unmatched_line} {line}"
+                if not _heading_scale_narrative_prose(joined_line.lstrip()):
+                    heading_scale = detect_heading_money_scale(joined_line)
+                    if heading_scale is not None:
+                        candidate_line = joined_line
         if heading_scale is not None and _has_metric_value(candidate_line):
             previous_unmatched_line = ""
             scales.append(current)

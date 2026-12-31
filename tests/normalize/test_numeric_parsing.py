@@ -500,6 +500,24 @@ def test_prose_note_does_not_change_money_scale() -> None:
     )
     assert detect_heading_money_scale("Holdings are measured in millions of shares.") is None
 
+    prose_in_scale_lines = (
+        "Note: Members attended in thousands across the state.",
+        "The system manages assets in billions across global equities.",
+        "Note: On average, billions of dollars were invested in global equities.",
+        "Over the past decade, billions of dollars were paid to retirees.",
+        "The plan invests in equities, in billions of dollars (approx).",
+        "Membership increased in thousands across the state.",
+        "Over the past decade, billions of dollars went to retirees.",
+        "Membership grew in thousands, according to the report.",
+        "Over the past decade, billions of dollars, mostly equities, were paid.",
+        "Membership increased in thousands except in rural areas.",
+    )
+    for line in prose_in_scale_lines:
+        assert detect_heading_money_scale(line) is None, f"prose falsely scaled: {line!r}"
+        scaled = _page_line_money_scales(["(in thousands)", "AVA $510,000", line, "AVA $520,000"])
+        assert scaled[1] == scaled[3] == "thousand_usd", f"active scale changed by {line!r}"
+        assert _page_line_money_scales(["AVA $510,000", line, "AVA $520,000"]) == [None] * 3, line
+
     in_billions_note = "Note: The plan invests in billions of dollars of global equities."
     heading_lines = ["(in thousands)", "AVA $510,000", prose_note, "AVA $520,000"]
     scales = _page_line_money_scales(heading_lines)
@@ -534,6 +552,98 @@ def test_prose_note_does_not_change_money_scale() -> None:
     euros_title = "Schedule of Funding Progress, in thousands of euros"
     assert detect_heading_money_scale(euros_title) == "thousand_usd"
     assert _page_line_money_scales([euros_title, "AVA $510,000"])[1] == "thousand_usd"
+
+
+@pytest.mark.parametrize(
+    ("title", "scale"),
+    [
+        ("Schedule of Benefits Paid, in thousands", "thousand_usd"),
+        ("Statement of Net Position, thousands of dollars (as of June 30, 2024)", "thousand_usd"),
+        ("Schedule, in millions of $", "million_usd"),
+        ("Schedule of Funding Progress, in thousands, unaudited", "thousand_usd"),
+        ("Statement of Net Position, in thousands - June 30, 2024", "thousand_usd"),
+        ("Statement of Net Position, in thousands as of June 30, 2024", "thousand_usd"),
+        ("Schedule of Benefits Paid, in thousands (unaudited) (restated)", "thousand_usd"),
+        ("Schedule of Benefits Paid in thousands (unaudited)", "thousand_usd"),
+        ("Statement of Net Position, thousands of dollars, unaudited", "thousand_usd"),
+        ("(Unaudited, in thousands)", "thousand_usd"),
+        ("(Dollars in millions, except per share)", "million_usd"),
+        ("Note: Dollars in thousands", "thousand_usd"),
+    ],
+)
+def test_heading_money_scale_keeps_title_qualifiers(title: str, scale: str) -> None:
+    assert detect_heading_money_scale(title) == scale
+    assert _page_line_money_scales([title, "AVA $510,000"])[1] == scale
+
+
+@pytest.mark.parametrize("verb", ["holds", "held"])
+def test_heading_money_scale_rejects_narrative_asset_holdings(verb: str) -> None:
+    prose = f"The system {verb} assets in billions (unaudited)."
+    assert detect_heading_money_scale(prose) is None
+    scales = _page_line_money_scales(["(in thousands)", "AVA $510,000", prose, "AVA $520,000"])
+    assert scales[1] == scales[3] == "thousand_usd"
+
+
+def test_page_line_money_scales_ignores_wrapped_prose_note_after_unmatched_line() -> None:
+    lines = [
+        "(in thousands)",
+        "AVA $510,000",
+        "Investment activity",
+        "Note: The system manages assets in billions (unaudited).",
+        "AVA $520,000",
+    ]
+    scales = _page_line_money_scales(lines)
+    assert scales[1] == scales[3] == "thousand_usd"
+
+
+@pytest.mark.parametrize("initial_heading", [(), ("(in thousands)",)])
+@pytest.mark.parametrize(
+    "declaration",
+    [("Note: Amounts are expressed in millions",), ("Note: Amounts are expressed in", "millions")],
+    ids=["complete", "wrapped"],
+)
+def test_page_line_money_scales_accepts_reporting_unit_note(
+    initial_heading: tuple[str, ...], declaration: tuple[str, ...]
+) -> None:
+    lines = [*initial_heading, "AVA $510,000", *declaration, "AVA $520,000"]
+    scales = _page_line_money_scales(lines)
+    assert scales[len(initial_heading)] == ("thousand_usd" if initial_heading else "million_usd")
+    assert scales[-1] == "million_usd"
+
+
+def test_page_line_money_scales_rejects_prose_after_wrapped_reporting_unit_stub() -> None:
+    lines = [
+        "(in thousands)",
+        "Note: Amounts are expressed in",
+        "billions of shares.",
+        "AVA $520,000",
+    ]
+    assert _page_line_money_scales(lines)[-1] == "thousand_usd"
+
+
+def test_heading_money_scale_rejects_narrative_except_clause() -> None:
+    prose = "Benefits were paid in millions, except per-capita payments remained flat."
+    assert detect_heading_money_scale(prose) is None
+    scaled = _page_line_money_scales(["(in thousands)", "AVA $510,000", prose, "AVA $520,000"])
+    assert scaled[1] == scaled[3] == "thousand_usd"
+
+
+@pytest.mark.parametrize(
+    ("title", "scale"),
+    [
+        ("Schedule, in millions of dollars (approx)", "million_usd"),
+        ("Schedule in millions of dollars (approx)", None),
+        ("Schedule, in millions of dollars (share of assets)", None),
+        ("Schedule, in millions (approx)", "million_usd"),
+        ("Schedule in millions (approx)", None),
+    ],
+)
+def test_heading_money_scale_unlisted_parenthetical_comma_rule(
+    title: str, scale: str | None
+) -> None:
+    assert detect_heading_money_scale(title) == scale
+    page_scale = _page_line_money_scales([title, "AVA $510,000"])[1]
+    assert page_scale == scale
 
 
 def test_extract_money_unit_context_keeps_leading_declaration_before_comma_metric() -> None:

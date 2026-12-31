@@ -41,7 +41,7 @@ _UNIT_CURRENCY_FRAGMENT = (
     r"\beuros?\b|\bpounds?\s+sterling\b|\bcad\b|\beur\b|\bgbp\b|\busd\b|c\$|us\$|\$|€|£)"
 )
 _INLINE_OF_CURRENCY_PATTERN = re.compile(
-    rf"\s+of\s+(?:{_UNIT_CURRENCY_FRAGMENT})\b(.*)",
+    rf"\s+of\s+(?:{_UNIT_CURRENCY_FRAGMENT})(.*)",
     re.IGNORECASE,
 )
 _UNIT_SCALE_OR_CURRENCY_FRAGMENT = (
@@ -198,6 +198,42 @@ def _first_metric_char_index(text: str) -> int | None:
 
 
 _HEADING_SCALE_LEADIN_PATTERN = re.compile(rf"\b{_UNIT_LEADIN_FRAGMENT}\b", re.IGNORECASE)
+_HEADING_SCALE_NARRATIVE_PROSE_PATTERN = re.compile(
+    r"(?:^|\b)(?:note\s*:(?!\s*(?:all\s+)?dollars?\s*$)"
+    r"|the\s+(?:plan|system|fund)\s+(?:manages?|managed|invests?|invested|pays?|paid|holds?|held)\b)",
+    re.IGNORECASE,
+)
+_HEADING_REPORTING_UNIT_NOTE_PATTERN = re.compile(
+    rf"note\s*:\s*amounts\s+are\s+expressed\s+in\s+{_UNIT_SCALE_NOUN_FRAGMENT}\s*\.?",
+    re.IGNORECASE,
+)
+_HEADING_DATE_FRAGMENT = (
+    r"(?:(?:as\s+of|(?:for\s+the\s+)?(?:fiscal\s+)?years?\s+end(?:ed|ing))\s+)?"
+    r"(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2},?\s+\d{4}"
+    r"|\d{1,2}\s+[a-z]+\s+\d{4}|\d{4}-\d{2}-\d{2})"
+)
+_HEADING_QUALIFIER_FRAGMENT = (
+    rf"(?:(?:un)?audited|(?:as\s+)?restated|continued|{_HEADING_DATE_FRAGMENT})"
+)
+_HEADING_EXCEPTION_FRAGMENT = (
+    r"except\s+(?:for\s+)?(?:per[\s-]+(?:share|unit|member|capita)"
+    r"(?:\s+(?:data|amounts?|figures?|values?))?"
+    r"|percent(?:ages?)?|ratios?|as\s+(?:otherwise\s+)?(?:noted|indicated))"
+)
+# Closed vocabulary, so prose after the scale ("in thousands, according to ...") never qualifies.
+_HEADING_TITLE_QUALIFIERS_PATTERN = re.compile(
+    rf"(?:\s*(?:\(\s*{_HEADING_QUALIFIER_FRAGMENT}\s*\)"
+    rf"|(?:[,;–—-]\s*)?{_HEADING_QUALIFIER_FRAGMENT}))*"
+    rf"(?:\s*[(,;–—-]?\s*{_HEADING_EXCEPTION_FRAGMENT})?\s*\)?\s*\.?",
+    re.IGNORECASE,
+)
+
+
+def _heading_scale_narrative_prose(text: str) -> bool:
+    """Return true when ``text`` is narrative prose, not a table or page heading."""
+    if _HEADING_REPORTING_UNIT_NOTE_PATTERN.fullmatch(text.strip()):
+        return False
+    return _HEADING_SCALE_NARRATIVE_PROSE_PATTERN.search(text) is not None
 
 
 def _heading_scale_leadin_prose(text: str) -> bool:
@@ -208,13 +244,14 @@ def _heading_scale_leadin_prose(text: str) -> bool:
 def _inline_scale_of_currency_tail_ok(cleaned: str, match_start: int, tail: str) -> bool:
     """True when text after ``of <currency>`` is empty or a title qualifier, not more prose."""
     trimmed = tail.strip()
-    if not trimmed:
+    if _HEADING_TITLE_QUALIFIERS_PATTERN.fullmatch(trimmed):
         return True
-    if re.search(r"\bof\b", trimmed, re.IGNORECASE):
-        return False
-    if re.fullmatch(r"\([^)]+\)", trimmed):
-        return bool(re.search(r",\s*$", cleaned[:match_start]))
-    return False
+    qualifier = re.fullmatch(r"\(\s*(?:as\s+of\s+)?([^)]+)\)", trimmed, re.IGNORECASE)
+    return bool(
+        qualifier
+        and not re.search(r"\bof\b", qualifier.group(1), re.IGNORECASE)
+        and re.search(r",\s*$", cleaned[:match_start])
+    )
 
 
 def explicit_money_scale(text: str) -> UnitScale | None:
@@ -267,6 +304,9 @@ def detect_heading_money_scale(text: str) -> UnitScale | None:
                 fragment = match.group(0)
                 if not is_money_unit_heading(cleaned):
                     fragment_lower = fragment.lower()
+                    prefix = cleaned[: match.start()]
+                    if _heading_scale_narrative_prose(prefix):
+                        continue
                     if re.match(r"in\s", fragment_lower):
                         after = cleaned[match.end() :]
                         if re.match(r"\s+of\b", after, re.IGNORECASE):
@@ -276,9 +316,31 @@ def detect_heading_money_scale(text: str) -> UnitScale | None:
                             ):
                                 # "in millions of shares" or "in billions of dollars of equities".
                                 continue
-                    elif not re.search(
+                        else:
+                            after_stripped = after.strip()
+                            unlisted_parenthetical = re.fullmatch(r"\(([^)]+)\)\.?", after_stripped)
+                            if not _HEADING_TITLE_QUALIFIERS_PATTERN.fullmatch(
+                                after_stripped
+                            ) and not (
+                                unlisted_parenthetical is not None
+                                and re.search(r",\s*$", prefix)
+                                and not re.search(
+                                    r"\bof\b",
+                                    unlisted_parenthetical.group(1),
+                                    re.IGNORECASE,
+                                )
+                            ):
+                                # "in thousands across the state" vs ", in thousands (unaudited)".
+                                continue
+                    elif re.search(
                         rf"of\s+(?:{_UNIT_CURRENCY_FRAGMENT})\b", fragment_lower
-                    ) or not re.search(r",\s*$", cleaned[: match.start()]):
+                    ) and re.search(r",\s*$", prefix):
+                        if not _inline_scale_of_currency_tail_ok(
+                            cleaned, match.start(), cleaned[match.end() :]
+                        ):
+                            # ", billions of dollars were invested ..." vs title qualifiers.
+                            continue
+                    else:
                         # Bare "billions of dollars" in prose vs ", thousands of dollars" titles.
                         continue
                 if (scale := explicit_money_scale(fragment)) is not None:
