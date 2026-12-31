@@ -17,6 +17,7 @@ from pension_data.extract.actuarial.metrics import (
     RawFundedActuarialInput,
     extract_funded_and_actuarial_metrics,
 )
+from pension_data.quality.parser_output_validation import validate_parser_outputs
 from pension_data.parser.doc_lineage_backend import DocLineagePages
 from pension_data.parser.hybrid_backend import (
     BackendMetricValue,
@@ -119,6 +120,21 @@ def test_okfprs_fy2024_combined_acfr_pdf_aal_ava_funded_ratio_discount_rate() ->
     assert by_metric["ava_usd"].normalized_value == pytest.approx(3_367_100_343.0)
     assert by_metric["funded_ratio"].normalized_value == pytest.approx(0.717)
     assert by_metric["discount_rate"].normalized_value == pytest.approx(0.075)
+
+
+def test_okfprs_fy2024_consistent_aal_ava_funded_ratio_not_auto_accept_blocked() -> None:
+    """Consistent OKFPRS FY2024 triple should not land funded metrics in review for inconsistency."""
+    parser_result = _okfprs_fy2024_combined_acfr_parser_result()
+    assert parser_result.raw is not None
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="OKFPRS",
+        plan_period="FY2024",
+        raw=parser_result.raw,
+    )
+    validation = validate_parser_outputs(rows=facts, diagnostics=diagnostics)
+    assert not any(finding.code == "funded_ratio_inconsistent" for finding in validation.findings)
+    funded_metrics = {"aal_usd", "ava_usd", "funded_ratio"}
+    assert not any(row.metric_name in funded_metrics for row in validation.review_queue_rows)
 
 
 # deliberate-break: test=tests/parser/test_pdf_pipeline.py::test_unfunded_label_never_populates_aal_usd test-file=tests/parser/test_pdf_pipeline.py break-file=src/pension_data/extract/actuarial/metrics.py

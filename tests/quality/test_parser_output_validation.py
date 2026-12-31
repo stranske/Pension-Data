@@ -208,10 +208,13 @@ def test_inconsistent_funded_ratio_routes_aal_and_ava_to_review_not_auto_accept(
     decisions_by_metric = {
         decision.metric_name: decision for decision in result.confidence_decisions
     }
-    assert decisions_by_metric["aal_usd"].routing_outcome == "high_priority_review"
-    assert decisions_by_metric["ava_usd"].routing_outcome == "high_priority_review"
-    assert decisions_by_metric["aal_usd"].routing_outcome != "auto_accept"
-    assert any(row.priority == "high" for row in result.review_queue_rows)
+    queued_by_metric = {row.metric_name: row for row in result.review_queue_rows}
+    for metric_name in ("aal_usd", "ava_usd", "funded_ratio"):
+        decision = decisions_by_metric[metric_name]
+        assert decision.routing_outcome == "high_priority_review"
+        assert decision.routing_outcome != "auto_accept"
+        assert metric_name in queued_by_metric
+        assert queued_by_metric[metric_name].priority == "high"
 
 
 def test_empty_rows_queue_uses_recent_timestamp() -> None:
