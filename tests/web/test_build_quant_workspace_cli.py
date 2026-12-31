@@ -10,6 +10,8 @@ the disclosure loop as ``len(flows) > 1``; ``mixed-disclosed-first`` cases here 
 ``test_invalid_input_never_replaces_previous_artifact`` must fail until reverted.
 """
 
+# deliberate-break: test=tests/web/test_build_quant_workspace_cli.py::test_ambiguous_pilot_flow_rows_exit_nonzero_and_preserve_output[mixed-disclosed-first] test-file=tests/web/test_build_quant_workspace_cli.py break-file=src/pension_data/quant/workspace_producer.py
+
 from __future__ import annotations
 
 import copy
