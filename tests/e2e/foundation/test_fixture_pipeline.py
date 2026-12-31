@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from pension_data.ops.foundation import run_foundation_fixture_pipeline
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -361,8 +363,14 @@ def test_fixture_pipeline_fails_when_source_map_plan_id_is_not_in_registry(tmp_p
     assert "not present in registry seed" in ledger.failures[0].message
 
 
+@pytest.mark.parametrize(
+    "align_row_expected_identity",
+    [False, True],
+    ids=["observed_only_mismatch", "both_identities_match_ca_pers"],
+)
 def test_fixture_pipeline_blocks_unflagged_tx_ers_plan_identity_mismatch(
     tmp_path: Path,
+    align_row_expected_identity: bool,
 ) -> None:
     payload = _load_fixture_payload("foundation_fixture_success.json")
     discovered_rows = payload["discovered_records"]
@@ -373,6 +381,8 @@ def test_fixture_pipeline_blocks_unflagged_tx_ers_plan_identity_mismatch(
     ]
     assert len(tx_rows) == 1
     tx_rows[0]["observed_plan_identity"] = "CA-PERS"
+    if align_row_expected_identity:
+        tx_rows[0]["expected_plan_identity"] = "CA-PERS"
     assert tx_rows[0]["mismatch_reason"] is None
 
     fixture_path = tmp_path / "fixture-tx-ers-identity-mismatch.json"

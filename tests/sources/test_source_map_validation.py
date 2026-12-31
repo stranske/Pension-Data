@@ -36,6 +36,13 @@ def _valid_row() -> dict[str, str]:
     }
 
 
+def test_blank_expected_plan_identity_fails_validation() -> None:
+    row = _valid_row()
+    row["expected_plan_identity"] = ""
+    findings = validate_source_map_entries(parse_source_map_rows([row]))
+    assert any(finding.code == "missing_expected_plan_identity" for finding in findings)
+
+
 def test_malformed_maps_fail_validation() -> None:
     row = _valid_row()
     row["seed_url"] = "mailto:not-valid"
