@@ -73,7 +73,12 @@ plan/period/source document, and one current, unsuperseded `aal_usd` and `ava_us
 The manifest's `input.source_document_id` must be nonempty, and every eligible core
 and cash-flow row must match it. Missing document identity fails before publication.
 Required facts must have persisted fact IDs, finite normalized USD amounts, page evidence,
-positive AAL, nonnegative AVA, and valid confidence or an explicit null. Conflicting or
+positive AAL, nonnegative AVA, and a present `confidence` key with a finite value in
+`[0, 1]` or an explicit null. Each required fact's `evidence_refs` must include at least
+one canonical page locator after `canonicalize_evidence_ref`, such as `p.40` or
+`p.1#table`; supplemental `text:` or `table:` anchors may appear alongside a page locator
+but cannot replace it. Placeholder-only refs such as `table:unknown` or text-only anchors
+are rejected. Conflicting or
 duplicate required facts are rejected rather than selected by row order. Artifact paths
 must resolve inside that pilot run; absolute, run-relative and legacy cwd-rooted pilot
 paths are supported. Missing, malformed or escaped declared artifacts fail closed.
