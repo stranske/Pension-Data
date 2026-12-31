@@ -41,6 +41,10 @@ Related contracts:
 - Revised content creates a new active artifact with `supersedes_artifact_id`.
 - Revised artifacts are reprocessed and produce new publish rows.
 - Prior artifact lineage is preserved through immutable artifact records.
+- A fetch instant earlier than the active artifact's observation window does not
+  displace the active revision; the late payload is stored as inactive history
+  (or rejected for publish when the ingestion layer returns no artifact id) and
+  the newer active row keeps `first_seen_at <= last_seen_at`.
 
 ## Retry + Failure Recovery
 

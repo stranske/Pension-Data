@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
 from pension_data.db.models.artifacts import RawArtifactRecord
 from pension_data.ingest.artifacts import (
     RawArtifactIngestionInput,
     ingest_raw_artifacts,
+    ingest_raw_artifacts_with_ids,
     lineage_for_artifact,
 )
 
@@ -43,6 +46,54 @@ def test_reingesting_same_content_does_not_create_duplicate_active_artifacts() -
     assert len(second_records) == 1
     assert second_records[0].is_active
     assert second_records[0].last_seen_at == "2026-03-03T00:00:00Z"
+
+
+def test_split_run_late_fetch_does_not_supersede_newer_active_revision() -> None:
+    """March 5 first, then unseen March 2 (offset TZ), then March 5 replay."""
+    march5_v2 = _input(fetched_at="2026-03-05T00:00:00Z", content=b"v2")
+    march2_v1 = _input(fetched_at="2026-03-02T08:00:00-08:00", content=b"v1")
+    chronological_inputs = [
+        _input(fetched_at="2026-03-02T00:00:00Z", content=b"v1"),
+        _input(fetched_at="2026-03-05T00:00:00Z", content=b"v2"),
+    ]
+
+    chrono_records, _ = ingest_raw_artifacts(existing_records=[], inputs=chronological_inputs)
+    chrono_active = [row for row in chrono_records if row.is_active][0]
+
+    split_records, _ = ingest_raw_artifacts(existing_records=[], inputs=[march5_v2])
+    split_records, split_metrics, split_ids = ingest_raw_artifacts_with_ids(
+        existing_records=split_records,
+        inputs=[march2_v1],
+    )
+    assert split_metrics.new_count == 1
+    assert split_ids == [None]
+    split_records, replay_metrics, replay_ids = ingest_raw_artifacts_with_ids(
+        existing_records=split_records,
+        inputs=[march5_v2],
+    )
+    assert replay_metrics.unchanged_count == 1
+    assert replay_ids[0] is not None
+
+    split_active = [row for row in split_records if row.is_active][0]
+    assert split_active.checksum_sha256 == chrono_active.checksum_sha256
+    assert len([row for row in split_records if row.is_active]) == 1
+    for row in split_records:
+        assert _record_interval_ok(row)
+
+    revert, revert_metrics = ingest_raw_artifacts(
+        existing_records=split_records,
+        inputs=[_input(fetched_at="2026-03-07T00:00:00Z", content=b"v1")],
+    )
+    assert revert_metrics.superseded_count == 1
+    assert [row for row in revert if row.is_active][0].checksum_sha256 == hashlib.sha256(
+        b"v1"
+    ).hexdigest()
+
+
+def _record_interval_ok(row: RawArtifactRecord) -> bool:
+    first = row.first_seen_at
+    last = row.last_seen_at
+    return first <= last
 
 
 def test_revised_content_creates_supersession_linked_artifact() -> None:
