@@ -144,7 +144,12 @@ def ingest_raw_artifacts_with_ids(
                     successor = (
                         records_by_id.get(successor_id) if successor_id is not None else None
                     )
-                    if successor is not None and successor.first_seen_at == existing.first_seen_at:
+                    if (
+                        successor is not None
+                        and successor.first_seen_at == existing.first_seen_at
+                        and _record_timestamp(successor.last_seen_at)
+                        > _record_timestamp(successor.first_seen_at)
+                    ):
                         input_artifact_ids[index] = artifact_id
                     else:
                         input_artifact_ids[index] = None

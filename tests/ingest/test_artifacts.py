@@ -235,6 +235,29 @@ def test_same_instant_superseded_revision_retry_returns_id_late_retry_returns_no
     assert late_retry_ids == [None]
 
 
+def test_two_late_revisions_same_instant_retry_returns_none() -> None:
+    """March-5 active, then two distinct late payloads at the same instant stay rejected on retry."""
+    instant = "2026-03-02T00:00:00Z"
+    march5_active = _input(fetched_at="2026-03-05T00:00:00Z", content=b"active-v2")
+    late_a = _input(fetched_at=instant, content=b"late-a")
+    late_b = _input(fetched_at=instant, content=b"late-b")
+
+    records, _, _ = ingest_raw_artifacts_with_ids(existing_records=[], inputs=[march5_active])
+    records, _, late_a_ids = ingest_raw_artifacts_with_ids(
+        existing_records=records, inputs=[late_a]
+    )
+    assert late_a_ids == [None]
+    records, _, late_b_ids = ingest_raw_artifacts_with_ids(
+        existing_records=records, inputs=[late_b]
+    )
+    assert late_b_ids == [None]
+
+    _, _, late_a_retry = ingest_raw_artifacts_with_ids(existing_records=records, inputs=[late_a])
+    assert late_a_retry == [None]
+    _, _, late_b_retry = ingest_raw_artifacts_with_ids(existing_records=records, inputs=[late_b])
+    assert late_b_retry == [None]
+
+
 def test_late_revision_spliced_into_lineage_when_active_has_predecessor() -> None:
     records, _ = ingest_raw_artifacts(
         existing_records=[],
