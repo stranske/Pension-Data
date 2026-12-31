@@ -116,10 +116,17 @@ def test_okfprs_fy2024_combined_acfr_pdf_aal_ava_funded_ratio_discount_rate() ->
         raw=parser_result.raw,
     )
     by_metric = {fact.metric_name: fact for fact in facts}
-    assert by_metric["aal_usd"].normalized_value == pytest.approx(4_694_324_677.0)
-    assert by_metric["ava_usd"].normalized_value == pytest.approx(3_367_100_343.0)
+    aal = by_metric["aal_usd"].normalized_value
+    ava = by_metric["ava_usd"].normalized_value
+    assert aal == pytest.approx(4_694_324_677.0)
+    assert ava == pytest.approx(3_367_100_343.0)
+    # d001613c wrongly took Unfunded AAL dollars or adjacent % Change cells.
+    assert aal != pytest.approx(1_327_224_334.0)
+    assert aal != pytest.approx(10_130_000.0)
+    assert ava != pytest.approx(4_510_000.0)
     assert by_metric["funded_ratio"].normalized_value == pytest.approx(0.717)
     assert by_metric["discount_rate"].normalized_value == pytest.approx(0.075)
+    assert by_metric["discount_rate"].normalized_value != pytest.approx(0.0535)
 
 
 def test_okfprs_fy2024_consistent_aal_ava_funded_ratio_not_auto_accept_blocked() -> None:
