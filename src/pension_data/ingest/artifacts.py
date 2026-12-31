@@ -63,6 +63,27 @@ def _record_timestamp(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(UTC)
 
 
+def _was_accepted_before_same_instant_supersession(
+    records_by_id: dict[str, RawArtifactRecord], record: RawArtifactRecord
+) -> bool:
+    """Tell an accepted zero-width row from a late one spliced in at the same instant.
+
+    Late rows are spliced after accepted rows sharing their instant, so only an accepted
+    row has a same-instant successor whose observation window advanced.
+    """
+    visited = {record.artifact_id}
+    successor_id = record.superseded_by_artifact_id
+    while successor_id is not None and successor_id not in visited:
+        visited.add(successor_id)
+        successor = records_by_id.get(successor_id)
+        if successor is None or successor.first_seen_at != record.first_seen_at:
+            return False
+        if _record_timestamp(successor.last_seen_at) > _record_timestamp(successor.first_seen_at):
+            return True
+        successor_id = successor.superseded_by_artifact_id
+    return False
+
+
 def ingest_raw_artifacts_with_ids(
     *,
     existing_records: list[RawArtifactRecord],
@@ -140,11 +161,7 @@ def ingest_raw_artifacts_with_ids(
                     and existing.first_seen_at == existing.last_seen_at
                     and fetched_time < _record_timestamp(active_row.first_seen_at)
                 ):
-                    successor_id = existing.superseded_by_artifact_id
-                    successor = (
-                        records_by_id.get(successor_id) if successor_id is not None else None
-                    )
-                    if successor is not None and successor.first_seen_at == existing.first_seen_at:
+                    if _was_accepted_before_same_instant_supersession(records_by_id, existing):
                         input_artifact_ids[index] = artifact_id
                     else:
                         input_artifact_ids[index] = None

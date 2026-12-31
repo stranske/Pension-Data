@@ -235,6 +235,56 @@ def test_same_instant_superseded_revision_retry_returns_id_late_retry_returns_no
     assert late_retry_ids == [None]
 
 
+def test_two_late_revisions_same_instant_retry_returns_none() -> None:
+    """March-5 active, then two distinct late payloads at the same instant stay rejected on retry."""
+    instant = "2026-03-02T00:00:00Z"
+    march5_active = _input(fetched_at="2026-03-05T00:00:00Z", content=b"active-v2")
+    late_a = _input(fetched_at=instant, content=b"late-a")
+    late_b = _input(fetched_at=instant, content=b"late-b")
+
+    records, _, _ = ingest_raw_artifacts_with_ids(existing_records=[], inputs=[march5_active])
+    records, _, late_a_ids = ingest_raw_artifacts_with_ids(
+        existing_records=records, inputs=[late_a]
+    )
+    assert late_a_ids == [None]
+    records, _, late_b_ids = ingest_raw_artifacts_with_ids(
+        existing_records=records, inputs=[late_b]
+    )
+    assert late_b_ids == [None]
+
+    _, _, late_a_retry = ingest_raw_artifacts_with_ids(existing_records=records, inputs=[late_a])
+    assert late_a_retry == [None]
+    _, _, late_b_retry = ingest_raw_artifacts_with_ids(existing_records=records, inputs=[late_b])
+    assert late_b_retry == [None]
+
+
+def test_three_same_instant_revisions_retry_keep_ids_and_late_sibling_stays_rejected() -> None:
+    instant = "2026-03-02T00:00:00Z"
+    accepted = [_input(fetched_at=instant, content=content) for content in (b"v1", b"v2", b"v3")]
+    late = _input(fetched_at=instant, content=b"late")
+    records: list[RawArtifactRecord] = []
+    accepted_ids: list[str | None] = []
+    for item in accepted:
+        records, _, ids = ingest_raw_artifacts_with_ids(existing_records=records, inputs=[item])
+        accepted_ids.extend(ids)
+    assert None not in accepted_ids
+    records, _ = ingest_raw_artifacts(
+        existing_records=records,
+        inputs=[_input(fetched_at="2026-03-05T00:00:00Z", content=b"v4")],
+    )
+
+    for item, accepted_id in zip(accepted, accepted_ids, strict=True):
+        _, _, ids = ingest_raw_artifacts_with_ids(existing_records=records, inputs=[item])
+        assert ids == [accepted_id]
+
+    records, _, late_ids = ingest_raw_artifacts_with_ids(existing_records=records, inputs=[late])
+    assert late_ids == [None]
+    for item, expected_id in zip([*accepted, late], [*accepted_ids, None], strict=True):
+        replayed, _, ids = ingest_raw_artifacts_with_ids(existing_records=records, inputs=[item])
+        assert ids == [expected_id]
+        assert replayed == records
+
+
 def test_late_revision_spliced_into_lineage_when_active_has_predecessor() -> None:
     records, _ = ingest_raw_artifacts(
         existing_records=[],
