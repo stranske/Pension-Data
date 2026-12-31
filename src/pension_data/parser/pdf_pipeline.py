@@ -118,13 +118,16 @@ _TABLE_VALUE_CELL_PATTERN = re.compile(
     r"(?:\s*(?:usd|cad|eur|gbp))?"
     r"(?:\s*(?:c\$|us\$|\$|€|£))?"
     r"(?:\s*\))?"
-    r"(?:\s*(?:\([a-z][a-z\s-]{0,48}\)|\([a-z0-9]{1,3}\)|[*†‡]+))*"
+    r"(?:\s*(?:\([a-z][a-z\s-]{0,48}\)|\((?=[^)]*\d)[a-z0-9]{1,3}\)|[*†‡]+))*"
     r"\s*$",
     re.IGNORECASE,
 )
 _TABLE_PLACEHOLDER_CELL_PATTERN = re.compile(
     r"^\s*(?:-|—|–|--|n/?a|nr|tbd|not\s+disclosed|none)\s*$",
     re.IGNORECASE,
+)
+_TABLE_VALUE_SUFFIX_FRAGMENT_PATTERN = re.compile(
+    r"(?i)^(?:\([a-z0-9]{1,3}\)|[*†‡]+|usd|cad|eur|gbp)$",
 )
 _PDF_INTERNAL_TOKEN_PATTERN = re.compile(
     r"(?:\bobj\b|endobj|stream|endstream|xref|trailer|startxref|/type|/length|/filter|flatedecode)",
@@ -1383,11 +1386,20 @@ def _colon_row_blocked_by_column_split(columns: Sequence[str]) -> bool:
     """Reject colon fallbacks when double-spaced layout leaves non-table trailing cells."""
     if len(columns) <= 2:
         return False
-    for cell in columns[1:]:
-        stripped = cell.strip()
-        if not stripped:
-            continue
-        if _looks_like_table_value_cell(stripped) or _looks_like_table_placeholder_cell(stripped):
+    value_cells = [cell.strip() for cell in columns[1:] if cell.strip()]
+    if not value_cells:
+        return False
+    rejoined_value = " ".join(value_cells)
+    if _looks_like_table_value_cell(rejoined_value):
+        for cell in value_cells:
+            if _looks_like_table_value_cell(cell) or _looks_like_table_placeholder_cell(cell):
+                continue
+            if _TABLE_VALUE_SUFFIX_FRAGMENT_PATTERN.fullmatch(cell):
+                continue
+            return True
+        return False
+    for cell in value_cells:
+        if _looks_like_table_value_cell(cell) or _looks_like_table_placeholder_cell(cell):
             continue
         return True
     return False
@@ -1802,6 +1814,8 @@ def _extract_table_rows(
                 and _looks_like_table_value_cell(right)
             ):
                 label, value = left.strip(), right.strip()
+        elif ":" in collapsed_line and _colon_row_blocked_by_column_split(columns):
+            active_year_headers = ()
         else:
             metric_like_row = None
             if not (":" in collapsed_line and "(" in collapsed_line.split(":", maxsplit=1)[1]):

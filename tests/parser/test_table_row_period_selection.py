@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Sequence
 from io import BytesIO
 from pathlib import Path
@@ -21,6 +22,7 @@ from pension_data.ops.one_pdf_pilot import resolve_one_pdf_pilot_input, run_one_
 from pension_data.parser import pdf_pipeline
 from pension_data.parser.doc_lineage_backend import DocLineagePages
 from pension_data.parser.pdf_pipeline import (
+    _TABLE_VALUE_CELL_PATTERN,
     PDFParserInput,
     _extract_table_rows,
     _metric_like_row_from_line,
@@ -1175,3 +1177,38 @@ def test_parenthetical_value_annotation_keeps_multi_year_funded_ratio(
     by_method = {row["metric_name"]: row["extraction_method"] for row in stored_rows}
     assert by_metric["funded_ratio"] == pytest.approx(0.81)
     assert by_method["funded_ratio"] == "table_lookup"
+
+
+def test_table_value_cell_pattern_matches_many_short_annotations_quickly() -> None:
+    """Repeated short footnote markers must not stall table-cell regex matching."""
+    cell = "81.0% " + " ".join(["(a)"] * 28) + " x"
+    started = time.perf_counter()
+    assert _TABLE_VALUE_CELL_PATTERN.fullmatch(cell) is None
+    assert time.perf_counter() - started < 0.25
+
+
+def test_double_spaced_colon_row_keeps_split_annotation_and_currency_suffix() -> None:
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=[
+            "Funded ratio:   81.0%   (a)",
+            "AAL:   $500,000   USD",
+        ],
+        target_year="2024",
+    )
+    assert [(row["label"], row["value"]) for row in rows] == [
+        ("Funded ratio", "81.0% (a)"),
+        ("AAL", "$500,000 USD"),
+    ]
+    assert _extract_table_rows(page_number=1, lines=["Funded ratio:  81.0%  (audited)"]) == []
+
+
+def test_blocked_colon_row_with_prose_suffix_skips_metric_like_fallback() -> None:
+    assert (
+        _extract_table_rows(
+            page_number=1,
+            lines=["Notes:   Funded ratio 81.0%   preliminary"],
+            target_year="2024",
+        )
+        == []
+    )
