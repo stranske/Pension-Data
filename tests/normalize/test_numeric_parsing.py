@@ -607,6 +607,8 @@ def test_heading_money_scale_unlisted_parenthetical_comma_rule(
     title: str, scale: str | None
 ) -> None:
     assert detect_heading_money_scale(title) == scale
+    page_scale = _page_line_money_scales([title, "AVA $510,000"])[1]
+    assert page_scale == scale
 
 
 def test_extract_money_unit_context_keeps_leading_declaration_before_comma_metric() -> None:
