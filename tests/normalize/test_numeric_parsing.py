@@ -511,6 +511,7 @@ def test_prose_note_does_not_change_money_scale() -> None:
         "Membership grew in thousands, according to the report.",
         "Over the past decade, billions of dollars, mostly equities, were paid.",
         "Membership increased in thousands except in rural areas.",
+        "The trustees estimated future payments, in billions (the estimate remains preliminary).",
     )
     for line in prose_in_scale_lines:
         assert detect_heading_money_scale(line) is None, f"prose falsely scaled: {line!r}"

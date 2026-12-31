@@ -227,6 +227,15 @@ _HEADING_TITLE_QUALIFIERS_PATTERN = re.compile(
     rf"(?:\s*[(,;–—-]?\s*{_HEADING_EXCEPTION_FRAGMENT})?\s*\)?\s*\.?",
     re.IGNORECASE,
 )
+_HEADING_COMMA_SCALE_TITLE_PREFIX_PATTERN = re.compile(
+    r"(?:^(?:schedule|statement)\b|^\(|^note:\s*(?:all\s+)?dollars?\b)",
+    re.IGNORECASE,
+)
+
+
+def _heading_comma_scale_title_prefix(prefix: str) -> bool:
+    """True when ``prefix`` looks like a table title before comma-led ``in <scale> (...)``."""
+    return _HEADING_COMMA_SCALE_TITLE_PREFIX_PATTERN.match(prefix.strip()) is not None
 
 
 def _heading_scale_narrative_prose(text: str) -> bool:
@@ -324,6 +333,7 @@ def detect_heading_money_scale(text: str) -> UnitScale | None:
                             ) and not (
                                 unlisted_parenthetical is not None
                                 and re.search(r",\s*$", prefix)
+                                and _heading_comma_scale_title_prefix(prefix)
                                 and not re.search(
                                     r"\bof\b",
                                     unlisted_parenthetical.group(1),
