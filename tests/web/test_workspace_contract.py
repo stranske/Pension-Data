@@ -706,6 +706,10 @@ const assertSeverityExport = (severity, expectedEntities) => {{
   for (const id of ids) {{
     if (!csv.includes(id)) throw new Error(`csv export missing finding ${{id}}`);
   }}
+  const json = JSON.stringify(flattenRows(filteredRows()));
+  for (const id of ids) {{
+    if (!json.includes(id)) throw new Error(`json export missing finding ${{id}} for severity=${{severity}}`);
+  }}
   if (ids.length !== expectedEntities.filter((e) => e !== "LEGACY-PILOT").length) {{
     throw new Error(`export finding ids did not match severity=${{severity}}`);
   }}
