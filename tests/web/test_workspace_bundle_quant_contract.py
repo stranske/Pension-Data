@@ -139,9 +139,9 @@ def test_pilot_cash_flow_artifact_reaches_real_metric_engine(tmp_path, monkeypat
         row for row in payload["metric_lineage"] if row["metric_name"] == "net_cash_flow_usd"
     )
     (fact_id,) = cash_metric["source_fact_ids"]
-    assert payload["fact_lineage"][fact_id]["identity_kind"].startswith(
-        "artifact digest plus row index"
-    )
+    flow_lineage = payload["fact_lineage"][fact_id]
+    assert flow_lineage["identity_kind"].startswith("artifact digest plus row index")
+    assert flow_lineage["row_index"] == 0
     flow_path = run / payload["input_artifacts"]["financial_flow_rows_json"]["path"]
     _rewrite(flow_path, lambda rows: rows[0].update(employer_contributions_usd=200_000_000))
     changed = build_quant_workspace(run)

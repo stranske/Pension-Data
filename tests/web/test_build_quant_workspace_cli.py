@@ -4,6 +4,10 @@ Integration tests already spawn this script as a subprocess, which never imports
 under coverage and does not observe ``main()``'s failure exit path directly. The except branch
 that maps producer ``ValueError``s to exit code 1 must be checked for ambiguous pilot flow rows,
 including disclosed mixed with undisclosed rows and duplicate undisclosed rows.
+
+deliberate-break: in ``workspace_producer.py``, move the ``len(flow_rows) > 1`` guard to after
+the disclosure loop as ``len(flows) > 1``; ``mixed-disclosed-first`` cases here and in
+``test_invalid_input_never_replaces_previous_artifact`` must fail until reverted.
 """
 
 from __future__ import annotations
