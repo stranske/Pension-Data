@@ -324,6 +324,121 @@ def test_valid_non_official_only_wins_over_contradictory_available_official_same
     assert readiness_row["extraction_blocker_reason"] == "non_official_only"
 
 
+def _dual_official_ready_and_stale_records(
+    *,
+    ready_url: str,
+    stale_url: str,
+    stale_first: bool,
+) -> list[SourceMapRecord]:
+    ready = SourceMapRecord(
+        plan_id="CA-PERS",
+        plan_period="FY2024",
+        cohort="state",
+        source_url=ready_url,
+        source_authority_tier="official",
+        official_resolution_state="available_official",
+        expected_plan_identity="CA-PERS",
+    )
+    stale = SourceMapRecord(
+        plan_id="CA-PERS",
+        plan_period="FY2024",
+        cohort="state",
+        source_url=stale_url,
+        source_authority_tier="official",
+        official_resolution_state="available_official",
+        expected_plan_identity="CA-PERS",
+        mismatch_reason="stale_period",
+    )
+    return [stale, ready] if stale_first else [ready, stale]
+
+
+def _assert_plan_year_readiness_consistent_with_dashboard(
+    records: list[SourceMapRecord],
+    run_root: Path,
+    *,
+    expected_ready_url: str,
+) -> None:
+    artifacts = build_readiness_artifacts(
+        records,
+        target_years=(2024,),
+        system_type_by_plan_id=_system_type_lookup(),
+    )
+    readiness_row = next(
+        row
+        for row in artifacts["plan_year_readiness_rows"]
+        if row["plan_id"] == "CA-PERS" and row["plan_year"] == 2024
+    )
+    gap_row = next(
+        row
+        for row in artifacts["annual_report_gap_rows"]
+        if row["plan_id"] == "CA-PERS" and row["plan_year"] == 2024
+    )
+    assert readiness_row["readiness_state"] == "ready"
+    assert readiness_row["is_extraction_ready"] is True
+    assert readiness_row["extraction_blocker_reason"] == ""
+    assert gap_row["annual_report_source_url"] == expected_ready_url
+    assert gap_row["coverage_gap_state"] == "full"
+
+    run_root.mkdir(parents=True, exist_ok=True)
+    paths = write_coverage_artifacts(artifacts, output_root=run_root)
+    readiness_csv_path = Path(paths["readiness_rows_csv"]).rename(run_root / "legacy_readiness.csv")
+    contract_path = run_root / "persistence_contract.json"
+    contract_path.write_text(
+        json.dumps({"source_authority_readiness": ["plan_id", "plan_period"]}),
+        encoding="utf-8",
+    )
+    review_artifact = build_extraction_quality_dashboard_artifact(
+        generated_at="2026-11-17T00:00:00Z",
+        artifact_date="2026-11-17",
+        persistence_contract_path=contract_path,
+        readiness_csv_path=readiness_csv_path,
+    )
+    validate_reviewable_findings_artifact(review_artifact)
+    finding = next(
+        item
+        for item in review_artifact["findings"]
+        if item["finding_id"] == "finding:CA-PERS:FY2024:extraction-readiness"
+    )
+    assert finding["value"] == 1.0
+    assert finding["severity"] == "info"
+    assert any("stale_period" in ref for ref in finding["provenance_refs"])
+    readiness_ref = review_artifact["source_artifact_ids"][1]
+    assert any(
+        ref == f"{readiness_ref}#CA-PERS:FY2024:source_authority_tier=official"
+        ":readiness_state=ready:extraction_blocker_reason=none"
+        for ref in finding["provenance_refs"]
+    )
+    assert any(
+        "extraction_blocker_reason=stale_period" in ref for ref in finding["provenance_refs"]
+    )
+
+
+def test_ready_official_wins_over_stale_official_peer_regardless_of_url_and_input_order(
+    tmp_path: Path,
+) -> None:
+    # Stale URL sorts ahead of the ready URL so URL-only tie-break would pick blocked_quality.
+    canonical_ready_url = "https://example.com/aaa-ready-official.pdf"
+    canonical_stale_url = "https://example.com/zzz-stale-official.pdf"
+    permutations = (
+        (canonical_ready_url, canonical_stale_url, False),
+        (canonical_ready_url, canonical_stale_url, True),
+        (canonical_stale_url, canonical_ready_url, False),
+        (canonical_stale_url, canonical_ready_url, True),
+    )
+    for index, (ready_url, stale_url, stale_first) in enumerate(permutations):
+        records = _dual_official_ready_and_stale_records(
+            ready_url=ready_url,
+            stale_url=stale_url,
+            stale_first=stale_first,
+        )
+        run_root = tmp_path / f"order-{index}"
+        _assert_plan_year_readiness_consistent_with_dashboard(
+            records,
+            run_root,
+            expected_ready_url=ready_url,
+        )
+
+
 def test_contradictory_available_official_wins_over_clean_not_found_same_plan_year() -> None:
     records = [
         SourceMapRecord(
