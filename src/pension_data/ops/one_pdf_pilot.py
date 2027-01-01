@@ -18,7 +18,10 @@ from pension_data.coverage.component_completeness import (
 from pension_data.db.models.artifacts import RawArtifactRecord
 from pension_data.db.models.funded_actuarial import FUNDED_ACTUARIAL_REQUIRED_METRICS
 from pension_data.export.workspace_bundle import build_workspace_bundle, write_workspace_bundle
-from pension_data.extract.actuarial.metrics import RawFundedActuarialInput
+from pension_data.extract.actuarial.metrics import (
+    RawFundedActuarialInput,
+    extract_funded_and_actuarial_metrics,
+)
 from pension_data.extract.persistence import (
     build_schema_component_datasets,
     extraction_persistence_contract,
@@ -35,8 +38,16 @@ from pension_data.ops.document_orchestration import (
     SourceDocumentJobItem,
     run_document_orchestration,
 )
-from pension_data.parser.pdf_pipeline import PDFParserInput, parse_pdf_to_funded_input
+from pension_data.parser.pdf_pipeline import (
+    PDFParserInput,
+    PDFParserResult,
+    parse_pdf_to_funded_input,
+)
+from pension_data.quality.parser_output_validation import validate_parser_outputs
 from pension_data.sources.schema import SOURCE_AUTHORITY_TIERS, SourceAuthorityTier
+
+# Sibling of the ``one_pdf_pilot`` run tree, so run discovery never reaches it.
+ONE_PDF_PILOT_REVIEW_DIRNAME = "one_pdf_pilot_review"
 
 _ALLOWED_UNIT_SCALES: tuple[UnitScale, ...] = ("usd", "thousand_usd", "million_usd", "billion_usd")
 
@@ -436,6 +447,93 @@ def _extract_manager_rows_from_pdf(pdf_bytes: bytes) -> tuple[ManagerRow, ...]:
     return tuple(rows)
 
 
+def _write_incomplete_parse_review_record(
+    *,
+    pilot_input: OnePdfPilotInput,
+    parser_result: PDFParserResult,
+    output_root: Path,
+    run_id: str,
+    pdf_path: Path,
+    pdf_bytes: bytes,
+    source_document_id: str,
+    source_url: str,
+    fetched_at: str,
+) -> Path | None:
+    """Save unverified candidates from an incomplete parse, or return None if there are none."""
+    if parser_result.raw is None:
+        return None
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id=pilot_input.plan_id,
+        plan_period=pilot_input.plan_period,
+        raw=parser_result.raw,
+    )
+    if not facts:
+        return None
+    # The completeness check already reports each missing metric; passing the extractor's
+    # missing_metric diagnostics too would queue every missing metric twice.
+    validation = validate_parser_outputs(
+        rows=facts,
+        diagnostics=[item for item in diagnostics if item.code != "missing_metric"],
+    )
+    pdf_sha256 = hashlib.sha256(pdf_bytes).hexdigest()
+    record = {
+        "record_type": "one_pdf_pilot_incomplete_parse_review",
+        "publication_status": "blocked",
+        "run_id": run_id,
+        "source": {
+            "pdf_path": str(pdf_path),
+            "pdf_sha256": pdf_sha256,
+            "source_document_id": source_document_id,
+            "source_url": source_url,
+            "fetched_at": fetched_at,
+            "mime_type": pilot_input.mime_type,
+            "plan_id": pilot_input.plan_id,
+            "plan_period": pilot_input.plan_period,
+            "effective_date": pilot_input.effective_date,
+            "ingestion_date": pilot_input.ingestion_date,
+            "default_money_unit_scale": pilot_input.default_money_unit_scale,
+            "source_authority_tier": pilot_input.source_authority_tier,
+        },
+        "parser": {
+            "stage_name": parser_result.stage_name,
+            "stage_confidence": parser_result.stage_confidence,
+            "escalation_required": parser_result.escalation_required,
+        },
+        "missing_metrics": list(parser_result.missing_metrics),
+        "unverified_candidates": [
+            {**asdict(fact), "verification_status": "unverified"} for fact in facts
+        ],
+        "warnings": {
+            "actionable_flags": list(parser_result.actionable_flags),
+            "validation_findings": [asdict(finding) for finding in validation.findings],
+        },
+        "review_queue_rows": [
+            {
+                "queue_id": row.queue_id,
+                "plan_id": row.plan_id,
+                "plan_period": row.plan_period,
+                "metric_name": row.metric_name,
+                "confidence": row.confidence,
+                "routing_outcome": row.routing_outcome,
+                "priority": row.priority,
+                "state": row.state,
+                "created_at": row.created_at.isoformat(),
+                "evidence_refs": list(row.evidence_refs),
+            }
+            for row in validation.review_queue_rows
+        ],
+    }
+    # The PDF fingerprint keeps attempts on different documents under one run ID apart.
+    path = (
+        output_root
+        / ONE_PDF_PILOT_REVIEW_DIRNAME
+        / run_id
+        / f"review_record-{pdf_sha256[:12]}.json"
+    )
+    _write_json(path, record)
+    return path
+
+
 def run_one_pdf_pilot(
     *,
     pilot_input: OnePdfPilotInput,
@@ -494,10 +592,24 @@ def run_one_pdf_pilot(
     )
     if not manager_rows and (parser_result.raw is None or parser_result.missing_metrics):
         missing = ", ".join(parser_result.missing_metrics) or "unknown"
-        raise ValueError(
+        message = (
             f"Unable to parse required funded metrics from PDF. Missing metrics: {missing}. "
             "If this PDF is image-only, OCR fallback must be configured."
         )
+        review_record = _write_incomplete_parse_review_record(
+            pilot_input=pilot_input,
+            parser_result=parser_result,
+            output_root=output_root,
+            run_id=effective_run_id,
+            pdf_path=pdf_path,
+            pdf_bytes=pdf_bytes,
+            source_document_id=source_document_id,
+            source_url=source_url,
+            fetched_at=fetched_at,
+        )
+        if review_record is not None:
+            message += f" Unverified candidates saved for review: {review_record}"
+        raise ValueError(message)
     if not has_partial_funded and manager_rows:
         missing_metrics = parser_result.missing_metrics or FUNDED_ACTUARIAL_REQUIRED_METRICS
         extra_flags = (

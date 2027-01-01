@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import importlib.util
 import json
 from dataclasses import replace
 from io import BytesIO
@@ -10,18 +12,22 @@ from pathlib import Path
 import pytest
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+from tests.parser.test_pdf_pipeline import _build_pypdf_split_actuarial_pdf
 
 import pension_data.ops.one_pdf_pilot as pilot_module
 from pension_data.api.artifact_data import load_query_data_snapshot
 from pension_data.db.models.artifacts import RawArtifactRecord
+from pension_data.ops import one_pdf_pilot_cli
 from pension_data.ops.document_orchestration import DocumentOrchestrationState
 from pension_data.ops.one_pdf_pilot import (
+    ONE_PDF_PILOT_REVIEW_DIRNAME,
     OnePdfPilotInput,
     one_pdf_pilot_input_contract,
     resolve_one_pdf_pilot_input,
     resolve_one_pdf_pilot_runtime_options,
     run_one_pdf_pilot,
 )
+from pension_data.quant.workspace_producer import build_quant_workspace
 from pension_data.sources.schema import SOURCE_AUTHORITY_TIERS, SourceAuthorityTier
 
 
@@ -474,6 +480,132 @@ def test_one_pdf_pilot_fails_when_required_metrics_are_missing(tmp_path: Path) -
             output_root=tmp_path / "outputs",
             run_id="pilot-missing-metrics",
         )
+    # Nothing recognizable was found, so there is no evidence to retain.
+    assert not (tmp_path / "outputs").exists()
+
+
+def _blank_participant_count_input(tmp_path: Path) -> OnePdfPilotInput:
+    pdf_path = tmp_path / "blank-participant-count.pdf"
+    pdf_path.write_bytes(_build_pypdf_split_actuarial_pdf("-"))
+    return OnePdfPilotInput(
+        pdf_path=pdf_path,
+        plan_id="CA-PERS",
+        plan_period="FY2024",
+        effective_date="2024-06-30",
+        ingestion_date="2026-03-03",
+        source_document_id="doc:incomplete",
+        parser_backend="legacy",
+    )
+
+
+def test_incomplete_parse_exits_nonzero_and_retains_review_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pilot_input = _blank_participant_count_input(tmp_path)
+    output_root = tmp_path / "outputs"
+    argv = ["one-pdf-pilot", "--output-root", str(output_root), "--run-id", "incomplete"]
+    for field in (
+        "pdf_path",
+        "plan_id",
+        "plan_period",
+        "effective_date",
+        "ingestion_date",
+        "source_document_id",
+        "parser_backend",
+    ):
+        argv += [f"--{field.replace('_', '-')}", str(getattr(pilot_input, field))]
+    monkeypatch.setattr("sys.argv", argv)
+
+    assert one_pdf_pilot_cli.main() == 1
+
+    stderr = capsys.readouterr().err
+    assert "Missing metrics: participant_count." in stderr
+    [record_path] = (output_root / ONE_PDF_PILOT_REVIEW_DIRNAME).rglob("*.json")
+    assert str(record_path) in stderr
+    assert not (output_root / "one_pdf_pilot").exists()
+
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    assert record["publication_status"] == "blocked"
+    assert record["source"]["source_document_id"] == "doc:incomplete"
+    assert (
+        record["source"]["pdf_sha256"]
+        == hashlib.sha256(pilot_input.pdf_path.read_bytes()).hexdigest()
+    )
+    assert record["missing_metrics"] == ["participant_count"]
+
+    candidates = {row["metric_name"]: row for row in record["unverified_candidates"]}
+    # No participant count is invented from the page-number footer ("12").
+    assert {name: row["normalized_value"] for name, row in candidates.items()} == pytest.approx(
+        {
+            "funded_ratio": 0.80,
+            "aal_usd": 612_345_000_000.0,
+            "ava_usd": 489_876_000_000.0,
+            "discount_rate": 0.0675,
+            "employer_contribution_rate": 0.142,
+            "employee_contribution_rate": 0.075,
+        }
+    )
+    for row in candidates.values():
+        assert row["verification_status"] == "unverified"
+        assert row["evidence_refs"]
+        assert all(ref.startswith("p.1#") for ref in row["evidence_refs"])
+
+    [missing_row] = [
+        row for row in record["review_queue_rows"] if row["metric_name"] == "participant_count"
+    ]
+    assert missing_row["state"] == "new"
+    assert missing_row["priority"] == "high"
+    assert missing_row["evidence_refs"] == []
+    assert any(
+        finding["code"] == "required_metric_missing"
+        and finding["metric_name"] == "participant_count"
+        for finding in record["warnings"]["validation_findings"]
+    )
+    assert any("participant_count" in flag for flag in record["warnings"]["actionable_flags"])
+
+
+def test_incomplete_attempt_does_not_change_queried_facts_or_reach_consumers(
+    tmp_path: Path,
+) -> None:
+    output_root = tmp_path / "outputs"
+    complete_pdf = tmp_path / "complete.pdf"
+    complete_pdf.write_bytes(_build_pypdf_split_actuarial_pdf("325,000"))
+    incomplete_input = _blank_participant_count_input(tmp_path)
+    run_one_pdf_pilot(
+        pilot_input=replace(
+            incomplete_input, pdf_path=complete_pdf, source_document_id="doc:complete"
+        ),
+        output_root=output_root,
+        run_id="complete",
+    )
+    before = load_query_data_snapshot(output_root)
+    assert "participant_count" in {row.metric_name for row in before.metric_history_rows}
+    run_tree = output_root / "one_pdf_pilot"
+    files_before = {path: path.read_bytes() for path in run_tree.rglob("*") if path.is_file()}
+
+    with pytest.raises(ValueError, match="Unable to parse required funded metrics"):
+        run_one_pdf_pilot(
+            pilot_input=incomplete_input, output_root=output_root, run_id="incomplete"
+        )
+
+    assert load_query_data_snapshot(output_root) == before
+    assert files_before == {
+        path: path.read_bytes() for path in run_tree.rglob("*") if path.is_file()
+    }
+
+    review_root = output_root / ONE_PDF_PILOT_REVIEW_DIRNAME
+    review_dir = review_root / "incomplete"
+    assert [path.name.startswith("review_record-") for path in review_dir.iterdir()] == [True]
+    builder_path = Path(__file__).resolve().parents[2] / "scripts/web/build_workspace_bundle.py"
+    builder_spec = importlib.util.spec_from_file_location("build_workspace_bundle", builder_path)
+    assert builder_spec is not None and builder_spec.loader is not None
+    bundle_builder = importlib.util.module_from_spec(builder_spec)
+    builder_spec.loader.exec_module(bundle_builder)
+    for directory in (review_root, review_dir):
+        with pytest.raises(ValueError, match="run manifest not found"):
+            bundle_builder.build_workspace_bundle(directory)
+        with pytest.raises(FileNotFoundError, match="run_manifest.json"):
+            build_quant_workspace(directory)
 
 
 def test_one_pdf_pilot_default_source_document_id_is_content_stable(
@@ -977,8 +1109,6 @@ def test_skipped_pilot_replay_preserves_disclosed_financial_flows(tmp_path, monk
 def test_escalation_and_declared_authority_survive_to_bundle_and_api(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import importlib.util
-
     from fastapi.testclient import TestClient
 
     from pension_data.api.app import create_app
