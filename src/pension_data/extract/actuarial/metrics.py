@@ -62,6 +62,9 @@ MoneyScaleSource = Literal["explicit", "heading", "default"]
 # Table-row key the parser uses to carry the unit declared by the enclosing
 # table/page heading (e.g. "(in thousands)") to each row beneath it.
 TABLE_ROW_MONEY_SCALE_KEY = "money_unit_scale"
+TABLE_ROW_AMBIGUITY_KEY = "year_ambiguity"
+TABLE_ROW_SOURCE_INDEX_KEY = "source_text_block_index"
+DURATION_UNIT_SUFFIX_PATTERN = re.compile(r"\s*(?:years?|months?|weeks?|days?)\b", re.IGNORECASE)
 _UNIT_SCALES: frozenset[str] = frozenset(get_args(UnitScale))
 
 PARSER_VERSION = "funded_actuarial_v1"
@@ -108,6 +111,8 @@ class RawFundedActuarialInput:
     # The parser has already resolved heading scope for every row and text block.
     money_scales_are_page_scoped: bool = False
     manager_rows: tuple[ManagerRow, ...] = ()
+    # Original block indexes when a parser stage keeps only a subset of the page text.
+    text_block_source_indexes: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +153,9 @@ def _extract_numeric_and_window_after_alias(
             parsed = _find_numeric_token(window, skip_money_unit_annotations=metric_kind == "money")
             if parsed is not None:
                 value, value_end = parsed
+                if DURATION_UNIT_SUFFIX_PATTERN.match(window, value_end):
+                    start_index = search_start
+                    continue
                 trailing = _VALUE_TRAILING_UNIT_PATTERN.match(window, value_end)
                 local_span = window[: trailing.end() if trailing is not None else value_end]
                 prefix = text[:match_index]
@@ -647,14 +655,54 @@ def extract_funded_and_actuarial_metrics(
         None if raw.money_scales_are_page_scoped else _document_heading_money_scale(raw.text_blocks)
     )
     target_year = extract_plan_period_year(plan_period)
+    ambiguous_rows = [row for row in raw.table_rows if TABLE_ROW_AMBIGUITY_KEY in row]
+    diagnostics: list[ExtractionDiagnostic] = []
 
     for metric_name, (metric_kind, aliases) in _METRIC_DEFINITIONS.items():
+        ambiguous_blocks: set[tuple[str, str, str | None]] = set()
+        for row in ambiguous_rows:
+            label = row.get("label", "").lower()
+            if metric_name == "aal_usd" and _aal_alias_match_disallowed(label=label):
+                continue
+            if any(alias in label for alias in aliases):
+                evidence_ref = table_evidence_ref(row.get("evidence_ref"))
+                text_ref = evidence_ref.removesuffix("#table") + "#text"
+                ambiguous_blocks.add(
+                    (text_ref, row.get("match_context", ""), row.get(TABLE_ROW_SOURCE_INDEX_KEY))
+                )
+                diagnostics.append(
+                    ExtractionDiagnostic(
+                        code="ambiguous_metric",
+                        severity="warning",
+                        metric_name=metric_name,
+                        message=row[TABLE_ROW_AMBIGUITY_KEY],
+                        evidence_refs=(evidence_ref,),
+                    )
+                )
+        if ambiguous_blocks:
+            ambiguous_contexts = {(ref, block) for ref, block, _ in ambiguous_blocks}
+            for row in raw.table_rows:
+                if row.get("complex_table") != "true" or TABLE_ROW_SOURCE_INDEX_KEY not in row:
+                    continue
+                text_ref = (
+                    table_evidence_ref(row.get("evidence_ref")).removesuffix("#table") + "#text"
+                )
+                context = row.get("match_context", "")
+                if (text_ref, context) in ambiguous_contexts:
+                    # Read this occurrence through its mapped columns instead of its raw text.
+                    ambiguous_blocks.add((text_ref, context, row[TABLE_ROW_SOURCE_INDEX_KEY]))
         for index, block in enumerate(raw.text_blocks):
             provided_ref = (
                 raw.text_block_evidence_refs[index]
                 if index < len(raw.text_block_evidence_refs)
                 else ""
             )
+            source_index = (
+                raw.text_block_source_indexes[index] if raw.text_block_source_indexes else index
+            )
+            source_block = (provided_ref, block, str(source_index))
+            if source_block in ambiguous_blocks or (provided_ref, block, None) in ambiguous_blocks:
+                continue
             page_key = _page_key_from_evidence_ref(provided_ref)
             candidate = _find_candidate_in_text(
                 metric_name=metric_name,
@@ -677,6 +725,8 @@ def extract_funded_and_actuarial_metrics(
             if candidate is not None:
                 candidates_by_metric[metric_name].append(candidate)
         for row in raw.table_rows:
+            if TABLE_ROW_AMBIGUITY_KEY in row:
+                continue
             row_page_key = _page_key_from_evidence_ref(table_evidence_ref(row.get("evidence_ref")))
             candidate = _find_candidate_in_table_row(
                 metric_name=metric_name,
@@ -695,7 +745,6 @@ def extract_funded_and_actuarial_metrics(
                 candidates_by_metric[metric_name].append(candidate)
 
     staging_facts: list[FundedActuarialStagingFact] = []
-    diagnostics: list[ExtractionDiagnostic] = []
     for metric_name in FUNDED_ACTUARIAL_REQUIRED_METRICS:
         selected, metric_diagnostics = _resolve_candidates(
             metric_name=metric_name,
