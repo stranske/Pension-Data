@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Sequence
 from io import BytesIO
 from pathlib import Path
@@ -21,6 +22,7 @@ from pension_data.ops.one_pdf_pilot import resolve_one_pdf_pilot_input, run_one_
 from pension_data.parser import pdf_pipeline
 from pension_data.parser.doc_lineage_backend import DocLineagePages
 from pension_data.parser.pdf_pipeline import (
+    _TABLE_VALUE_CELL_PATTERN,
     PDFParserInput,
     _extract_table_rows,
     _metric_like_row_from_line,
@@ -1021,3 +1023,192 @@ def test_parenthetical_description_and_placeholder_rows_keep_year_headers(
     assert rows[0]["value"] == "$500,000"
     assert rows[1]["value"] == "81.0%"
     assert rows[1]["2024"] == "81.0%"
+
+
+def _issue_1243_schedule_lines(*, separator: str, funded_line: str, adc_line: str) -> list[str]:
+    return [
+        "Schedule (in thousands)",
+        separator.join(["Fiscal year", "2024", "2023"]),
+        adc_line,
+        funded_line,
+        separator.join(["AAL", "$500,000", "$480,000"]),
+        separator.join(["AVA", "$405,000", "$369,600"]),
+        separator.join(["Discount rate", "6.75%", "7.00%"]),
+        separator.join(["Employer contribution rate", "14.2%", "13.9%"]),
+        separator.join(["Employee contribution rate", "7.5%", "7.5%"]),
+        separator.join(["Participant count", "21,408", "21,100"]),
+    ]
+
+
+@pytest.mark.parametrize("separator", [" | ", "   "], ids=["pipe", "space"])
+def test_all_blank_metric_row_keeps_year_headers_for_funded_ratio(
+    separator: str, tmp_path: Path
+) -> None:
+    """#1243: blank ADC-rate row must not clear descending FY2024/FY2023 headers."""
+    funded_line = separator.join(["Funded ratio", "81.0%", "77.0%"])
+    adc_line = separator.join(["ADC rate", "", ""]) if separator == " | " else "ADC rate"
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=[
+            separator.join(["Fiscal year", "2024", "2023"]),
+            adc_line,
+            funded_line,
+        ],
+        target_year="2024",
+    )
+    assert len(rows) == 1
+    assert rows[0]["label"] == "Funded ratio"
+    assert rows[0]["value"] == "81.0%"
+    assert rows[0]["2024"] == "81.0%"
+    assert rows[0]["2023"] == "77.0%"
+
+    pdf_path = tmp_path / f"issue_1243_blank_adc_row_{separator.strip() or 'pipe'}.pdf"
+    pdf_path.write_bytes(
+        _build_text_pdf(
+            _issue_1243_schedule_lines(
+                separator=separator, funded_line=funded_line, adc_line=adc_line
+            )
+        )
+    )
+    artifacts = run_one_pdf_pilot(
+        pilot_input=resolve_one_pdf_pilot_input(
+            pdf_path=pdf_path,
+            plan_id="T",
+            plan_period="FY2024",
+            effective_date="2024-06-30",
+            ingestion_date="2026-12-31",
+            default_money_unit_scale="thousand_usd",
+        ),
+        output_root=tmp_path / "issue_1243_blank_adc_out",
+        run_id="issue_1243_blank_adc_row",
+    )
+    stored_rows = json.loads(
+        Path(artifacts["staging_core_metrics_json"]).read_text(encoding="utf-8")
+    )
+    by_metric = {row["metric_name"]: row["normalized_value"] for row in stored_rows}
+    by_method = {row["metric_name"]: row["extraction_method"] for row in stored_rows}
+    assert by_metric["funded_ratio"] == pytest.approx(0.81)
+    assert by_method["funded_ratio"] == "table_lookup"
+
+    reportlab_pdf = tmp_path / "issue_1243_blank_adc_reportlab.pdf"
+    reportlab_pdf.write_bytes(
+        _build_reportlab_style_pdf(
+            [
+                separator.join(["Fiscal year", "2024", "2023"]),
+                adc_line,
+                funded_line,
+            ]
+        )
+    )
+    parsed = parse_pdf_to_funded_input(
+        PDFParserInput(
+            source_document_id="doc:issue-1243-blank-adc",
+            source_url="https://example.org/report.pdf",
+            effective_date="2024-06-30",
+            ingestion_date="2026-12-31",
+            default_money_unit_scale="thousand_usd",
+            pdf_bytes=reportlab_pdf.read_bytes(),
+            parser_backend="legacy",
+            plan_period="FY2024",
+        )
+    )
+    assert parsed.raw is not None
+    facts, _ = extract_funded_and_actuarial_metrics(
+        plan_id="T",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    funded_fact = next(fact for fact in facts if fact.metric_name == "funded_ratio")
+    assert funded_fact.normalized_value == pytest.approx(0.81)
+    assert funded_fact.extraction_method == "table_lookup"
+
+
+@pytest.mark.parametrize("separator", [" | ", "   "], ids=["pipe", "space"])
+def test_parenthetical_value_annotation_keeps_multi_year_funded_ratio(
+    separator: str, tmp_path: Path
+) -> None:
+    """#1243: one annotated value cell must not drop the whole pipe/space table row."""
+    funded_line = separator.join(["Funded ratio", "77.0% (restated)", "81.0%"])
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=[
+            separator.join(["Fiscal year", "2023", "2024"]),
+            funded_line,
+        ],
+        target_year="2024",
+    )
+    assert len(rows) == 1
+    assert rows[0]["value"] == "81.0%"
+    assert rows[0]["2023"] == "77.0% (restated)"
+    assert rows[0]["2024"] == "81.0%"
+
+    pdf_path = tmp_path / f"issue_1243_restated_{separator.strip() or 'pipe'}.pdf"
+    pdf_path.write_bytes(
+        _build_text_pdf(
+            [
+                "Schedule (in thousands)",
+                separator.join(["Fiscal year", "2023", "2024"]),
+                funded_line,
+                separator.join(["AAL", "$480,000", "$500,000"]),
+                separator.join(["AVA", "$369,600", "$405,000"]),
+                separator.join(["Discount rate", "7.00%", "6.75%"]),
+                separator.join(["Employer contribution rate", "13.9%", "14.2%"]),
+                separator.join(["Employee contribution rate", "7.5%", "7.5%"]),
+                separator.join(["Participant count", "21,100", "21,408"]),
+            ]
+        )
+    )
+    artifacts = run_one_pdf_pilot(
+        pilot_input=resolve_one_pdf_pilot_input(
+            pdf_path=pdf_path,
+            plan_id="T",
+            plan_period="FY2024",
+            effective_date="2024-06-30",
+            ingestion_date="2026-12-31",
+            default_money_unit_scale="thousand_usd",
+        ),
+        output_root=tmp_path / "issue_1243_restated_out",
+        run_id="issue_1243_restated_annotation",
+    )
+    stored_rows = json.loads(
+        Path(artifacts["staging_core_metrics_json"]).read_text(encoding="utf-8")
+    )
+    by_metric = {row["metric_name"]: row["normalized_value"] for row in stored_rows}
+    by_method = {row["metric_name"]: row["extraction_method"] for row in stored_rows}
+    assert by_metric["funded_ratio"] == pytest.approx(0.81)
+    assert by_method["funded_ratio"] == "table_lookup"
+
+
+def test_table_value_cell_pattern_matches_many_short_annotations_quickly() -> None:
+    """Repeated short footnote markers must not stall table-cell regex matching."""
+    cell = "81.0% " + " ".join(["(a)"] * 28) + " x"
+    started = time.perf_counter()
+    assert _TABLE_VALUE_CELL_PATTERN.fullmatch(cell) is None
+    assert time.perf_counter() - started < 0.25
+
+
+def test_double_spaced_colon_row_keeps_split_annotation_and_currency_suffix() -> None:
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=[
+            "Funded ratio:   81.0%   (a)",
+            "AAL:   $500,000   USD",
+        ],
+        target_year="2024",
+    )
+    assert [(row["label"], row["value"]) for row in rows] == [
+        ("Funded ratio", "81.0% (a)"),
+        ("AAL", "$500,000 USD"),
+    ]
+    assert _extract_table_rows(page_number=1, lines=["Funded ratio:  81.0%  (audited)"]) == []
+
+
+def test_blocked_colon_row_with_prose_suffix_skips_metric_like_fallback() -> None:
+    assert (
+        _extract_table_rows(
+            page_number=1,
+            lines=["Notes:   Funded ratio 81.0%   preliminary"],
+            target_year="2024",
+        )
+        == []
+    )

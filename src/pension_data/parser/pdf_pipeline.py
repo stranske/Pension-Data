@@ -118,13 +118,16 @@ _TABLE_VALUE_CELL_PATTERN = re.compile(
     r"(?:\s*(?:usd|cad|eur|gbp))?"
     r"(?:\s*(?:c\$|us\$|\$|€|£))?"
     r"(?:\s*\))?"
-    r"(?:\s*(?:\([a-z0-9]{1,3}\)|[*†‡]+))?"
+    r"(?:\s*(?:\([a-z][a-z\s-]{0,48}\)|\((?=[^)]*\d)[a-z0-9]{1,3}\)|[*†‡]+))*"
     r"\s*$",
     re.IGNORECASE,
 )
 _TABLE_PLACEHOLDER_CELL_PATTERN = re.compile(
     r"^\s*(?:-|—|–|--|n/?a|nr|tbd|not\s+disclosed|none)\s*$",
     re.IGNORECASE,
+)
+_TABLE_VALUE_SUFFIX_FRAGMENT_PATTERN = re.compile(
+    r"(?i)^(?:\([a-z0-9]{1,3}\)|[*†‡]+|usd|cad|eur|gbp)$",
 )
 _PDF_INTERNAL_TOKEN_PATTERN = re.compile(
     r"(?:\bobj\b|endobj|stream|endstream|xref|trailer|startxref|/type|/length|/filter|flatedecode)",
@@ -1379,6 +1382,29 @@ def _is_known_metric_colon_row(line: str) -> bool:
     return _looks_like_metric_label(label) and _cell_has_metric_value(value)
 
 
+def _colon_row_blocked_by_column_split(columns: Sequence[str]) -> bool:
+    """Reject colon fallbacks when double-spaced layout leaves non-table trailing cells."""
+    if len(columns) <= 2:
+        return False
+    value_cells = [cell.strip() for cell in columns[1:] if cell.strip()]
+    if not value_cells:
+        return False
+    rejoined_value = " ".join(value_cells)
+    if _looks_like_table_value_cell(rejoined_value):
+        for cell in value_cells:
+            if _looks_like_table_value_cell(cell) or _looks_like_table_placeholder_cell(cell):
+                continue
+            if _TABLE_VALUE_SUFFIX_FRAGMENT_PATTERN.fullmatch(cell):
+                continue
+            return True
+        return False
+    for cell in value_cells:
+        if _looks_like_table_value_cell(cell) or _looks_like_table_placeholder_cell(cell):
+            continue
+        return True
+    return False
+
+
 def _trailing_columns_look_like_year_header(trailing_values: Sequence[str]) -> bool:
     """Recognize multiple leading years, optionally followed by text headings."""
     non_empty_values = [value.strip() for value in trailing_values if value.strip()]
@@ -1657,6 +1683,15 @@ def _extract_table_rows(
         ):
             # Placeholder-only row ("N/A | N/A"): skip it and keep the year headers.
             continue
+        if (
+            len(columns) >= 2
+            and active_year_headers
+            and _looks_like_metric_label(label_candidate)
+            and not non_empty_value_cells
+            and not _looks_like_prose_table_label(label_candidate, check_word_limit=False)
+        ):
+            # All-blank value cells ("ADC rate | | "): skip without clearing year headers.
+            continue
         if len(columns) >= 2 and _looks_like_metric_label(label_candidate):
             inline_years: list[str] = []
             value_columns: list[str] = []
@@ -1737,7 +1772,11 @@ def _extract_table_rows(
                         column for column in value_columns if _looks_like_table_value_cell(column)
                     ]
                     value = numeric_columns[-1]
-            elif not _looks_like_prose_line(collapsed_line) and ":" in collapsed_line:
+            elif (
+                not _looks_like_prose_line(collapsed_line)
+                and ":" in collapsed_line
+                and not _colon_row_blocked_by_column_split(columns)
+            ):
                 active_year_headers = ()
                 left, right = collapsed_line.split(":", 1)
                 if (
@@ -1766,7 +1805,7 @@ def _extract_table_rows(
         elif _looks_like_prose_line(collapsed_line):
             active_year_headers = ()
             continue
-        elif ":" in collapsed_line:
+        elif ":" in collapsed_line and not _colon_row_blocked_by_column_split(columns):
             active_year_headers = ()
             left, right = collapsed_line.split(":", 1)
             if (
@@ -1775,6 +1814,8 @@ def _extract_table_rows(
                 and _looks_like_table_value_cell(right)
             ):
                 label, value = left.strip(), right.strip()
+        elif ":" in collapsed_line and _colon_row_blocked_by_column_split(columns):
+            active_year_headers = ()
         else:
             metric_like_row = None
             if not (":" in collapsed_line and "(" in collapsed_line.split(":", maxsplit=1)[1]):
@@ -1783,7 +1824,15 @@ def _extract_table_rows(
                 active_year_headers = ()
                 label, value = metric_like_row
             elif active_year_headers:
-                active_year_headers = ()
+                metric_label_without_values = (
+                    len(columns) <= 1
+                    and _looks_like_metric_label(collapsed_line.strip())
+                    and not _looks_like_prose_table_label(
+                        collapsed_line.strip(), check_word_limit=False
+                    )
+                )
+                if not metric_label_without_values:
+                    active_year_headers = ()
 
         if not label or not value:
             continue
