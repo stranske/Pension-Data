@@ -62,6 +62,7 @@ MoneyScaleSource = Literal["explicit", "heading", "default"]
 # Table-row key the parser uses to carry the unit declared by the enclosing
 # table/page heading (e.g. "(in thousands)") to each row beneath it.
 TABLE_ROW_MONEY_SCALE_KEY = "money_unit_scale"
+TABLE_ROW_AMBIGUITY_KEY = "year_ambiguity"
 _UNIT_SCALES: frozenset[str] = frozenset(get_args(UnitScale))
 
 PARSER_VERSION = "funded_actuarial_v1"
@@ -647,14 +648,33 @@ def extract_funded_and_actuarial_metrics(
         None if raw.money_scales_are_page_scoped else _document_heading_money_scale(raw.text_blocks)
     )
     target_year = extract_plan_period_year(plan_period)
+    ambiguous_rows = [row for row in raw.table_rows if TABLE_ROW_AMBIGUITY_KEY in row]
+    diagnostics: list[ExtractionDiagnostic] = []
 
     for metric_name, (metric_kind, aliases) in _METRIC_DEFINITIONS.items():
+        ambiguous_blocks: set[tuple[str, str]] = set()
+        for row in ambiguous_rows:
+            if any(alias in row.get("label", "").lower() for alias in aliases):
+                evidence_ref = table_evidence_ref(row.get("evidence_ref"))
+                text_ref = evidence_ref.removesuffix("#table") + "#text"
+                ambiguous_blocks.add((text_ref, row.get("match_context", "")))
+                diagnostics.append(
+                    ExtractionDiagnostic(
+                        code="ambiguous_metric",
+                        severity="warning",
+                        metric_name=metric_name,
+                        message=row[TABLE_ROW_AMBIGUITY_KEY],
+                        evidence_refs=(evidence_ref,),
+                    )
+                )
         for index, block in enumerate(raw.text_blocks):
             provided_ref = (
                 raw.text_block_evidence_refs[index]
                 if index < len(raw.text_block_evidence_refs)
                 else ""
             )
+            if (provided_ref, block) in ambiguous_blocks:
+                continue
             page_key = _page_key_from_evidence_ref(provided_ref)
             candidate = _find_candidate_in_text(
                 metric_name=metric_name,
@@ -677,6 +697,8 @@ def extract_funded_and_actuarial_metrics(
             if candidate is not None:
                 candidates_by_metric[metric_name].append(candidate)
         for row in raw.table_rows:
+            if TABLE_ROW_AMBIGUITY_KEY in row:
+                continue
             row_page_key = _page_key_from_evidence_ref(table_evidence_ref(row.get("evidence_ref")))
             candidate = _find_candidate_in_table_row(
                 metric_name=metric_name,
@@ -695,7 +717,6 @@ def extract_funded_and_actuarial_metrics(
                 candidates_by_metric[metric_name].append(candidate)
 
     staging_facts: list[FundedActuarialStagingFact] = []
-    diagnostics: list[ExtractionDiagnostic] = []
     for metric_name in FUNDED_ACTUARIAL_REQUIRED_METRICS:
         selected, metric_diagnostics = _resolve_candidates(
             metric_name=metric_name,

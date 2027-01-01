@@ -6,12 +6,14 @@ import json
 from collections.abc import Sequence
 from io import BytesIO
 from pathlib import Path
+from typing import Literal
 from unittest.mock import patch
 
 import pytest
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
+from pension_data.db.models.funded_actuarial import ExtractionDiagnostic
 from pension_data.extract.actuarial.metrics import (
     _select_table_row_value,
     extract_funded_and_actuarial_metrics,
@@ -23,6 +25,7 @@ from pension_data.parser.doc_lineage_backend import DocLineagePages
 from pension_data.parser.pdf_pipeline import (
     PDFParserInput,
     _extract_table_rows,
+    _looks_like_table_value_cell,
     _metric_like_row_from_line,
     parse_pdf_to_funded_input,
 )
@@ -74,6 +77,96 @@ def _build_text_pdf(lines: list[str]) -> bytes:
     buffer = BytesIO()
     writer.write(buffer)
     return buffer.getvalue()
+
+
+@pytest.fixture(params=["legacy", "doc-lineage"])
+def table_parser_backend(request: pytest.FixtureRequest) -> Literal["legacy", "doc-lineage"]:
+    if request.param == "legacy":
+        return "legacy"
+    pytest.importorskip("doc_lineage")
+    return "doc-lineage"
+
+
+def _pdf_funded_ratio(
+    pdf_bytes: bytes, parser_backend: Literal["legacy", "doc-lineage"], year: str
+) -> tuple[float | None, list[ExtractionDiagnostic]]:
+    plan_period = f"FY{year}"
+    parsed = parse_pdf_to_funded_input(
+        PDFParserInput(
+            source_document_id="doc:funded-ratio-period",
+            source_url="https://example.org/report.pdf",
+            effective_date=f"{year}-06-30",
+            ingestion_date="2026-12-31",
+            default_money_unit_scale="usd",
+            pdf_bytes=pdf_bytes,
+            parser_backend=parser_backend,
+            plan_period=plan_period,
+        )
+    )
+    assert parsed.raw is not None
+    expected_stages = (
+        {"doc_lineage"} if parser_backend == "doc-lineage" else {"table_primary", "text_fallback"}
+    )
+    assert parsed.stage_name in expected_stages
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="T", plan_period=plan_period, raw=parsed.raw
+    )
+    ratio = next(
+        (fact.normalized_value for fact in facts if fact.metric_name == "funded_ratio"), None
+    )
+    return ratio, diagnostics
+
+
+@pytest.mark.parametrize(
+    ("intervening_row", "expected"),
+    [
+        ("Amortization period  18 years  19 years", (0.81, 0.77)),
+        ("AAL for active participants who are eligible  $300,000  $290,000", (0.81, 0.77)),
+        ("Other schedule entry  [unreadable]  [unreadable]", (0.81, 0.77)),
+        ("Next section", (None, None)),
+    ],
+    ids=["unit-bearing-cells", "prose-like-label", "unread-cells", "no-column-boundary"],
+)
+def test_an_unread_row_does_not_change_the_year_of_the_next_one(
+    table_parser_backend: Literal["legacy", "doc-lineage"],
+    intervening_row: str,
+    expected: tuple[float | None, float | None],
+) -> None:
+    pdf = _build_text_pdf(
+        [
+            "AAL: $500,000",
+            "AVA: $405,000",
+            "Discount rate: 6.75%",
+            "Employer contribution rate: 14.2%",
+            "Employee contribution rate: 7.5%",
+            "Participant count: 21,408",
+            "Fiscal year 2024 2023",
+            intervening_row,
+            "Funded ratio  81.0%  77.0%",
+        ]
+    )
+    for year, expected_ratio in zip(("2024", "2023"), expected, strict=True):
+        ratio, _ = _pdf_funded_ratio(pdf, table_parser_backend, year)
+        assert ratio == expected_ratio, year
+    if intervening_row.startswith("Amortization period"):
+        assert _looks_like_table_value_cell("18 years")
+
+
+@pytest.mark.parametrize(
+    "label_value",
+    ["81.0% for FY2024, versus FY2023", "FY2024: 81.0%"],
+    ids=["value-first", "year-first"],
+)
+def test_a_year_value_in_the_label_is_never_replaced_silently(
+    table_parser_backend: Literal["legacy", "doc-lineage"],
+    label_value: str,
+) -> None:
+    pdf = _build_text_pdf(["Fiscal year 2024 2023", f"The funded ratio ({label_value})  77.0%"])
+    ratio, diagnostics = _pdf_funded_ratio(pdf, table_parser_backend, "2024")
+    assert ratio in (None, 0.81)
+    assert any(
+        d.code == "ambiguous_metric" and d.metric_name == "funded_ratio" for d in diagnostics
+    )
 
 
 CASES, CASE_IDS = _cases()
@@ -785,7 +878,7 @@ def test_double_spaced_prose_variations_not_misread_as_table_rows() -> None:
         },
     ]
 
-    # Parenthetical notes inside a table preserve year headers; prose resets them.
+    # Parenthetical notes preserve year headers. After prose, the unlabeled columns are ambiguous.
     rows = _extract_table_rows(
         page_number=1,
         lines=[
@@ -810,9 +903,12 @@ def test_double_spaced_prose_variations_not_misread_as_table_rows() -> None:
         },
         {
             "label": "Discount rate",
-            "value": "6.75%",
+            "value": "",
             "evidence_ref": "p.1#table",
             "match_context": "Discount rate 7.00% 6.75%",
+            pdf_pipeline.TABLE_ROW_AMBIGUITY_KEY: (
+                "value columns match the prior table width but have no year headers"
+            ),
         },
     ]
 
