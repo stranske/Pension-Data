@@ -1404,6 +1404,14 @@ def run_document_orchestration(
                 source_document_id=item.source_document_id,
                 source_url=item.source_url,
             ),
+            plan_financial_flow_rows=(
+                [financial_flow_row] if financial_flow_row is not None else []
+            ),
+            risk_exposure_rows=risk_rows,
+            consultant_entities=consultant_entities,
+            consultant_engagements=consultant_engagements,
+            consultant_recommendations=consultant_recommendations,
+            consultant_attributions=consultant_attributions,
             benchmark_version=benchmark_version,
         )
         core_rows = artifacts["staging_core_metrics_rows"]
@@ -1422,8 +1430,22 @@ def run_document_orchestration(
             effective_date=item.effective_date,
             ingestion_date=item.ingestion_date,
             source_document_id=item.source_document_id,
+            plan_financial_flow_rows=(
+                [financial_flow_row] if financial_flow_row is not None else []
+            ),
+            risk_exposure_rows=risk_rows,
+            consultant_entities=consultant_entities,
+            consultant_engagements=consultant_engagements,
+            consultant_recommendations=consultant_recommendations,
         )
+        # Cash flow is outside the core set the promotion gate validates, so it is
+        # reported beside that result rather than as an unexpected component.
+        flow_datasets = component_datasets.pop("plan_financial_flow", [])
         coverage_report = validate_component_coverage(component_datasets=component_datasets)
+        coverage_report["additional_component_coverage"] = [
+            {key: row[key] for key in ("component_name", "status", "row_count")}
+            for row in flow_datasets
+        ]
         component_coverage_reports.append(
             {
                 "document_key": _document_key(item),

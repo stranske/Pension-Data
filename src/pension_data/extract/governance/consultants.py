@@ -151,7 +151,8 @@ def _source_metadata(source_url: str) -> MappingProxyType[str, str]:
 _NOT_DISCLOSED_SOURCE_METADATA = _source_metadata("not_disclosed")
 
 
-def _is_disclosed_name(value: str | None) -> bool:
+def is_disclosed_name(value: str | None) -> bool:
+    """Whether extracted text is a real value, not blank or a non-disclosure phrase."""
     normalized_name = _normalize_name(value)
     normalized_token = normalize_entity_token(value)
     return bool(normalized_name) and (
@@ -167,7 +168,7 @@ def _canonical_consultant_id(
     consultant_name: str | None,
 ) -> str:
     token = normalize_entity_token(consultant_name)
-    if _is_disclosed_name(consultant_name) and token:
+    if is_disclosed_name(consultant_name) and token:
         return f"consultant:{token}"
     scoped_plan = normalize_entity_token(plan_id) or "unknown-plan"
     scoped_period = normalize_entity_token(plan_period) or "unknown-period"
@@ -180,7 +181,7 @@ def _linkage_status(
     ambiguous_names: set[str] | None = None,
 ) -> Literal["resolved", "ambiguous", "not_disclosed"]:
     normalized = _normalize_name(consultant_name)
-    if not _is_disclosed_name(consultant_name):
+    if not is_disclosed_name(consultant_name):
         return "not_disclosed"
     if ambiguous_names and normalized in ambiguous_names:
         return "ambiguous"
@@ -230,7 +231,7 @@ def extract_consultant_records(
         }
         merged_refs = _stable_refs_from_mentions(consultant_group)
         if len(display_names) > 1 and any(
-            _is_disclosed_name(consultant_mention.consultant_name)
+            is_disclosed_name(consultant_mention.consultant_name)
             for consultant_mention in consultant_group
         ):
             ambiguous_names.add(normalized_name)
@@ -288,7 +289,7 @@ def extract_consultant_records(
             role_description=_clean_text(
                 consultant_mention.role_description, fallback="not_disclosed"
             ),
-            is_disclosed=_is_disclosed_name(consultant_mention.consultant_name),
+            is_disclosed=is_disclosed_name(consultant_mention.consultant_name),
             confidence=bounded_confidence_or_zero(consultant_mention.confidence),
             evidence_refs=_dedupe_refs(consultant_mention.evidence_refs),
             source_metadata=_source_metadata(consultant_mention.source_url),

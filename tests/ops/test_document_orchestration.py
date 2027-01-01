@@ -234,6 +234,12 @@ def test_one_document_run_is_reproducible_and_idempotent() -> None:
     ]
     assert first_report["is_valid"] is True
     assert first_report["expected_component_count"] == 19
+    assert first_report["additional_component_coverage"] == [
+        {"component_name": "plan_financial_flow", "status": "present", "row_count": 1}
+    ]
+    component_status = first_report["component_status"]
+    assert component_status["risk_exposure_observation"] == "present"
+    assert component_status["plan_consultant_engagement"] == "present"
     assert first_ledger.failures == ()
 
     assert second_ledger.status == "success"
