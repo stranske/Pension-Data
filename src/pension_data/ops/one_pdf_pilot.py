@@ -599,17 +599,22 @@ def run_one_pdf_pilot(
             f"Unable to parse required funded metrics from PDF. Missing metrics: {missing}. "
             "If this PDF is image-only, OCR fallback must be configured."
         )
-        review_record = _write_incomplete_parse_review_record(
-            pilot_input=pilot_input,
-            parser_result=parser_result,
-            output_root=output_root,
-            run_id=effective_run_id,
-            pdf_path=pdf_path,
-            pdf_bytes=pdf_bytes,
-            source_document_id=source_document_id,
-            source_url=source_url,
-            fetched_at=fetched_at,
-        )
+        try:
+            review_record = _write_incomplete_parse_review_record(
+                pilot_input=pilot_input,
+                parser_result=parser_result,
+                output_root=output_root,
+                run_id=effective_run_id,
+                pdf_path=pdf_path,
+                pdf_bytes=pdf_bytes,
+                source_document_id=source_document_id,
+                source_url=source_url,
+                fetched_at=fetched_at,
+            )
+        except OSError as exc:
+            raise ValueError(
+                f"{message} Unable to save the incomplete parse review record: {exc}"
+            ) from exc
         if review_record is not None:
             message += f" Unverified candidates saved for review: {review_record}"
         raise ValueError(message)

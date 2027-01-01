@@ -564,6 +564,38 @@ def test_incomplete_parse_exits_nonzero_and_retains_review_record(
     assert any("participant_count" in flag for flag in record["warnings"]["actionable_flags"])
 
 
+def test_incomplete_parse_reports_review_record_save_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pilot_input = _blank_participant_count_input(tmp_path)
+    output_root = tmp_path / "outputs"
+    argv = ["one-pdf-pilot", "--output-root", str(output_root), "--run-id", "incomplete"]
+    for field in (
+        "pdf_path",
+        "plan_id",
+        "plan_period",
+        "effective_date",
+        "ingestion_date",
+        "source_document_id",
+        "parser_backend",
+    ):
+        argv += [f"--{field.replace('_', '-')}", str(getattr(pilot_input, field))]
+    monkeypatch.setattr("sys.argv", argv)
+
+    def deny_write(path: Path, payload: object) -> None:
+        raise PermissionError("review record write denied")
+
+    monkeypatch.setattr(pilot_module, "_write_json", deny_write)
+
+    assert one_pdf_pilot_cli.main() == 1
+
+    stderr = capsys.readouterr().err
+    assert "Missing metrics: participant_count." in stderr
+    assert "Unable to save the incomplete parse review record: review record write denied" in stderr
+    assert "saved for review" not in stderr
+    assert not (output_root / "one_pdf_pilot").exists()
+
+
 def test_incomplete_attempt_does_not_change_queried_facts_or_reach_consumers(
     tmp_path: Path,
 ) -> None:
