@@ -24,6 +24,7 @@ from pension_data.parser.hybrid_backend import (
     SelfHostedDoclingBackend,
 )
 from pension_data.parser.pdf_pipeline import (
+    TABLE_ROW_AMBIGUITY_KEY,
     ParserStageOutput,
     PDFParserInput,
     PDFParserResult,
@@ -1714,7 +1715,7 @@ def test_inline_fiscal_year_header_selects_target_year_value() -> None:
     assert rows[0]["value"] == "80.0%"
 
 
-def test_year_shaped_value_lines_stay_headers_not_participant_counts() -> None:
+def test_year_shaped_value_lines_do_not_supply_counts_or_funded_ratio_years() -> None:
     rejoined = _rejoin_split_label_value_lines(
         [
             "2023",
@@ -1731,9 +1732,11 @@ def test_year_shaped_value_lines_stay_headers_not_participant_counts() -> None:
         lines=rejoined,
         target_year="2024",
     )
-    funded = [row for row in rows if row["label"] == "Funded ratio"]
-    assert len(funded) == 1
-    assert funded[0]["value"] == "80.0%"
+    assert [row["label"] for row in rows] == ["Funded ratio"]
+    assert rows[0]["value"] == ""
+    assert rows[0][TABLE_ROW_AMBIGUITY_KEY] == (
+        "value columns match the prior table width but have no year headers"
+    )
 
 
 def test_single_space_metric_row_with_bare_year_not_rewritten() -> None:
