@@ -19,6 +19,7 @@ from pension_data.db.models.funded_actuarial import (
     FundedActuarialMetricName,
 )
 from pension_data.extract.actuarial.metrics import (
+    DURATION_UNIT_SUFFIX_PATTERN,
     TABLE_ROW_AMBIGUITY_KEY,
     TABLE_ROW_MONEY_SCALE_KEY,
     RawFundedActuarialInput,
@@ -125,7 +126,8 @@ _TABLE_VALUE_CELL_PATTERN = re.compile(
     r"(?:(?:c\$|us\$|\$|€|£)\s*)?"
     r"\d(?:[\d.,]*\d)?"
     r"(?:\s*%)?"
-    r"(?:\s*(?:million|billion|thousand|mn|bn|mm|m|b|k|percent|pct|years?|months?|weeks?|days?))?"
+    r"(?:\s*(?:million|billion|thousand|mn|bn|mm|m|b|k|percent|pct)"
+    rf"|(?P<duration>{DURATION_UNIT_SUFFIX_PATTERN.pattern}))?"
     r"(?:\s*(?:usd|cad|eur|gbp))?"
     r"(?:\s*(?:c\$|us\$|\$|€|£))?"
     r"(?:\s*\))?"
@@ -451,6 +453,11 @@ def _looks_like_table_value_cell(cell: str) -> bool:
     return _TABLE_VALUE_CELL_PATTERN.fullmatch(cell) is not None
 
 
+def _is_duration_table_cell(cell: str) -> bool:
+    match = _TABLE_VALUE_CELL_PATTERN.fullmatch(cell)
+    return match is not None and match["duration"] is not None
+
+
 def _table_cell_has_explicit_currency_value(cell: str) -> bool:
     stripped = cell.strip()
     return _looks_like_table_value_cell(stripped) and (
@@ -501,6 +508,8 @@ def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
         label = line[hint_index:label_end]
         value = value_match.group(0)
         suffix = tail[value_match.end() :]
+        if DURATION_UNIT_SUFFIX_PATTERN.match(suffix):
+            continue
         if (
             not value.endswith("%")
             and _METRIC_ROW_DATE_OR_RANGE_SUFFIX_PATTERN.match(suffix) is not None
@@ -1620,8 +1629,33 @@ def _extract_year_header_line(columns: Sequence[str]) -> tuple[str, ...] | None:
     return None
 
 
-def _funded_ratio_label_conflict(label: str, year_value_map: Mapping[str, str]) -> str:
-    if not year_value_map or _FUNDED_RATIO_LABEL_PATTERN.search(label) is None:
+def _looks_like_unmapped_column_header(label: str, cells: Sequence[str]) -> bool:
+    if not label or _looks_like_metric_label(label) or _looks_like_prose_table_label(label):
+        return False
+    if len(cells) == 1:
+        return _parse_year_header_token(cells[0]) is not None
+    # Distinct text or date headings signal a new table. Placeholders and damaged cells
+    # can occur within an existing table and do not identify a new set of columns.
+    return len({cell.casefold() for cell in cells}) >= 2 and all(
+        not _looks_like_table_placeholder_cell(cell)
+        and (
+            _parse_year_header_token(cell) is not None
+            or (
+                not _looks_like_table_value_cell(cell)
+                and (
+                    (cell[0].isalpha() and not _looks_like_prose_line(cell))
+                    or _TABLE_DATE_OR_PERIOD_HEADER_PATTERN.fullmatch(cell) is not None
+                )
+            )
+        )
+        for cell in cells
+    )
+
+
+def _funded_ratio_label_conflict(
+    label: str, year_value_map: Mapping[str, str], *, value: str, target_year: str | None
+) -> str:
+    if _FUNDED_RATIO_LABEL_PATTERN.search(label) is None:
         return ""
     for segment in _PARENTHETICAL_SEGMENT_PATTERN.finditer(label):
         for match in _PARENTHETICAL_YEAR_RATIO_PATTERN.finditer(segment[0]):
@@ -1629,6 +1663,11 @@ def _funded_ratio_label_conflict(label: str, year_value_map: Mapping[str, str]) 
             label_value = match["ratio"] or match["ratio_after_year"]
             cell = year_value_map.get(year, "")
             if not _looks_like_table_value_cell(cell):
+                if value and (target_year is None or year == target_year):
+                    return (
+                        f"funded ratio label gives {label_value} for FY{year}, "
+                        "but no column value is identified for that year"
+                    )
                 continue
             label_ratio = to_ratio(parse_numeric_token(label_value), explicitly_percent=True)
             cell_ratio = to_ratio(
@@ -1682,6 +1721,13 @@ def _extract_table_rows(
 
         label_candidate = columns[0].strip() if columns else ""
         non_empty_value_cells = [column.strip() for column in columns[1:] if column.strip()]
+        if active_year_headers and _looks_like_unmapped_column_header(
+            label_candidate, non_empty_value_cells
+        ):
+            active_year_headers = ()
+            if len(non_empty_value_cells) >= 2:
+                prior_year_column_count = len(non_empty_value_cells)
+            continue
         # A sentence split before its verb has whitespace segments rather than value columns.
         prose_tail = (
             "|" not in line
@@ -1701,6 +1747,9 @@ def _extract_table_rows(
             # Placeholder-only row ("N/A | N/A"): skip it and keep the year headers.
             continue
         if len(columns) >= 2 and _looks_like_metric_label(label_candidate):
+            # Durations describe the table structure but cannot supply a metric value.
+            if any(_is_duration_table_cell(cell) for cell in non_empty_value_cells):
+                continue
             inline_years: list[str] = []
             value_columns: list[str] = []
             if use_pipe_position:
@@ -1788,6 +1837,7 @@ def _extract_table_rows(
                     _looks_like_metric_label(left)
                     and not _looks_like_prose_table_label(left)
                     and _looks_like_table_value_cell(right)
+                    and not _is_duration_table_cell(right)
                 ):
                     label, value = left.strip(), right.strip()
             else:
@@ -1812,6 +1862,7 @@ def _extract_table_rows(
                 _looks_like_metric_label(left)
                 and not _looks_like_prose_table_label(left)
                 and _looks_like_table_value_cell(right)
+                and not _is_duration_table_cell(right)
             ):
                 label, value = left.strip(), right.strip()
         else:
@@ -1821,7 +1872,9 @@ def _extract_table_rows(
             if metric_like_row is not None:
                 label, value = metric_like_row
 
-        conflict = _funded_ratio_label_conflict(label_candidate, year_value_map)
+        conflict = _funded_ratio_label_conflict(
+            label_candidate, year_value_map, value=value, target_year=target_year
+        )
         if conflict:
             label, value, ambiguity = label_candidate, "", conflict
         if not label or not (value or ambiguity):

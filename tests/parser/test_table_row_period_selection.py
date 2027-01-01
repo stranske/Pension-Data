@@ -87,8 +87,11 @@ def table_parser_backend(request: pytest.FixtureRequest) -> Literal["legacy", "d
     return "doc-lineage"
 
 
-def _pdf_funded_ratio(
-    pdf_bytes: bytes, parser_backend: Literal["legacy", "doc-lineage"], year: str
+def _pdf_metric(
+    pdf_bytes: bytes,
+    parser_backend: Literal["legacy", "doc-lineage"],
+    year: str,
+    metric_name: str = "funded_ratio",
 ) -> tuple[float | None, list[ExtractionDiagnostic]]:
     plan_period = f"FY{year}"
     parsed = parse_pdf_to_funded_input(
@@ -111,21 +114,26 @@ def _pdf_funded_ratio(
     facts, diagnostics = extract_funded_and_actuarial_metrics(
         plan_id="T", plan_period=plan_period, raw=parsed.raw
     )
-    ratio = next(
-        (fact.normalized_value for fact in facts if fact.metric_name == "funded_ratio"), None
-    )
-    return ratio, diagnostics
+    value = next((fact.normalized_value for fact in facts if fact.metric_name == metric_name), None)
+    return value, diagnostics
 
 
 @pytest.mark.parametrize(
     ("intervening_row", "expected"),
     [
         ("Amortization period  18 years  19 years", (0.81, 0.77)),
+        ("AAL amortization period  18 years  19 years", (0.81, 0.77)),
         ("AAL for active participants who are eligible  $300,000  $290,000", (0.81, 0.77)),
         ("Other schedule entry  [unreadable]  [unreadable]", (0.81, 0.77)),
         ("Next section", (None, None)),
     ],
-    ids=["unit-bearing-cells", "prose-like-label", "unread-cells", "no-column-boundary"],
+    ids=[
+        "unit-bearing-cells",
+        "metric-labeled-duration",
+        "prose-like-label",
+        "unread-cells",
+        "no-column-boundary",
+    ],
 )
 def test_an_unread_row_does_not_change_the_year_of_the_next_one(
     table_parser_backend: Literal["legacy", "doc-lineage"],
@@ -146,12 +154,17 @@ def test_an_unread_row_does_not_change_the_year_of_the_next_one(
         ]
     )
     for year, expected_ratio in zip(("2024", "2023"), expected, strict=True):
-        ratio, _ = _pdf_funded_ratio(pdf, table_parser_backend, year)
+        ratio, _ = _pdf_metric(pdf, table_parser_backend, year)
         assert ratio == expected_ratio, year
     if intervening_row.startswith("Amortization period"):
         assert _looks_like_table_value_cell("18 years")
 
 
+@pytest.mark.parametrize(
+    "header",
+    [[], ["Fiscal year  2024"], ["Fiscal year 2024 2023"], ["Summary"]],
+    ids=["no-header", "single-year", "two-years", "section-title"],
+)
 @pytest.mark.parametrize(
     "label_value",
     ["81.0% for FY2024, versus FY2023", "FY2024: 81.0%"],
@@ -160,13 +173,72 @@ def test_an_unread_row_does_not_change_the_year_of_the_next_one(
 def test_a_year_value_in_the_label_is_never_replaced_silently(
     table_parser_backend: Literal["legacy", "doc-lineage"],
     label_value: str,
+    header: list[str],
 ) -> None:
-    pdf = _build_text_pdf(["Fiscal year 2024 2023", f"The funded ratio ({label_value})  77.0%"])
-    ratio, diagnostics = _pdf_funded_ratio(pdf, table_parser_backend, "2024")
+    pdf = _build_text_pdf([*header, f"The funded ratio ({label_value})  77.0%"])
+    ratio, diagnostics = _pdf_metric(pdf, table_parser_backend, "2024")
     assert ratio is None
     assert any(
         d.code == "ambiguous_metric" and d.metric_name == "funded_ratio" for d in diagnostics
     )
+
+
+@pytest.mark.parametrize(
+    ("header", "row", "metric_name"),
+    [
+        (
+            "Valuation date  June 30, 2023  June 30, 2024",
+            "Funded ratio  77.0%  81.0%",
+            "funded_ratio",
+        ),
+        ("Assumption | Prior | Current", "Discount rate | 7.00% | 6.75%", "discount_rate"),
+    ],
+    ids=["date-header", "text-header"],
+)
+def test_unrecognized_column_header_ends_previous_year_mapping(
+    table_parser_backend: Literal["legacy", "doc-lineage"],
+    header: str,
+    row: str,
+    metric_name: str,
+) -> None:
+    pdf = _build_text_pdf(["Fiscal year  2024  2023", "AAL  $500,000  $480,000", header, row])
+    value, diagnostics = _pdf_metric(pdf, table_parser_backend, "2024", metric_name)
+    assert value is None
+    assert any(d.code == "ambiguous_metric" and d.metric_name == metric_name for d in diagnostics)
+
+
+@pytest.mark.parametrize(
+    ("duration_row", "metric_row", "metric_name", "expected"),
+    [
+        ("AAL amortization period  18 years", "AAL  $500,000", "aal_usd", 500_000),
+        (
+            "Actuarial value of assets smoothing period  5 years",
+            "AVA  $405,000",
+            "ava_usd",
+            405_000,
+        ),
+        ("Discount rate review period  6 months", "Discount rate  6.75%", "discount_rate", 0.0675),
+        (
+            "Participant count waiting period  90 days",
+            "Participant count  21,408",
+            "participant_count",
+            21_408,
+        ),
+    ],
+    ids=["aal", "ava", "ratio", "count"],
+)
+@pytest.mark.parametrize("include_value", [True, False], ids=["with-value", "duration-only"])
+def test_duration_cell_is_not_a_metric_value(
+    table_parser_backend: Literal["legacy", "doc-lineage"],
+    duration_row: str,
+    metric_row: str,
+    metric_name: str,
+    expected: float,
+    include_value: bool,
+) -> None:
+    lines = [duration_row, metric_row] if include_value else [duration_row]
+    value, _ = _pdf_metric(_build_text_pdf(lines), table_parser_backend, "2024", metric_name)
+    assert value == (expected if include_value else None)
 
 
 def test_funded_ratio_label_matches_inline_year_values(
@@ -178,7 +250,7 @@ def test_funded_ratio_label_matches_inline_year_values(
             "Funded ratio (81.0% for FY2024)  2023  2024  77.0%  81.0%",
         ]
     )
-    ratio, diagnostics = _pdf_funded_ratio(pdf, table_parser_backend, "2024")
+    ratio, diagnostics = _pdf_metric(pdf, table_parser_backend, "2024")
     assert ratio == 0.81
     assert not any(
         d.code == "ambiguous_metric" and d.metric_name == "funded_ratio" for d in diagnostics

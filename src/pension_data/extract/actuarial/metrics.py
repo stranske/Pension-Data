@@ -63,6 +63,7 @@ MoneyScaleSource = Literal["explicit", "heading", "default"]
 # table/page heading (e.g. "(in thousands)") to each row beneath it.
 TABLE_ROW_MONEY_SCALE_KEY = "money_unit_scale"
 TABLE_ROW_AMBIGUITY_KEY = "year_ambiguity"
+DURATION_UNIT_SUFFIX_PATTERN = re.compile(r"\s*(?:years?|months?|weeks?|days?)\b", re.IGNORECASE)
 _UNIT_SCALES: frozenset[str] = frozenset(get_args(UnitScale))
 
 PARSER_VERSION = "funded_actuarial_v1"
@@ -149,6 +150,9 @@ def _extract_numeric_and_window_after_alias(
             parsed = _find_numeric_token(window, skip_money_unit_annotations=metric_kind == "money")
             if parsed is not None:
                 value, value_end = parsed
+                if DURATION_UNIT_SUFFIX_PATTERN.match(window, value_end):
+                    start_index = search_start
+                    continue
                 trailing = _VALUE_TRAILING_UNIT_PATTERN.match(window, value_end)
                 local_span = window[: trailing.end() if trailing is not None else value_end]
                 prefix = text[:match_index]
