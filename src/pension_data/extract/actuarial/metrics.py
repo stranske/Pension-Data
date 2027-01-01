@@ -63,6 +63,7 @@ MoneyScaleSource = Literal["explicit", "heading", "default"]
 # table/page heading (e.g. "(in thousands)") to each row beneath it.
 TABLE_ROW_MONEY_SCALE_KEY = "money_unit_scale"
 TABLE_ROW_AMBIGUITY_KEY = "year_ambiguity"
+TABLE_ROW_SOURCE_INDEX_KEY = "source_text_block_index"
 DURATION_UNIT_SUFFIX_PATTERN = re.compile(r"\s*(?:years?|months?|weeks?|days?)\b", re.IGNORECASE)
 _UNIT_SCALES: frozenset[str] = frozenset(get_args(UnitScale))
 
@@ -110,6 +111,8 @@ class RawFundedActuarialInput:
     # The parser has already resolved heading scope for every row and text block.
     money_scales_are_page_scoped: bool = False
     manager_rows: tuple[ManagerRow, ...] = ()
+    # Original block indexes when a parser stage keeps only a subset of the page text.
+    text_block_source_indexes: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -656,7 +659,7 @@ def extract_funded_and_actuarial_metrics(
     diagnostics: list[ExtractionDiagnostic] = []
 
     for metric_name, (metric_kind, aliases) in _METRIC_DEFINITIONS.items():
-        ambiguous_blocks: set[tuple[str, str]] = set()
+        ambiguous_blocks: set[tuple[str, str, str | None]] = set()
         for row in ambiguous_rows:
             label = row.get("label", "").lower()
             if metric_name == "aal_usd" and _aal_alias_match_disallowed(label=label):
@@ -664,7 +667,9 @@ def extract_funded_and_actuarial_metrics(
             if any(alias in label for alias in aliases):
                 evidence_ref = table_evidence_ref(row.get("evidence_ref"))
                 text_ref = evidence_ref.removesuffix("#table") + "#text"
-                ambiguous_blocks.add((text_ref, row.get("match_context", "")))
+                ambiguous_blocks.add(
+                    (text_ref, row.get("match_context", ""), row.get(TABLE_ROW_SOURCE_INDEX_KEY))
+                )
                 diagnostics.append(
                     ExtractionDiagnostic(
                         code="ambiguous_metric",
@@ -674,13 +679,29 @@ def extract_funded_and_actuarial_metrics(
                         evidence_refs=(evidence_ref,),
                     )
                 )
+        if ambiguous_blocks:
+            ambiguous_contexts = {(ref, block) for ref, block, _ in ambiguous_blocks}
+            for row in raw.table_rows:
+                if row.get("complex_table") != "true" or TABLE_ROW_SOURCE_INDEX_KEY not in row:
+                    continue
+                text_ref = (
+                    table_evidence_ref(row.get("evidence_ref")).removesuffix("#table") + "#text"
+                )
+                context = row.get("match_context", "")
+                if (text_ref, context) in ambiguous_contexts:
+                    # Read this occurrence through its mapped columns instead of its raw text.
+                    ambiguous_blocks.add((text_ref, context, row[TABLE_ROW_SOURCE_INDEX_KEY]))
         for index, block in enumerate(raw.text_blocks):
             provided_ref = (
                 raw.text_block_evidence_refs[index]
                 if index < len(raw.text_block_evidence_refs)
                 else ""
             )
-            if (provided_ref, block) in ambiguous_blocks:
+            source_index = (
+                raw.text_block_source_indexes[index] if raw.text_block_source_indexes else index
+            )
+            source_block = (provided_ref, block, str(source_index))
+            if source_block in ambiguous_blocks or (provided_ref, block, None) in ambiguous_blocks:
                 continue
             page_key = _page_key_from_evidence_ref(provided_ref)
             candidate = _find_candidate_in_text(

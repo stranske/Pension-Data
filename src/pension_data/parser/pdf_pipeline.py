@@ -22,6 +22,7 @@ from pension_data.extract.actuarial.metrics import (
     DURATION_UNIT_SUFFIX_PATTERN,
     TABLE_ROW_AMBIGUITY_KEY,
     TABLE_ROW_MONEY_SCALE_KEY,
+    TABLE_ROW_SOURCE_INDEX_KEY,
     RawFundedActuarialInput,
     extract_funded_and_actuarial_metrics,
     extract_plan_period_year,
@@ -257,6 +258,7 @@ class ParserStageOutput:
     table_rows: tuple[dict[str, str], ...]
     stage_confidence: float
     text_block_money_scales: tuple[UnitScale | None, ...] = ()
+    text_block_source_indexes: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1653,7 +1655,12 @@ def _looks_like_unmapped_column_header(label: str, cells: Sequence[str]) -> bool
 
 
 def _funded_ratio_label_conflict(
-    label: str, year_value_map: Mapping[str, str], *, value: str, target_year: str | None
+    label: str,
+    year_value_map: Mapping[str, str],
+    *,
+    value: str,
+    target_year: str | None,
+    single_cell: str,
 ) -> str:
     if _FUNDED_RATIO_LABEL_PATTERN.search(label) is None:
         return ""
@@ -1662,6 +1669,8 @@ def _funded_ratio_label_conflict(
             year = (match["year"] or match["year_first"])[-4:]
             label_value = match["ratio"] or match["ratio_after_year"]
             cell = year_value_map.get(year, "")
+            if not year_value_map and single_cell and single_cell == value and year == target_year:
+                cell = single_cell
             if not _looks_like_table_value_cell(cell):
                 if value and (target_year is None or year == target_year):
                     return (
@@ -1685,6 +1694,7 @@ def _extract_table_rows(
     lines: Sequence[str],
     target_year: str | None = None,
     line_money_scales: Sequence[UnitScale | None] = (),
+    text_block_offset: int | None = None,
 ) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
     active_year_headers: tuple[str, ...] = ()
@@ -1873,7 +1883,11 @@ def _extract_table_rows(
                 label, value = metric_like_row
 
         conflict = _funded_ratio_label_conflict(
-            label_candidate, year_value_map, value=value, target_year=target_year
+            label_candidate,
+            year_value_map,
+            value=value,
+            target_year=target_year,
+            single_cell=non_empty_value_cells[0] if len(non_empty_value_cells) == 1 else "",
         )
         if conflict:
             label, value, ambiguity = label_candidate, "", conflict
@@ -1895,6 +1909,8 @@ def _extract_table_rows(
                 for year in active_year_headers:
                     if year not in year_value_map:
                         row[year] = ""
+        if text_block_offset is not None and (ambiguity or year_value_map):
+            row[TABLE_ROW_SOURCE_INDEX_KEY] = str(text_block_offset + line_index)
         heading_scale = (
             line_money_scales[line_index] if line_index < len(line_money_scales) else None
         )
@@ -1928,6 +1944,7 @@ def _extract_text_and_tables(
                 lines=lines,
                 target_year=target_year,
                 line_money_scales=line_scales,
+                text_block_offset=len(text_blocks) - len(lines),
             )
         )
 
@@ -1954,6 +1971,7 @@ def _evaluate_stage(
         text_block_evidence_refs=output.text_block_evidence_refs,
         text_block_money_scales=output.text_block_money_scales,
         money_scales_are_page_scoped=True,
+        text_block_source_indexes=output.text_block_source_indexes,
     )
     facts, _diagnostics = extract_funded_and_actuarial_metrics(
         plan_id="parser_probe",
@@ -2065,6 +2083,7 @@ def _build_doc_lineage_stage(input_payload: PDFParserInput) -> tuple[ParserStage
                 lines=lines,
                 target_year=target_year,
                 line_money_scales=line_scales,
+                text_block_offset=len(text_blocks) - len(lines),
             )
         )
     return (
@@ -2109,23 +2128,41 @@ def _build_table_only_stage(input_payload: PDFParserInput) -> ParserStageOutput:
     full = _build_text_stage(input_payload)
     context_blocks, context_metadata = _money_context_text_blocks(
         full.text_blocks,
-        tuple(zip(full.text_block_evidence_refs, full.text_block_money_scales, strict=True)),
+        tuple(
+            enumerate(zip(full.text_block_evidence_refs, full.text_block_money_scales, strict=True))
+        ),
     )
     return ParserStageOutput(
         text_blocks=context_blocks,
-        text_block_evidence_refs=tuple(ref for ref, _ in context_metadata),
+        text_block_evidence_refs=tuple(ref for _, (ref, _) in context_metadata),
         table_rows=full.table_rows,
         stage_confidence=0.91,
-        text_block_money_scales=tuple(scale for _, scale in context_metadata),
+        text_block_money_scales=tuple(scale for _, (_, scale) in context_metadata),
+        text_block_source_indexes=tuple(index for index, _ in context_metadata),
     )
 
 
 def _build_text_only_stage(input_payload: PDFParserInput) -> ParserStageOutput:
     full = _build_text_stage(input_payload)
+    ambiguous_contexts = {
+        (row["evidence_ref"], row["match_context"])
+        for row in full.table_rows
+        if TABLE_ROW_AMBIGUITY_KEY in row
+    }
+    # A matching year-mapped occurrence still needs its column mapping in text fallback.
+    rows = tuple(
+        row
+        for row in full.table_rows
+        if TABLE_ROW_AMBIGUITY_KEY in row
+        or (
+            row.get("complex_table") == "true"
+            and (row["evidence_ref"], row["match_context"]) in ambiguous_contexts
+        )
+    )
     return ParserStageOutput(
         text_blocks=full.text_blocks,
         text_block_evidence_refs=full.text_block_evidence_refs,
-        table_rows=tuple(row for row in full.table_rows if TABLE_ROW_AMBIGUITY_KEY in row),
+        table_rows=rows,
         stage_confidence=0.86,
         text_block_money_scales=full.text_block_money_scales,
     )

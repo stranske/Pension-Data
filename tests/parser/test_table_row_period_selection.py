@@ -92,6 +92,8 @@ def _pdf_metric(
     parser_backend: Literal["legacy", "doc-lineage"],
     year: str,
     metric_name: str = "funded_ratio",
+    *,
+    expected_stage: str | None = None,
 ) -> tuple[float | None, list[ExtractionDiagnostic]]:
     plan_period = f"FY{year}"
     parsed = parse_pdf_to_funded_input(
@@ -111,6 +113,8 @@ def _pdf_metric(
         {"doc_lineage"} if parser_backend == "doc-lineage" else {"table_primary", "text_fallback"}
     )
     assert parsed.stage_name in expected_stages
+    if expected_stage is not None:
+        assert parsed.stage_name == expected_stage
     facts, diagnostics = extract_funded_and_actuarial_metrics(
         plan_id="T", plan_period=plan_period, raw=parsed.raw
     )
@@ -181,6 +185,48 @@ def test_a_year_value_in_the_label_is_never_replaced_silently(
     assert any(
         d.code == "ambiguous_metric" and d.metric_name == "funded_ratio" for d in diagnostics
     )
+
+
+def test_identical_funded_ratio_rows_keep_the_year_mapped_occurrence() -> None:
+    ratio_row = "Funded ratio  81.0%  77.0%"
+    pdf = _build_text_pdf(
+        [
+            "Fiscal year 2024 2023",
+            "Prior schedule",
+            ratio_row,
+            "Fiscal year 2024 2023",
+            ratio_row,
+            "The assumed return was 6.75%.",
+            "The plan's participant count was 21,408.",
+        ]
+    )
+    for year, expected in (("2024", 0.81), ("2023", 0.77)):
+        ratio, diagnostics = _pdf_metric(pdf, "legacy", year, expected_stage="text_fallback")
+        assert ratio == expected
+        ambiguity_messages = [
+            d.message
+            for d in diagnostics
+            if d.code == "ambiguous_metric" and d.metric_name == "funded_ratio"
+        ]
+        assert ambiguity_messages == [
+            "value columns match the prior table width but have no year headers"
+        ]
+
+
+@pytest.mark.parametrize(
+    ("cells", "expected"),
+    [("81.0%", 0.81), ("81.0%  81.0%", None)],
+    ids=["single-cell", "unmapped-multiple-cells"],
+)
+def test_funded_ratio_label_requires_an_agreeing_single_cell(
+    table_parser_backend: Literal["legacy", "doc-lineage"], cells: str, expected: float | None
+) -> None:
+    pdf = _build_text_pdf([f"Funded ratio (81.0% for FY2024)  {cells}"])
+    ratio, diagnostics = _pdf_metric(pdf, table_parser_backend, "2024")
+    assert ratio == expected
+    assert any(
+        d.code == "ambiguous_metric" and d.metric_name == "funded_ratio" for d in diagnostics
+    ) == (expected is None)
 
 
 @pytest.mark.parametrize(
@@ -590,6 +636,7 @@ def test_deliberate_break_collapsed_separators_ignore_target_year_yields_wrong_f
         lines: Sequence[str],
         target_year: str | None = None,
         line_money_scales: Sequence[UnitScale | None] = (),
+        text_block_offset: int | None = None,
     ) -> list[dict[str, str]]:
         collapsed_lines = [" ".join(line.split()) for line in lines]
         return original_extract_table_rows(
@@ -597,6 +644,7 @@ def test_deliberate_break_collapsed_separators_ignore_target_year_yields_wrong_f
             lines=collapsed_lines,
             target_year=None,
             line_money_scales=line_money_scales,
+            text_block_offset=text_block_offset,
         )
 
     monkeypatch.setattr(pdf_pipeline, "_extract_table_rows", broken_extract_table_rows)
@@ -872,8 +920,9 @@ def test_deliberate_break_double_spaced_prose_without_prose_guard_yields_wrong_f
         lines: Sequence[str],
         target_year: str | None = None,
         line_money_scales: Sequence[object] = (),
+        text_block_offset: int | None = None,
     ) -> list[dict[str, str]]:
-        del target_year, line_money_scales
+        del target_year, line_money_scales, text_block_offset
         rows: list[dict[str, str]] = []
         for line in lines:
             columns = [
