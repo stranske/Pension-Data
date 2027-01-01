@@ -654,7 +654,10 @@ def extract_funded_and_actuarial_metrics(
     for metric_name, (metric_kind, aliases) in _METRIC_DEFINITIONS.items():
         ambiguous_blocks: set[tuple[str, str]] = set()
         for row in ambiguous_rows:
-            if any(alias in row.get("label", "").lower() for alias in aliases):
+            label = row.get("label", "").lower()
+            if metric_name == "aal_usd" and _aal_alias_match_disallowed(label=label):
+                continue
+            if any(alias in label for alias in aliases):
                 evidence_ref = table_evidence_ref(row.get("evidence_ref"))
                 text_ref = evidence_ref.removesuffix("#table") + "#text"
                 ambiguous_blocks.add((text_ref, row.get("match_context", "")))

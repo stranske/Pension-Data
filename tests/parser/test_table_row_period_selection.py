@@ -163,10 +163,55 @@ def test_a_year_value_in_the_label_is_never_replaced_silently(
 ) -> None:
     pdf = _build_text_pdf(["Fiscal year 2024 2023", f"The funded ratio ({label_value})  77.0%"])
     ratio, diagnostics = _pdf_funded_ratio(pdf, table_parser_backend, "2024")
-    assert ratio in (None, 0.81)
+    assert ratio is None
     assert any(
         d.code == "ambiguous_metric" and d.metric_name == "funded_ratio" for d in diagnostics
     )
+
+
+def test_funded_ratio_label_matches_inline_year_values(
+    table_parser_backend: Literal["legacy", "doc-lineage"],
+) -> None:
+    pdf = _build_text_pdf(
+        [
+            "Fiscal year  2024  2023",
+            "Funded ratio (81.0% for FY2024)  2023  2024  77.0%  81.0%",
+        ]
+    )
+    ratio, diagnostics = _pdf_funded_ratio(pdf, table_parser_backend, "2024")
+    assert ratio == 0.81
+    assert not any(
+        d.code == "ambiguous_metric" and d.metric_name == "funded_ratio" for d in diagnostics
+    )
+
+
+def test_unfunded_liability_with_unknown_years_does_not_warn_for_aal() -> None:
+    rows = _extract_table_rows(
+        page_number=1,
+        lines=[
+            "Fiscal year  2024  2023",
+            "AAL  $500,000  $480,000",
+            "Next section",
+            "Unfunded actuarial accrued liability  $95,000  $100,000",
+        ],
+        target_year="2024",
+    )
+    assert pdf_pipeline.TABLE_ROW_AMBIGUITY_KEY in rows[-1]
+    raw = pdf_pipeline.RawFundedActuarialInput(
+        source_document_id="doc:test:unfunded-liability",
+        source_url="https://example.org/report.pdf",
+        effective_date="2024-06-30",
+        ingestion_date="2026-12-31",
+        default_money_unit_scale="usd",
+        text_blocks=(),
+        table_rows=tuple(rows),
+    )
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="T", plan_period="FY2024", raw=raw
+    )
+    aal = next(fact for fact in facts if fact.metric_name == "aal_usd")
+    assert aal.normalized_value == 500_000
+    assert not any(d.code == "ambiguous_metric" and d.metric_name == "aal_usd" for d in diagnostics)
 
 
 CASES, CASE_IDS = _cases()

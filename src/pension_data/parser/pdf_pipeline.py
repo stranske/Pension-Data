@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from importlib.util import find_spec
 from io import BytesIO
@@ -1620,15 +1620,14 @@ def _extract_year_header_line(columns: Sequence[str]) -> tuple[str, ...] | None:
     return None
 
 
-def _funded_ratio_label_conflict(label: str, years: Sequence[str], cells: Sequence[str]) -> str:
-    if not years or _FUNDED_RATIO_LABEL_PATTERN.search(label) is None:
+def _funded_ratio_label_conflict(label: str, year_value_map: Mapping[str, str]) -> str:
+    if not year_value_map or _FUNDED_RATIO_LABEL_PATTERN.search(label) is None:
         return ""
-    year_values = dict(zip(years, cells, strict=False))
     for segment in _PARENTHETICAL_SEGMENT_PATTERN.finditer(label):
         for match in _PARENTHETICAL_YEAR_RATIO_PATTERN.finditer(segment[0]):
             year = (match["year"] or match["year_first"])[-4:]
             label_value = match["ratio"] or match["ratio_after_year"]
-            cell = year_values.get(year, "")
+            cell = year_value_map.get(year, "")
             if not _looks_like_table_value_cell(cell):
                 continue
             label_ratio = to_ratio(parse_numeric_token(label_value), explicitly_percent=True)
@@ -1822,7 +1821,7 @@ def _extract_table_rows(
             if metric_like_row is not None:
                 label, value = metric_like_row
 
-        conflict = _funded_ratio_label_conflict(label_candidate, active_year_headers, columns[1:])
+        conflict = _funded_ratio_label_conflict(label_candidate, year_value_map)
         if conflict:
             label, value, ambiguity = label_candidate, "", conflict
         if not label or not (value or ambiguity):
