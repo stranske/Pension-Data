@@ -523,13 +523,16 @@ def _write_incomplete_parse_review_record(
             for row in validation.review_queue_rows
         ],
     }
+    review_root = output_root / ONE_PDF_PILOT_REVIEW_DIRNAME
     # The PDF fingerprint keeps attempts on different documents under one run ID apart.
-    path = (
-        output_root
-        / ONE_PDF_PILOT_REVIEW_DIRNAME
-        / run_id
-        / f"review_record-{pdf_sha256[:12]}.json"
-    )
+    path = review_root / run_id / f"review_record-{pdf_sha256[:12]}.json"
+    # An absolute or ".." run ID could otherwise put the record inside a completed run.
+    if not path.resolve().is_relative_to(review_root.resolve()):
+        raise ValueError(
+            "Unable to parse required funded metrics from PDF. Missing metrics: "
+            f"{', '.join(parser_result.missing_metrics)}. Review record not saved: "
+            f"run ID {run_id!r} resolves outside {review_root}."
+        )
     _write_json(path, record)
     return path
 

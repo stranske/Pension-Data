@@ -608,6 +608,26 @@ def test_incomplete_attempt_does_not_change_queried_facts_or_reach_consumers(
             build_quant_workspace(directory)
 
 
+@pytest.mark.parametrize("absolute", [False, True])
+def test_incomplete_attempt_rejects_run_id_outside_review_root(
+    tmp_path: Path, absolute: bool
+) -> None:
+    output_root = tmp_path / "outputs"
+    complete_run = output_root / "one_pdf_pilot" / "complete"
+    complete_run.mkdir(parents=True)
+    (complete_run / "run_manifest.json").write_text("{}", encoding="utf-8")
+    run_id = str(complete_run) if absolute else "../one_pdf_pilot/complete"
+
+    with pytest.raises(ValueError, match="participant_count.*Review record not saved"):
+        run_one_pdf_pilot(
+            pilot_input=_blank_participant_count_input(tmp_path),
+            output_root=output_root,
+            run_id=run_id,
+        )
+
+    assert [path.name for path in output_root.rglob("*") if path.is_file()] == ["run_manifest.json"]
+
+
 def test_one_pdf_pilot_default_source_document_id_is_content_stable(
     tmp_path: Path,
 ) -> None:
