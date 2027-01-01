@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -88,6 +89,44 @@ def _validation_error_points_to(
 ) -> bool:
     stderr = completed.stderr.lower()
     return all(part.lower() in stderr for part in path_parts)
+
+
+def _declared_formats(node: object) -> set[str]:
+    if isinstance(node, list):
+        return set().union(*(_declared_formats(item) for item in node))
+    if not isinstance(node, dict):
+        return set()
+    found = set().union(*(_declared_formats(value) for value in node.values()))
+    if isinstance(node.get("format"), str):
+        found.add(node["format"])
+    return found
+
+
+def test_contract_schema_formats_have_installed_checkers() -> None:
+    """The dev install must supply every format checker the contract schemas need.
+
+    jsonschema omits `date-time` and `uri` when their optional validators are absent, and the run
+    validator then exits with a traceback instead of a report.
+    """
+
+    formats = set().union(
+        *(_declared_formats(_load(path)) for path in _SCHEMA_DIR.glob("*.schema.json"))
+    )
+    assert {"date-time", "uri"} <= formats
+
+    spec = importlib.util.spec_from_file_location("validate_run_contract", _VALIDATOR)
+    assert spec is not None and spec.loader is not None
+    validator = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = validator
+    try:
+        spec.loader.exec_module(validator)
+        checker = validator._required_format_checker(*sorted(formats))
+    finally:
+        sys.modules.pop(spec.name, None)
+
+    assert checker.conforms("2026-01-01T00:00:00+00:00", "date-time")
+    assert not checker.conforms("not-a-timestamp", "date-time")
+    assert not checker.conforms("not a uri", "uri")
 
 
 def test_reference_run_validates_strictly(tmp_path: Path) -> None:
