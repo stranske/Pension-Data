@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from importlib.util import find_spec
 from io import BytesIO
@@ -19,7 +19,10 @@ from pension_data.db.models.funded_actuarial import (
     FundedActuarialMetricName,
 )
 from pension_data.extract.actuarial.metrics import (
+    DURATION_UNIT_SUFFIX_PATTERN,
+    TABLE_ROW_AMBIGUITY_KEY,
     TABLE_ROW_MONEY_SCALE_KEY,
+    TABLE_ROW_SOURCE_INDEX_KEY,
     RawFundedActuarialInput,
     extract_funded_and_actuarial_metrics,
     extract_plan_period_year,
@@ -29,7 +32,9 @@ from pension_data.normalize.numeric_parsing import (
     _heading_scale_narrative_prose,
     detect_heading_money_scale,
     is_money_unit_heading,
+    parse_numeric_token,
 )
+from pension_data.normalize.ratio_normalization import to_ratio
 from pension_data.parser.hybrid_backend import (
     HybridBackendConfig,
     HybridBackendResult,
@@ -87,6 +92,14 @@ _ABBREVIATION_ENDING_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _PARENTHETICAL_SEGMENT_PATTERN = re.compile(r"\([^)]*\)")
+_FUNDED_RATIO_LABEL_PATTERN = re.compile(r"\b(?:funded|funding) ratio\b", re.IGNORECASE)
+_RATIO_PERCENT_TOKEN = r"[-+]?\d[\d,.]*\s*%"
+_FISCAL_YEAR_TOKEN = r"(?:fy\s*)?(?:19|20)\d{2}"
+_PARENTHETICAL_YEAR_RATIO_PATTERN = re.compile(
+    rf"(?P<ratio>{_RATIO_PERCENT_TOKEN})\s+(?:for|in)\s+(?P<year>{_FISCAL_YEAR_TOKEN})\b"
+    rf"|\b(?P<year_first>{_FISCAL_YEAR_TOKEN})(?:\s*:\s*|\s+)(?P<ratio_after_year>{_RATIO_PERCENT_TOKEN})",
+    re.IGNORECASE,
+)
 _ASSUMPTION_PERCENT_PATTERN = re.compile(
     r"\d[\d.,]*\s*%\s+(?:(?:assumed|expected|annual|net|long[- ]term)\s+)*"
     r"(?:discount|interest|investment|return|inflation|growth|salary|mortality|assumption|rate)\b",
@@ -114,7 +127,8 @@ _TABLE_VALUE_CELL_PATTERN = re.compile(
     r"(?:(?:c\$|us\$|\$|€|£)\s*)?"
     r"\d(?:[\d.,]*\d)?"
     r"(?:\s*%)?"
-    r"(?:\s*(?:million|billion|thousand|mn|bn|mm|m|b|k|percent|pct))?"
+    r"(?:\s*(?:million|billion|thousand|mn|bn|mm|m|b|k|percent|pct)"
+    rf"|(?P<duration>{DURATION_UNIT_SUFFIX_PATTERN.pattern}))?"
     r"(?:\s*(?:usd|cad|eur|gbp))?"
     r"(?:\s*(?:c\$|us\$|\$|€|£))?"
     r"(?:\s*\))?"
@@ -244,6 +258,7 @@ class ParserStageOutput:
     table_rows: tuple[dict[str, str], ...]
     stage_confidence: float
     text_block_money_scales: tuple[UnitScale | None, ...] = ()
+    text_block_source_indexes: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -440,6 +455,11 @@ def _looks_like_table_value_cell(cell: str) -> bool:
     return _TABLE_VALUE_CELL_PATTERN.fullmatch(cell) is not None
 
 
+def _is_duration_table_cell(cell: str) -> bool:
+    match = _TABLE_VALUE_CELL_PATTERN.fullmatch(cell)
+    return match is not None and match["duration"] is not None
+
+
 def _table_cell_has_explicit_currency_value(cell: str) -> bool:
     stripped = cell.strip()
     return _looks_like_table_value_cell(stripped) and (
@@ -490,6 +510,8 @@ def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
         label = line[hint_index:label_end]
         value = value_match.group(0)
         suffix = tail[value_match.end() :]
+        if DURATION_UNIT_SUFFIX_PATTERN.match(suffix):
+            continue
         if (
             not value.endswith("%")
             and _METRIC_ROW_DATE_OR_RANGE_SUFFIX_PATTERN.match(suffix) is not None
@@ -1609,15 +1631,74 @@ def _extract_year_header_line(columns: Sequence[str]) -> tuple[str, ...] | None:
     return None
 
 
+def _looks_like_unmapped_column_header(label: str, cells: Sequence[str]) -> bool:
+    if not label or _looks_like_metric_label(label) or _looks_like_prose_table_label(label):
+        return False
+    if len(cells) == 1:
+        return _parse_year_header_token(cells[0]) is not None
+    # Distinct text or date headings signal a new table. Placeholders and damaged cells
+    # can occur within an existing table and do not identify a new set of columns.
+    return len({cell.casefold() for cell in cells}) >= 2 and all(
+        not _looks_like_table_placeholder_cell(cell)
+        and (
+            _parse_year_header_token(cell) is not None
+            or (
+                not _looks_like_table_value_cell(cell)
+                and (
+                    (cell[0].isalpha() and not _looks_like_prose_line(cell))
+                    or _TABLE_DATE_OR_PERIOD_HEADER_PATTERN.fullmatch(cell) is not None
+                )
+            )
+        )
+        for cell in cells
+    )
+
+
+def _funded_ratio_label_conflict(
+    label: str,
+    year_value_map: Mapping[str, str],
+    *,
+    value: str,
+    target_year: str | None,
+    single_cell: str,
+) -> str:
+    if _FUNDED_RATIO_LABEL_PATTERN.search(label) is None:
+        return ""
+    for segment in _PARENTHETICAL_SEGMENT_PATTERN.finditer(label):
+        for match in _PARENTHETICAL_YEAR_RATIO_PATTERN.finditer(segment[0]):
+            year = (match["year"] or match["year_first"])[-4:]
+            label_value = match["ratio"] or match["ratio_after_year"]
+            cell = year_value_map.get(year, "")
+            if not year_value_map and single_cell and single_cell == value and year == target_year:
+                cell = single_cell
+            if not _looks_like_table_value_cell(cell):
+                if value and (target_year is None or year == target_year):
+                    return (
+                        f"funded ratio label gives {label_value} for FY{year}, "
+                        "but no column value is identified for that year"
+                    )
+                continue
+            label_ratio = to_ratio(parse_numeric_token(label_value), explicitly_percent=True)
+            cell_ratio = to_ratio(
+                parse_numeric_token(cell),
+                explicitly_percent=("%" in cell or cell.lower().endswith(("percent", "pct"))),
+            )
+            if label_ratio != cell_ratio:
+                return f"funded ratio label gives {label_value} for FY{year}, but the column gives {cell}"
+    return ""
+
+
 def _extract_table_rows(
     *,
     page_number: int,
     lines: Sequence[str],
     target_year: str | None = None,
     line_money_scales: Sequence[UnitScale | None] = (),
+    text_block_offset: int | None = None,
 ) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
     active_year_headers: tuple[str, ...] = ()
+    prior_year_column_count = 0
     for line_index, line in enumerate(lines):
         # Pipe tables split on "|" only, so padding inside a blank cell stays one cell.
         raw_segments = line.split("|") if "|" in line else _TABLE_SPLIT_PATTERN.split(line)
@@ -1634,6 +1715,7 @@ def _extract_table_rows(
             header_years = _extract_year_header_tokens_from_line(line)
         if header_years is not None:
             active_year_headers = header_years
+            prior_year_column_count = len(header_years)
             continue
 
         collapsed_line = _coerce_printable(line)
@@ -1643,11 +1725,28 @@ def _extract_table_rows(
 
         label = ""
         value = ""
+        ambiguity = ""
         year_value_map: dict[str, str] = {}
         has_year_headers = False
 
         label_candidate = columns[0].strip() if columns else ""
         non_empty_value_cells = [column.strip() for column in columns[1:] if column.strip()]
+        if active_year_headers and _looks_like_unmapped_column_header(
+            label_candidate, non_empty_value_cells
+        ):
+            active_year_headers = ()
+            if len(non_empty_value_cells) >= 2:
+                prior_year_column_count = len(non_empty_value_cells)
+            continue
+        # A sentence split before its verb has whitespace segments rather than value columns.
+        prose_tail = (
+            "|" not in line
+            and non_empty_value_cells
+            and _PROSE_INDICATOR_PATTERN.match(non_empty_value_cells[0]) is not None
+            and not any(_looks_like_table_value_cell(cell) for cell in non_empty_value_cells)
+        )
+        if not non_empty_value_cells or prose_tail:
+            active_year_headers = ()
         if (
             len(columns) >= 2
             and active_year_headers
@@ -1658,6 +1757,9 @@ def _extract_table_rows(
             # Placeholder-only row ("N/A | N/A"): skip it and keep the year headers.
             continue
         if len(columns) >= 2 and _looks_like_metric_label(label_candidate):
+            # Durations describe the table structure but cannot supply a metric value.
+            if any(_is_duration_table_cell(cell) for cell in non_empty_value_cells):
+                continue
             inline_years: list[str] = []
             value_columns: list[str] = []
             if use_pipe_position:
@@ -1731,6 +1833,8 @@ def _extract_table_rows(
                         value = year_value_map.get(target_year, "")
                     else:
                         value = year_value_map[max(year_value_map, key=int)]
+                elif value_columns and len(value_columns) == prior_year_column_count:
+                    ambiguity = "value columns match the prior table width but have no year headers"
                 elif value_columns:
                     # Without year headers, select the rightmost numeric value column.
                     numeric_columns = [
@@ -1738,12 +1842,12 @@ def _extract_table_rows(
                     ]
                     value = numeric_columns[-1]
             elif not _looks_like_prose_line(collapsed_line) and ":" in collapsed_line:
-                active_year_headers = ()
                 left, right = collapsed_line.split(":", 1)
                 if (
                     _looks_like_metric_label(left)
                     and not _looks_like_prose_table_label(left)
                     and _looks_like_table_value_cell(right)
+                    and not _is_duration_table_cell(right)
                 ):
                     label, value = left.strip(), right.strip()
             else:
@@ -1751,8 +1855,7 @@ def _extract_table_rows(
                     metric_like_fallback = _metric_like_row_from_line(collapsed_line)
                     if metric_like_fallback is not None:
                         label, value = metric_like_fallback
-                active_year_headers = ()
-        elif (
+        elif _looks_like_prose_line(collapsed_line) or (
             len(columns) >= 2
             and active_year_headers
             and not _looks_like_prose_table_label(label_candidate, check_word_limit=False)
@@ -1763,16 +1866,13 @@ def _extract_table_rows(
             )
         ):
             continue
-        elif _looks_like_prose_line(collapsed_line):
-            active_year_headers = ()
-            continue
         elif ":" in collapsed_line:
-            active_year_headers = ()
             left, right = collapsed_line.split(":", 1)
             if (
                 _looks_like_metric_label(left)
                 and not _looks_like_prose_table_label(left)
                 and _looks_like_table_value_cell(right)
+                and not _is_duration_table_cell(right)
             ):
                 label, value = left.strip(), right.strip()
         else:
@@ -1780,12 +1880,18 @@ def _extract_table_rows(
             if not (":" in collapsed_line and "(" in collapsed_line.split(":", maxsplit=1)[1]):
                 metric_like_row = _metric_like_row_from_line(collapsed_line)
             if metric_like_row is not None:
-                active_year_headers = ()
                 label, value = metric_like_row
-            elif active_year_headers:
-                active_year_headers = ()
 
-        if not label or not value:
+        conflict = _funded_ratio_label_conflict(
+            label_candidate,
+            year_value_map,
+            value=value,
+            target_year=target_year,
+            single_cell=non_empty_value_cells[0] if len(non_empty_value_cells) == 1 else "",
+        )
+        if conflict:
+            label, value, ambiguity = label_candidate, "", conflict
+        if not label or not (value or ambiguity):
             continue
         row = {
             "label": label,
@@ -1793,7 +1899,9 @@ def _extract_table_rows(
             "evidence_ref": f"p.{page_number}#table",
             "match_context": collapsed_line,
         }
-        if has_year_headers:
+        if ambiguity:
+            row[TABLE_ROW_AMBIGUITY_KEY] = ambiguity
+        elif has_year_headers:
             row["complex_table"] = "true"
             row["header_depth"] = "2"
             row.update(year_value_map)
@@ -1801,6 +1909,8 @@ def _extract_table_rows(
                 for year in active_year_headers:
                     if year not in year_value_map:
                         row[year] = ""
+        if text_block_offset is not None and (ambiguity or year_value_map):
+            row[TABLE_ROW_SOURCE_INDEX_KEY] = str(text_block_offset + line_index)
         heading_scale = (
             line_money_scales[line_index] if line_index < len(line_money_scales) else None
         )
@@ -1834,6 +1944,7 @@ def _extract_text_and_tables(
                 lines=lines,
                 target_year=target_year,
                 line_money_scales=line_scales,
+                text_block_offset=len(text_blocks) - len(lines),
             )
         )
 
@@ -1860,6 +1971,7 @@ def _evaluate_stage(
         text_block_evidence_refs=output.text_block_evidence_refs,
         text_block_money_scales=output.text_block_money_scales,
         money_scales_are_page_scoped=True,
+        text_block_source_indexes=output.text_block_source_indexes,
     )
     facts, _diagnostics = extract_funded_and_actuarial_metrics(
         plan_id="parser_probe",
@@ -1971,6 +2083,7 @@ def _build_doc_lineage_stage(input_payload: PDFParserInput) -> tuple[ParserStage
                 lines=lines,
                 target_year=target_year,
                 line_money_scales=line_scales,
+                text_block_offset=len(text_blocks) - len(lines),
             )
         )
     return (
@@ -2015,23 +2128,41 @@ def _build_table_only_stage(input_payload: PDFParserInput) -> ParserStageOutput:
     full = _build_text_stage(input_payload)
     context_blocks, context_metadata = _money_context_text_blocks(
         full.text_blocks,
-        tuple(zip(full.text_block_evidence_refs, full.text_block_money_scales, strict=True)),
+        tuple(
+            enumerate(zip(full.text_block_evidence_refs, full.text_block_money_scales, strict=True))
+        ),
     )
     return ParserStageOutput(
         text_blocks=context_blocks,
-        text_block_evidence_refs=tuple(ref for ref, _ in context_metadata),
+        text_block_evidence_refs=tuple(ref for _, (ref, _) in context_metadata),
         table_rows=full.table_rows,
         stage_confidence=0.91,
-        text_block_money_scales=tuple(scale for _, scale in context_metadata),
+        text_block_money_scales=tuple(scale for _, (_, scale) in context_metadata),
+        text_block_source_indexes=tuple(index for index, _ in context_metadata),
     )
 
 
 def _build_text_only_stage(input_payload: PDFParserInput) -> ParserStageOutput:
     full = _build_text_stage(input_payload)
+    ambiguous_contexts = {
+        (row["evidence_ref"], row["match_context"])
+        for row in full.table_rows
+        if TABLE_ROW_AMBIGUITY_KEY in row
+    }
+    # A matching year-mapped occurrence still needs its column mapping in text fallback.
+    rows = tuple(
+        row
+        for row in full.table_rows
+        if TABLE_ROW_AMBIGUITY_KEY in row
+        or (
+            row.get("complex_table") == "true"
+            and (row["evidence_ref"], row["match_context"]) in ambiguous_contexts
+        )
+    )
     return ParserStageOutput(
         text_blocks=full.text_blocks,
         text_block_evidence_refs=full.text_block_evidence_refs,
-        table_rows=(),
+        table_rows=rows,
         stage_confidence=0.86,
         text_block_money_scales=full.text_block_money_scales,
     )
