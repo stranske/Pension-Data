@@ -434,6 +434,7 @@ def test_component_datasets_report_document_non_disclosure_markers() -> None:
         "consultant_entity",
         "plan_consultant_engagement",
         "fee_observation",
+        "investment_exposure",
         "manager_entity",
         "fund_vehicle_entity",
         "plan_manager_fund_position",

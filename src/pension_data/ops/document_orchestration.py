@@ -39,6 +39,10 @@ from pension_data.extract.actuarial.metrics import (
     RawFundedActuarialInput,
     extract_funded_and_actuarial_metrics,
 )
+from pension_data.extract.common.component_disclosure import (
+    has_non_disclosure_marker,
+    is_withheld_value,
+)
 from pension_data.extract.funded.financial_flows import (
     FinancialFlowWarning,
     RawFinancialFlowInput,
@@ -330,9 +334,10 @@ def _money_entry_value(label: str, value: str) -> float | None:
     """Classify the disclosure before applying the report's monetary unit scale.
 
     A bare number is an amount in this cash-flow domain (with the report's
-    default scale), but an explicit rate in either column cannot be dollars.
+    default scale), but an explicit rate in either column cannot be dollars, and a
+    number after a non-disclosure marker ("Not disclosed (see Note 7)") is not one.
     """
-    if _RATE_TOKEN.search(f"{label} {value}"):
+    if is_withheld_value(value) or _RATE_TOKEN.search(f"{label} {value}"):
         return None
     return _parse_numeric_token(value)
 
@@ -364,6 +369,7 @@ def _build_financial_flow_input(
         "benefit_payments": ("benefit payment", "benefit payments"),
         "refunds": ("refund", "refunds"),
     }
+    flow_aliases = [alias for aliases in field_aliases.values() for alias in aliases]
     parsed_values: dict[str, float | None] = {}
     parsed_evidence: list[str] = []
     inferred_scale = raw.default_money_unit_scale
@@ -399,6 +405,12 @@ def _build_financial_flow_input(
         benefit_payments=parsed_values["benefit_payments"],
         refunds=parsed_values["refunds"],
         evidence_refs=tuple(dict.fromkeys(parsed_evidence)),
+        explicit_not_disclosed=any(
+            has_non_disclosure_marker(value)
+            and not _RATE_TOKEN.search(label)
+            and any(alias in _canonical_label(label) for alias in flow_aliases)
+            for label, value, _ in entries
+        ),
     )
 
 
@@ -453,10 +465,10 @@ def _build_fee_inputs(raw: RawFundedActuarialInput) -> list[FeeDisclosureInput]:
         manager_name = tokens[1] if len(tokens) > 1 and tokens[1].strip() else None
         fee_type = _fee_type_from_token(tokens[2] if len(tokens) > 2 else "other_fee")
         field = _canonical_label(tokens[3] if len(tokens) > 3 else "")
-        numeric = _parse_numeric_token(value)
+        numeric = None if is_withheld_value(value) else _parse_numeric_token(value)
         rate_value = numeric if field in ("rate", "rate_pct", "percent") else None
         amount_value = numeric if field in ("amount", "amount_usd", "usd") else None
-        explicit_not_disclosed = "not disclosed" in _canonical_label(value)
+        explicit_not_disclosed = has_non_disclosure_marker(value)
         rows.append(
             FeeDisclosureInput(
                 manager_name=manager_name,

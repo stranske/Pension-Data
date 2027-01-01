@@ -14,6 +14,7 @@ import pytest
 
 import pension_data.ops.document_orchestration as document_orchestration_module
 from pension_data.extract.actuarial.metrics import RawFundedActuarialInput
+from pension_data.extract.persistence import build_schema_component_datasets
 from pension_data.ingest.artifacts import RawArtifactRecord
 from pension_data.ops.document_orchestration import (
     DocumentOrchestrationLedger,
@@ -2044,3 +2045,114 @@ def test_manager_table_row_without_unit_skips_silent_normalization() -> None:
         row.get("code") == "partial_disclosure" and row.get("manager_name") == "Mystery Manager"
         for row in warnings
     )
+
+
+def _component_statuses_from_both_builders(
+    *table_rows: dict[str, str],
+) -> dict[str, tuple[object, object]]:
+    """Run one document and return each component's (orchestration, pilot) status."""
+
+    def parser(item: SourceDocumentJobItem, artifact: object) -> RawFundedActuarialInput:
+        raw = _parser(item, artifact)
+        funded_rows = tuple(row for row in raw.table_rows if row["evidence_ref"] < "p.50")
+        return replace(raw, table_rows=(*funded_rows, *table_rows), text_blocks=())
+
+    _, _, artifacts = run_document_orchestration(
+        documents=[
+            _job(
+                source_url="https://example.org/coverage.pdf",
+                fetched_at="2026-03-03T00:00:00Z",
+                source_document_id="doc:coverage",
+                content=b"coverage",
+            )
+        ],
+        parser=parser,
+        run_id="coverage",
+    )
+    report = _artifact_rows(artifacts, "component_coverage_reports")[0]["component_coverage_report"]
+    orchestration = {
+        **report["component_status"],
+        **{row["component_name"]: row["status"] for row in report["additional_component_coverage"]},
+    }
+    # The pilot builds its datasets from these same serialized artifact rows.
+    pilot = build_schema_component_datasets(
+        persisted_core_metrics=artifacts["published_rows"],
+        relationship_rows=artifacts["manager_relationship_rows"],
+        warning_rows=artifacts["extraction_warning_rows"],
+        plan_financial_flow_rows=artifacts["financial_flow_rows"],
+    )
+    return {
+        name: (status, pilot[name][0]["status"])
+        for name, status in orchestration.items()
+        if name in pilot
+    }
+
+
+_ALLOCATION = {"label": "Allocation:Public Equity", "value": "45%", "evidence_ref": "p.61"}
+_WITHHELD_POSITION = {
+    "label": "Position:Alpha Capital::not_disclosed",
+    "value": "",
+    "evidence_ref": "p.62",
+}
+_POSITION = {
+    "label": "Position:Alpha Capital:Fund I:market_value",
+    "value": "$95 million",
+    "evidence_ref": "p.63",
+}
+
+
+@pytest.mark.parametrize(
+    ("rows", "expected"),
+    [
+        ((_ALLOCATION,), "present"),
+        ((_ALLOCATION, _WITHHELD_POSITION), "present"),
+        ((_POSITION,), "present"),
+        ((_WITHHELD_POSITION,), "not_disclosed"),
+        ((), "not_extracted"),
+    ],
+)
+def test_both_builders_agree_on_investment_exposure(rows, expected) -> None:
+    statuses = _component_statuses_from_both_builders(*rows)
+    assert statuses["investment_exposure"] == (expected, expected)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "expected"),
+    [
+        ("bps", "45", "not_extracted"),
+        ("rate", "see the fee schedule", "not_extracted"),
+        ("rate", "Not disclosed", "not_disclosed"),
+        ("rate", "Not disclosed (see Note 7)", "not_disclosed"),
+        ("rate", "0.45%", "present"),
+    ],
+)
+def test_unreadable_fee_is_not_reported_as_non_disclosure(field, value, expected) -> None:
+    statuses = _component_statuses_from_both_builders(
+        {
+            "label": f"Fee:Alpha Capital:management_fee:{field}",
+            "value": value,
+            "evidence_ref": "p.64",
+        }
+    )
+    assert statuses["fee_observation"] == (expected, expected)
+
+
+@pytest.mark.parametrize("evidence_ref", ["p.55", ""])
+@pytest.mark.parametrize(
+    ("label", "value", "expected"),
+    [
+        ("Employer Contributions", "Not disclosed", "not_disclosed"),
+        ("Employer Contributions", "Not disclosed (see Note 7)", "not_disclosed"),
+        ("Benefit Payments", "Undisclosed", "not_disclosed"),
+        ("Employer Contributions", "see the appendix", "not_extracted"),
+        ("Employer Contribution Rate", "Not disclosed", "not_extracted"),
+        ("Employer Contributions", "$18 million (timing not disclosed)", "present"),
+    ],
+)
+def test_withheld_cash_flow_is_reported_as_not_disclosed(
+    label, value, expected, evidence_ref
+) -> None:
+    statuses = _component_statuses_from_both_builders(
+        {"label": label, "value": value, "evidence_ref": evidence_ref}
+    )
+    assert statuses["plan_financial_flow"] == (expected, expected)

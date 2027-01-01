@@ -29,6 +29,7 @@ from pension_data.db.models.risk_exposures import RiskExposureObservation
 from pension_data.extract.common.component_disclosure import (
     ComponentDatasetStatus,
     ComponentDisclosure,
+    count_investment_exposures,
     has_fee_non_disclosure,
     is_disclosed_relationship,
     summarize_component_rows,
@@ -916,7 +917,12 @@ def build_schema_component_datasets(
     }
     if undisclosed_positions:
         marked_components.update(
-            ("manager_entity", "fund_vehicle_entity", "plan_manager_fund_position")
+            (
+                "investment_exposure",
+                "manager_entity",
+                "fund_vehicle_entity",
+                "plan_manager_fund_position",
+            )
         )
     if has_fee_non_disclosure(warning_rows):
         marked_components.add("fee_observation")
@@ -945,8 +951,8 @@ def build_schema_component_datasets(
         "plan_period": 1 if plan_period is not None else 0,
         "metric_observation": len(persisted_core_metrics),
         "evidence_reference": len(evidence_refs),
-        "investment_exposure": len(
-            [row for row in persisted_core_metrics if row.get("metric_family") == "allocation"]
+        "investment_exposure": count_investment_exposures(
+            persisted_core_metrics, disclosed_positions=position_count
         ),
         "manager_entity": len(manager_names),
         "fund_vehicle_entity": len(fund_names),

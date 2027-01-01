@@ -8,6 +8,7 @@ reported as a non-disclosure.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
 from typing import Literal
@@ -22,6 +23,12 @@ NOT_EXTRACTED_NOTE = "no rows extracted for component; document disclosure is un
 # The extractors' fallback for an absent field. Text quoted from a document
 # ("Not disclosed", "N/A") keeps its original spelling and so differs from it.
 _FIELD_FALLBACK = "not_disclosed"
+
+# "N/A" and "none" are left out: for a money or rate cell they can mean "does not
+# apply" or zero, which is not the plan withholding a figure.
+_NON_DISCLOSURE_PATTERN = re.compile(r"\b(?:not[\s_]+disclosed|undisclosed)\b", re.IGNORECASE)
+# Key set in a cash-flow row's `source_metadata` when the document withholds the figures.
+FLOW_NON_DISCLOSURE_KEY = "explicit_not_disclosed"
 
 _FLOW_VALUE_FIELDS = (
     "beginning_aum_usd",
@@ -50,6 +57,19 @@ class ComponentDisclosure:
     row_count: int
     marker_found: bool
     evidence_refs: tuple[str, ...]
+
+
+def has_non_disclosure_marker(text: str) -> bool:
+    """Whether document text states that a figure is not disclosed."""
+    return _NON_DISCLOSURE_PATTERN.search(text) is not None
+
+
+def is_withheld_value(text: str) -> bool:
+    """Whether a value cell opens with the marker, so a later number is not the figure.
+
+    "Not disclosed (see Note 7)" has no figure; "$18 million (timing not disclosed)" does.
+    """
+    return _NON_DISCLOSURE_PATTERN.match(text.lstrip(" \t([*\"'")) is not None
 
 
 def _as_mapping(row: object) -> Mapping[str, object]:
@@ -87,6 +107,9 @@ def _is_document_marker(component: str, row: Mapping[str, object]) -> bool:
     """Whether a value-free row came from the document, not from an extractor default."""
     if _row_refs(row):
         return True
+    if component == "plan_financial_flow":
+        metadata = row.get("source_metadata")
+        return isinstance(metadata, Mapping) and metadata.get(FLOW_NON_DISCLOSURE_KEY) == "true"
     return component in _TEXT_FIELDS_BY_COMPONENT and any(
         value.strip() != _FIELD_FALLBACK and not is_disclosed_name(value)
         for value in _texts(component, row)
@@ -112,6 +135,15 @@ def is_disclosed_relationship(row: Mapping[str, object]) -> bool:
     """A position counts unless it is undisclosed; known-not-invested is an explicit zero."""
     return row.get("relationship_completeness") != "not_disclosed" or bool(
         row.get("known_not_invested")
+    )
+
+
+def count_investment_exposures(
+    core_metrics: Sequence[Mapping[str, object]], *, disclosed_positions: int
+) -> int:
+    """Exposure is disclosed by allocation metrics and by manager positions alike."""
+    return disclosed_positions + sum(
+        row.get("metric_family") == "allocation" for row in core_metrics
     )
 
 

@@ -15,6 +15,7 @@ from pension_data.db.models.financial_flows import PlanFinancialFlow
 from pension_data.db.models.risk_exposures import RiskExposureObservation
 from pension_data.extract.common.component_disclosure import (
     ComponentDatasetStatus,
+    count_investment_exposures,
     has_fee_non_disclosure,
     is_disclosed_relationship,
     summarize_component_rows,
@@ -201,10 +202,12 @@ def build_component_datasets(
                 status = "present"
                 notes = "evidence references emitted"
         elif component == "investment_exposure":
-            row_count = disclosed_positions
+            row_count = count_investment_exposures(
+                persisted_core_metrics, disclosed_positions=disclosed_positions
+            )
             if row_count > 0:
                 status = "present"
-                notes = "investment relationship rows emitted"
+                notes = "allocation or investment relationship rows emitted"
         elif component == "manager_entity":
             row_count = len(unique_managers)
             if row_count > 0:

@@ -7,6 +7,7 @@ from types import MappingProxyType
 from typing import Literal
 
 from pension_data.db.models.financial_flows import FinancialDisclosureLevel, PlanFinancialFlow
+from pension_data.extract.common.component_disclosure import FLOW_NON_DISCLOSURE_KEY
 from pension_data.normalize.financial_units import (
     UnitScale,
     normalize_flow_sign,
@@ -39,6 +40,7 @@ class RawFinancialFlowInput:
     benefit_payments: float | None
     refunds: float | None
     evidence_refs: tuple[str, ...]
+    explicit_not_disclosed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,8 +89,13 @@ def _sum_known(values: tuple[float | None, ...]) -> float | None:
     return round(sum(known_values), 6)
 
 
-def _source_metadata(*, source_url: str, unit_scale: UnitScale) -> MappingProxyType[str, str]:
-    return MappingProxyType({"source_url": source_url, "unit_scale": unit_scale})
+def _source_metadata(
+    *, source_url: str, unit_scale: UnitScale, withheld: bool
+) -> MappingProxyType[str, str]:
+    metadata: dict[str, str] = {"source_url": source_url, "unit_scale": unit_scale}
+    if withheld:
+        metadata[FLOW_NON_DISCLOSURE_KEY] = "true"
+    return MappingProxyType(metadata)
 
 
 def extract_plan_financial_flow(
@@ -179,7 +186,11 @@ def extract_plan_financial_flow(
         consistency_gap_usd=consistency_gap_usd,
         disclosure_level=disclosure_level,
         evidence_refs=_dedupe_refs(raw.evidence_refs),
-        source_metadata=_source_metadata(source_url=raw.source_url, unit_scale=raw.unit_scale),
+        source_metadata=_source_metadata(
+            source_url=raw.source_url,
+            unit_scale=raw.unit_scale,
+            withheld=raw.explicit_not_disclosed and disclosure_level == "not_disclosed",
+        ),
     )
     warnings = [
         FinancialFlowWarning(
