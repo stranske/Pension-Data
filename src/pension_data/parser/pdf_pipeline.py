@@ -1632,13 +1632,18 @@ def _extract_year_header_line(columns: Sequence[str]) -> tuple[str, ...] | None:
 
 
 _COLUMN_HEADER_LABEL_PATTERN = re.compile(
-    r"(?:assumption|category|class|component|description|employer|group|item|measure|metric|tier"
-    r"|asset class|(?:(?:benefit|pension|retirement)\s+)?(?:fund|plan|system))s?",
+    r"(?:assumption|category|(?:(?:asset|membership)\s+)?class|component|description|employer"
+    r"|(?:employee\s+)?group|item|measure|metric|tier)s?"
+    r"|(?:(?:benefit|pension|retirement)\s+)?(?:fund|plan|system)s?(?:\s+names?)?",
     re.IGNORECASE,
 )
 _COLUMN_HEADER_CELL_PATTERN = re.compile(
     r"\b(?:actual|amount|budget|change|current|expected|percent|previous|prior|projected|target"
     rf"|total|variance|{_FISCAL_YEAR_TOKEN})\b",
+    re.IGNORECASE,
+)
+_ABBREVIATED_TABLE_PERIOD_PATTERN = re.compile(
+    r"(?:fy\s*|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[ -])\d{2}",
     re.IGNORECASE,
 )
 
@@ -1647,6 +1652,7 @@ def _has_column_header_evidence(label: str, cells: Sequence[str]) -> bool:
     return _COLUMN_HEADER_LABEL_PATTERN.fullmatch(label) is not None or any(
         _COLUMN_HEADER_CELL_PATTERN.search(cell) is not None
         or _TABLE_DATE_OR_PERIOD_HEADER_PATTERN.fullmatch(cell) is not None
+        or _ABBREVIATED_TABLE_PERIOD_PATTERN.fullmatch(cell) is not None
         for cell in cells
     )
 

@@ -243,8 +243,22 @@ def test_funded_ratio_label_requires_an_agreeing_single_cell(
         ),
         ("Assumption | Prior | Current", "Discount rate | 7.00% | 6.75%", "discount_rate"),
         ("Plan  Teachers  Police", "Funded ratio  77.0%  81.0%", "funded_ratio"),
+        ("Fiscal year  FY23  FY24", "Funded ratio  77.0%  81.0%", "funded_ratio"),
+        ("Fiscal year  Jun-23  Jun-24", "Funded ratio  77.0%  81.0%", "funded_ratio"),
+        ("Plan name  Teachers  Police", "Funded ratio  77.0%  81.0%", "funded_ratio"),
+        ("Employee group  General  Safety", "Funded ratio  77.0%  81.0%", "funded_ratio"),
+        ("Membership class  General  Safety", "Funded ratio  77.0%  81.0%", "funded_ratio"),
     ],
-    ids=["date-header", "text-header", "entity-header"],
+    ids=[
+        "date-header",
+        "text-header",
+        "entity-header",
+        "short-fiscal-year",
+        "short-month-year",
+        "plan-name",
+        "employee-group",
+        "membership-class",
+    ],
 )
 def test_unrecognized_column_header_ends_previous_year_mapping(
     table_parser_backend: Literal["legacy", "doc-lineage"],
