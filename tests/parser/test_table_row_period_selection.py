@@ -29,6 +29,7 @@ from pension_data.parser.pdf_pipeline import (
     _metric_like_row_from_line,
     parse_pdf_to_funded_input,
 )
+from pension_data.quality.parser_output_validation import validate_parser_outputs
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "table_period_selection_golden.json"
 
@@ -1471,10 +1472,29 @@ def test_inline_row_parenthetical_prefix_preserves_currency_and_cell_unit_preced
         ("AAL 4.6 mm EUR", 4_600_000.0, "million_eur", "eur"),
         ("AAL 4.6 EUR in millions", 4_600_000.0, "million_eur", "eur"),
         ("AAL 4,600,000 EUR 4,300,000 EUR", 4_600_000.0, "eur", "eur"),
+        # Scale or currency introduced by "in", punctuation or a verb (#1261).
+        ("AAL 4.6 in USD millions", 4_600_000.0, "million_usd", "usd"),
+        ("AAL 4.6 in $ millions", 4_600_000.0, "million_usd", "usd"),
+        ("AAL 4.6 in C$ millions", 4_600_000.0, "million_cad", "cad"),
+        ("AAL 4.6 in U.S. dollars millions", 4_600_000.0, "million_usd", "usd"),
+        ("AAL 4.6 dollars in millions", 4_600_000.0, "million_usd", "usd"),
+        ("AAL US$4.6 in USD millions", 4_600_000.0, "million_usd", "usd"),
+        ("AAL 4.6, in millions", 4_600_000.0, "million_usd", "usd"),
+        ("AAL | 4.6 | in USD millions", 4_600_000.0, "million_usd", "usd"),
+        ("AAL 4.6 million in Canadian dollars", 4_600_000.0, "million_cad", "cad"),
+        ("AAL $4.6 million in CAD", 4_600_000.0, "million_cad", "cad"),
+        ("AAL 4.6 million dollars CAD", 4_600_000.0, "million_cad", "cad"),
+        ("AAL 4.6 million, stated in Canadian dollars", 4_600_000.0, "million_cad", "cad"),
+        ("AAL 4.6 in USD millions 4.3 in USD millions", 4_600_000.0, "million_usd", "usd"),
+        ("AAL 4,600,000 in CAD 4,300,000", 4_600_000.0, "cad", "cad"),
         # Units that belong to the neighboring column or to a plan name stay out.
         ("AAL 4,600,000 4 mm EUR", 4_600_000.0, "usd", "usd"),
         ("AAL 4,600,000 EUR 4 million", 4_600_000.0, "usd", "usd"),
         ("AAL 4,600,000 £4 million", 4_600_000.0, "usd", "usd"),
+        ("AAL 4,600,000 in USD 4 million", 4_600_000.0, "usd", "usd"),
+        ("AAL 4,600,000 4 in USD millions", 4_600_000.0, "usd", "usd"),
+        ("AAL 4,600,000 | EUR 4 million", 4_600_000.0, "usd", "usd"),
+        ("AAL 4,600,000 dollars 4 million", 4_600_000.0, "usd", "usd"),
         ("AAL 4,600,000 (k)", 4_600_000.0, "usd", "usd"),
         ("AAL (excludes $5 million) 4,600,000", 4_600_000.0, "usd", "usd"),
     ],
@@ -1512,3 +1532,55 @@ def test_inline_row_keeps_units_adjacent_to_the_selected_amount(
         item.code == "non_usd_currency" and item.metric_name == "aal_usd" for item in diagnostics
     )
     assert warned is (expected_norm_unit != "usd")
+
+
+@pytest.mark.parametrize(
+    ("aal_line", "expected_aal_unit", "expected_diagnostic"),
+    [
+        ("AAL 4.6 in USD millions", "million_usd", None),
+        ("AAL 4.6 million in Canadian dollars", "million_cad", "non_usd_currency"),
+    ],
+)
+def test_promotable_rows_keep_units_introduced_by_in(
+    aal_line: str,
+    expected_aal_unit: str,
+    expected_diagnostic: str | None,
+) -> None:
+    """With every required metric present the validator promotes AAL, so its unit must be right."""
+    parsed = parse_pdf_to_funded_input(
+        PDFParserInput(
+            source_document_id="doc:in-unit",
+            source_url="https://example.org/in-unit.pdf",
+            effective_date="2024-06-30",
+            ingestion_date="2026-12-31",
+            default_money_unit_scale="usd",
+            pdf_bytes=_build_text_pdf(
+                [
+                    aal_line,
+                    "AVA 3.5 in USD millions",
+                    "Funded ratio 76.1%",
+                    "Discount rate 6.75%",
+                    "Employer contribution rate 12.0%",
+                    "Employee contribution rate 7.0%",
+                    "Participant count 21,408",
+                ]
+            ),
+            parser_backend="legacy",
+        )
+    )
+    assert parsed.raw is not None
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="TEST",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    result = validate_parser_outputs(rows=facts, diagnostics=diagnostics)
+    promoted = {row.metric_name: row for row in result.promotable_rows}
+    assert len(promoted) == 7
+    assert promoted["aal_usd"].normalized_value == pytest.approx(4_600_000.0)
+    assert promoted["aal_usd"].as_reported_unit == expected_aal_unit
+    assert promoted["ava_usd"].normalized_value == pytest.approx(3_500_000.0)
+    assert promoted["ava_usd"].as_reported_unit == "million_usd"
+    aal_codes = {item.code for item in diagnostics if item.metric_name == "aal_usd"}
+    assert "money_unit_assumed" not in aal_codes
+    assert expected_diagnostic is None or expected_diagnostic in aal_codes
