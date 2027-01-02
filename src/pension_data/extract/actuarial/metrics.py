@@ -582,22 +582,17 @@ def _resolve_candidates(
     *,
     metric_name: FundedActuarialMetricName,
     candidates: list[_CandidateMetric],
+    ambiguous_rows: list[dict[str, str]],
 ) -> tuple[_CandidateMetric | None, list[ExtractionDiagnostic]]:
-    if not candidates:
-        return (
-            None,
-            [
-                ExtractionDiagnostic(
-                    code="missing_metric",
-                    severity="warning",
-                    metric_name=metric_name,
-                    message=f"required metric '{metric_name}' was not found in text or tables",
-                    evidence_refs=(),
-                )
-            ],
-        )
+    # Review rows are keyed by metric and code, so one diagnostic carries every ambiguity.
+    ambiguity_messages: list[str] = []
+    ambiguity_refs: list[str] = []
+    for row in ambiguous_rows:
+        evidence_ref = table_evidence_ref(row.get("evidence_ref"))
+        row_text = row.get("match_context") or row.get("label", "")
+        ambiguity_messages.append(f"{row[TABLE_ROW_AMBIGUITY_KEY]}: '{row_text}' ({evidence_ref})")
+        ambiguity_refs.append(evidence_ref)
 
-    diagnostics: list[ExtractionDiagnostic] = []
     unique_values = sorted(
         {
             round(candidate.normalized_value or 0.0, 9)
@@ -606,18 +601,34 @@ def _resolve_candidates(
         }
     )
     if len(unique_values) > 1 and max(unique_values) - min(unique_values) > _VALUE_TOLERANCE:
+        ambiguity_messages.append(
+            f"multiple normalized values found for '{metric_name}': "
+            + ", ".join(str(value) for value in unique_values)
+        )
+        ambiguity_refs.extend(candidate.evidence_ref for candidate in candidates)
+
+    diagnostics: list[ExtractionDiagnostic] = []
+    if ambiguity_messages:
         diagnostics.append(
             ExtractionDiagnostic(
                 code="ambiguous_metric",
                 severity="warning",
                 metric_name=metric_name,
-                message=(
-                    f"multiple normalized values found for '{metric_name}': "
-                    + ", ".join(str(value) for value in unique_values)
-                ),
-                evidence_refs=tuple(candidate.evidence_ref for candidate in candidates),
+                message="; ".join(dict.fromkeys(ambiguity_messages)),
+                evidence_refs=tuple(dict.fromkeys(ambiguity_refs)),
             )
         )
+    if not candidates:
+        diagnostics.append(
+            ExtractionDiagnostic(
+                code="missing_metric",
+                severity="warning",
+                metric_name=metric_name,
+                message=f"required metric '{metric_name}' was not found in text or tables",
+                evidence_refs=(),
+            )
+        )
+        return None, diagnostics
 
     if metric_name == "discount_rate":
         chosen = sorted(candidates, key=_discount_rate_candidate_rank)[0]
@@ -652,9 +663,11 @@ def extract_funded_and_actuarial_metrics(
     document_heading_money_scale = (
         None if raw.money_scales_are_page_scoped else _document_heading_money_scale(raw.text_blocks)
     )
+    ambiguous_rows_by_metric: dict[FundedActuarialMetricName, list[dict[str, str]]] = {
+        metric_name: [] for metric_name in FUNDED_ACTUARIAL_REQUIRED_METRICS
+    }
     target_year = extract_plan_period_year(plan_period)
     ambiguous_rows = [row for row in raw.table_rows if TABLE_ROW_AMBIGUITY_KEY in row]
-    diagnostics: list[ExtractionDiagnostic] = []
 
     for metric_name, (metric_kind, aliases) in _METRIC_DEFINITIONS.items():
         ambiguous_blocks: set[tuple[str, str, str | None]] = set()
@@ -668,15 +681,7 @@ def extract_funded_and_actuarial_metrics(
                 ambiguous_blocks.add(
                     (text_ref, row.get("match_context", ""), row.get(TABLE_ROW_SOURCE_INDEX_KEY))
                 )
-                diagnostics.append(
-                    ExtractionDiagnostic(
-                        code="ambiguous_metric",
-                        severity="warning",
-                        metric_name=metric_name,
-                        message=row[TABLE_ROW_AMBIGUITY_KEY],
-                        evidence_refs=(evidence_ref,),
-                    )
-                )
+                ambiguous_rows_by_metric[metric_name].append(row)
         if ambiguous_blocks:
             ambiguous_contexts = {(ref, block) for ref, block, _ in ambiguous_blocks}
             for row in raw.table_rows:
@@ -743,10 +748,12 @@ def extract_funded_and_actuarial_metrics(
                 candidates_by_metric[metric_name].append(candidate)
 
     staging_facts: list[FundedActuarialStagingFact] = []
+    diagnostics: list[ExtractionDiagnostic] = []
     for metric_name in FUNDED_ACTUARIAL_REQUIRED_METRICS:
         selected, metric_diagnostics = _resolve_candidates(
             metric_name=metric_name,
             candidates=candidates_by_metric[metric_name],
+            ambiguous_rows=ambiguous_rows_by_metric[metric_name],
         )
         diagnostics.extend(metric_diagnostics)
         if selected is None:
