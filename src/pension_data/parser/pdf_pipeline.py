@@ -509,6 +509,13 @@ def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
             continue
         label = line[hint_index:label_end]
         value = value_match.group(0)
+        prefix_units = [
+            match.group(0)
+            for match in _PARENTHETICAL_SEGMENT_PATTERN.finditer(tail[:value_offset])
+            if detect_heading_money_scale(match.group(0)) is not None
+        ]
+        if prefix_units:
+            value = f"{' '.join(prefix_units)} {value}"
         suffix = tail[value_match.end() :]
         if DURATION_UNIT_SUFFIX_PATTERN.match(suffix):
             continue

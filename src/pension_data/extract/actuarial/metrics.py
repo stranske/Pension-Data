@@ -549,9 +549,7 @@ def _find_candidate_in_table_row(
     if numeric is None:
         return None
     match_context = row.get("match_context", label).strip() or label
-    label_money_scale = _table_row_label_money_scale(match_context) or _table_row_label_money_scale(
-        label
-    )
+    label_money_scale = _table_row_label_money_scale(label)
     heading_money_scale = (
         _coerce_unit_scale(row.get(TABLE_ROW_MONEY_SCALE_KEY)) or document_heading_money_scale
     )
@@ -562,7 +560,7 @@ def _find_candidate_in_table_row(
         fallback_money_scale=fallback_money_scale,
         heading_money_scale=heading_money_scale,
         unit_context=unit_context,
-        row_context=match_context,
+        row_context=label,
         row_label_money_scale=label_money_scale,
     )
     evidence_ref = table_evidence_ref(row.get("evidence_ref"))

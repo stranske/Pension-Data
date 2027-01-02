@@ -1283,3 +1283,83 @@ def test_parenthetical_description_and_placeholder_rows_keep_year_headers(
     assert rows[0]["value"] == "$500,000"
     assert rows[1]["value"] == "81.0%"
     assert rows[1]["2024"] == "81.0%"
+
+
+def test_table_row_selected_year_does_not_inherit_money_scale_or_currency_from_other_column() -> (
+    None
+):
+    """Another year's cell unit or currency in match_context must not scale the selected year."""
+    parsed = parse_pdf_to_funded_input(
+        PDFParserInput(
+            source_document_id="doc:mixed-column-scale",
+            source_url="https://example.org/mixed-scale.pdf",
+            effective_date="2024-06-30",
+            ingestion_date="2026-12-31",
+            default_money_unit_scale="usd",
+            pdf_bytes=_build_text_pdf(
+                [
+                    "2024 | 2023",
+                    "AAL | 4,600,000 | 4 million",
+                ]
+            ),
+            parser_backend="legacy",
+        )
+    )
+    assert parsed.raw is not None
+    facts_2024, _ = extract_funded_and_actuarial_metrics(
+        plan_id="TEST",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    aal_2024 = next(fact for fact in facts_2024 if fact.metric_name == "aal_usd")
+    assert aal_2024.normalized_value == pytest.approx(4_600_000.0)
+    assert aal_2024.as_reported_unit == "usd"
+    assert aal_2024.normalized_unit == "usd"
+
+    facts_2023, _ = extract_funded_and_actuarial_metrics(
+        plan_id="TEST",
+        plan_period="FY2023",
+        raw=parsed.raw,
+    )
+    aal_2023 = next(fact for fact in facts_2023 if fact.metric_name == "aal_usd")
+    assert aal_2023.normalized_value == pytest.approx(4_000_000.0)
+    assert aal_2023.as_reported_unit == "million_usd"
+
+    # A foreign currency in an unselected year's cell must not poison the selected year,
+    # while a scale declared in the row label itself still applies.
+    raw = pdf_pipeline.RawFundedActuarialInput(
+        source_document_id="doc:mixed-column-currency",
+        source_url="file://test",
+        effective_date="2024-06-30",
+        ingestion_date="2026-12-31",
+        default_money_unit_scale="usd",
+        text_blocks=(),
+        table_rows=(
+            {
+                "label": "AAL",
+                "value": "4,600,000",
+                "2024": "4,600,000",
+                "2023": "€4 million",
+                "evidence_ref": "p.10#table",
+                "match_context": "AAL | 4,600,000 | €4 million",
+            },
+            {
+                "label": "AVA ($ in millions)",
+                "value": "3.5",
+                "2024": "3.5",
+                "2023": "3.2",
+                "evidence_ref": "p.10#table",
+                "match_context": "AVA ($ in millions) | 3.5 | 3.2",
+            },
+        ),
+    )
+    facts, _ = extract_funded_and_actuarial_metrics(
+        plan_id="TEST",
+        plan_period="FY2024",
+        raw=raw,
+    )
+    by_metric = {fact.metric_name: fact for fact in facts}
+    assert by_metric["aal_usd"].normalized_value == pytest.approx(4_600_000.0)
+    assert by_metric["aal_usd"].normalized_unit == "usd"
+    assert by_metric["ava_usd"].normalized_value == pytest.approx(3_500_000.0)
+    assert by_metric["ava_usd"].as_reported_unit == "million_usd"
