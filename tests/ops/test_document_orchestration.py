@@ -13,7 +13,10 @@ from unittest.mock import patch
 import pytest
 
 import pension_data.ops.document_orchestration as document_orchestration_module
-from pension_data.extract.actuarial.metrics import RawFundedActuarialInput
+from pension_data.extract.actuarial.metrics import (
+    TABLE_ROW_AMBIGUITY_KEY,
+    RawFundedActuarialInput,
+)
 from pension_data.ingest.artifacts import RawArtifactRecord
 from pension_data.ops.document_orchestration import (
     DocumentOrchestrationLedger,
@@ -2180,3 +2183,74 @@ def test_ordinary_funded_review_ids_are_source_document_based_and_stable() -> No
     ]
     assert _review_ids(page=12) == expected
     assert _review_ids(page=47) == expected
+
+
+@pytest.mark.parametrize(
+    "ambiguous_refs", [("p.40", "p.47"), ("p.40", "p.40")], ids=["two-pages", "same-page"]
+)
+@pytest.mark.parametrize(
+    "resolved_values", [(), ("78.4%", "79.2%")], ids=["ambiguous-only", "conflicting-values"]
+)
+def test_one_ambiguity_warning_and_review_row_cover_every_ambiguous_row(
+    ambiguous_refs: tuple[str, str], resolved_values: tuple[str, ...]
+) -> None:
+    """#1262: a review row finds its warning by metric and code, so one warning has all evidence."""
+    row_texts = ("Funded ratio 81.0% 77.0%", "Funded ratio (market value) 75.0% 72.0%")
+    ambiguity = "value columns match the prior table width but have no year headers"
+
+    def _ambiguous_parser(item: SourceDocumentJobItem, artifact: object) -> RawFundedActuarialInput:
+        base = _parser(item, artifact)
+        ambiguous_rows = tuple(
+            {
+                "label": "Funded ratio",
+                "value": "",
+                "evidence_ref": ref,
+                "match_context": text,
+                TABLE_ROW_AMBIGUITY_KEY: ambiguity,
+            }
+            for ref, text in zip(ambiguous_refs, row_texts, strict=True)
+        )
+        resolved_rows = tuple(
+            {"label": "Funded Ratio", "value": value, "evidence_ref": "p.52"}
+            for value in resolved_values
+        )
+        other_rows = tuple(row for row in base.table_rows if row["label"] != "Funded Ratio")
+        return replace(base, table_rows=(*ambiguous_rows, *resolved_rows, *other_rows))
+
+    _, _, artifacts = run_document_orchestration(
+        documents=[
+            _job(
+                source_url="https://example.org/ca-ambiguous-2024.pdf",
+                fetched_at="2026-03-03T00:00:00Z",
+                source_document_id="doc:ca:2024:ambiguous",
+                content=b"doc-ambiguous",
+            )
+        ],
+        parser=_ambiguous_parser,
+        state=DocumentOrchestrationState(),
+        run_id="ambiguous-funded-ratio",
+    )
+
+    expected_refs = list(dict.fromkeys((*ambiguous_refs, *("p.52" for _ in resolved_values))))
+    warnings = [
+        row
+        for row in cast(
+            list[dict[str, object]], _artifact_rows(artifacts, "extraction_warning_rows")
+        )
+        if row["code"] == "ambiguous_metric"
+    ]
+    assert len(warnings) == 1
+    assert warnings[0]["metric_name"] == "funded_ratio"
+    assert warnings[0]["evidence_refs"] == expected_refs
+    for expected_text in (*row_texts, ambiguity):
+        assert expected_text in str(warnings[0]["message"])
+    if resolved_values:
+        assert "0.784, 0.792" in str(warnings[0]["message"])
+
+    review = cast(list[dict[str, object]], _artifact_rows(artifacts, "review_queue_rows"))
+    queued = [
+        row
+        for row in review
+        if row["metric_name"] == "funded_actuarial:funded_ratio:ambiguous_metric"
+    ]
+    assert len(queued) == 1

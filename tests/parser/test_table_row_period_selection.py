@@ -213,7 +213,8 @@ def test_identical_funded_ratio_rows_keep_the_year_mapped_occurrence() -> None:
             if d.code == "ambiguous_metric" and d.metric_name == "funded_ratio"
         ]
         assert ambiguity_messages == [
-            "value columns match the prior table width but have no year headers"
+            "value columns match the prior table width but have no year headers: "
+            "'Funded ratio 81.0% 77.0%' (p.1#table)"
         ]
 
 
