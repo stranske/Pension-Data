@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
@@ -153,9 +153,10 @@ def _finding(
 
 def _fallback_context(
     rows: Sequence[FundedActuarialStagingFact],
+    default: tuple[str, str],
 ) -> tuple[str, str]:
     if not rows:
-        return ("unknown_plan", "unknown_period")
+        return default
     first = rows[0]
     return (first.plan_id, first.plan_period)
 
@@ -352,6 +353,10 @@ def _funded_ratio_consistency_findings(
 
 def _completeness_findings(
     rows: Sequence[FundedActuarialStagingFact],
+    *,
+    plan_id: str,
+    plan_period: str,
+    evidence_refs_by_metric: Mapping[str, Sequence[str]],
 ) -> list[ParserOutputValidationFinding]:
     observed = {row.metric_name for row in rows}
     missing_metrics = [
@@ -359,7 +364,6 @@ def _completeness_findings(
         for metric_name in FUNDED_ACTUARIAL_REQUIRED_METRICS
         if metric_name not in observed
     ]
-    plan_id, plan_period = _fallback_context(rows)
     return [
         _finding(
             code="required_metric_missing",
@@ -368,7 +372,7 @@ def _completeness_findings(
             plan_period=plan_period,
             metric_name=metric_name,
             message=f"required parser metric '{metric_name}' is missing",
-            evidence_refs=(),
+            evidence_refs=evidence_refs_by_metric.get(metric_name, ()),
             incident_class_id="parser_fallback_exhaustion",
         )
         for metric_name in missing_metrics
@@ -649,8 +653,15 @@ def validate_parser_outputs(
     *,
     rows: Sequence[FundedActuarialStagingFact],
     diagnostics: Sequence[ExtractionDiagnostic] = (),
+    plan_id: str = "unknown_plan",
+    plan_period: str = "unknown_period",
+    missing_metric_evidence_refs: Mapping[str, Sequence[str]] | None = None,
 ) -> ParserOutputValidationResult:
-    """Validate parser outputs and route failures/low-confidence records for review."""
+    """Validate parser outputs and route failures/low-confidence records for review.
+
+    ``plan_id`` and ``plan_period`` label findings when there are no rows to take them from.
+    ``missing_metric_evidence_refs`` points a missing metric at where it was seen without a value.
+    """
     findings: list[ParserOutputValidationFinding] = []
     for row in rows:
         findings.extend(_schema_findings(row))
@@ -659,9 +670,16 @@ def validate_parser_outputs(
             findings.append(range_finding)
         findings.extend(_provenance_findings(row))
 
-    findings.extend(_completeness_findings(rows))
+    plan_id, plan_period = _fallback_context(rows, (plan_id, plan_period))
+    findings.extend(
+        _completeness_findings(
+            rows,
+            plan_id=plan_id,
+            plan_period=plan_period,
+            evidence_refs_by_metric=missing_metric_evidence_refs or {},
+        )
+    )
     findings.extend(_funded_ratio_consistency_findings(rows))
-    plan_id, plan_period = _fallback_context(rows)
     findings.extend(_diagnostic_findings(diagnostics, plan_id=plan_id, plan_period=plan_period))
     deduped_findings = _dedupe_findings(findings)
 

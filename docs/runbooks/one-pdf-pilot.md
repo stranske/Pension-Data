@@ -81,6 +81,42 @@ Coverage summary (`coverage/component_coverage_summary.json`) includes:
 - `relationship_row_count`
 - `warning_row_count`
 
+## Incomplete Parse Review Record
+
+When the parser locates required funded metrics but no stage is complete (and no manager table), the CLI
+still exits `1` and publishes nothing. It saves what it found and prints the path on stderr:
+
+`<output-root>/one_pdf_pilot_review/<run-id>/review_record-<first 12 of PDF sha256>.json`
+
+The parser tries several stages (table, text, OCR) and selects one. The record covers every stage
+it tried. If no stage locates a required metric, no record is written. Repeating the same PDF and run ID
+overwrites its record. A later complete run does not remove it.
+
+How to read it:
+
+- `source`: PDF path and SHA-256, document ID, URL, plan, period and dates.
+- `missing_metrics`: required metrics the selected stage (`parser.stage_name`) has no value for.
+- `missing_metric_evidence`: what any stage saw of each missing metric. `status` is one of:
+  - `candidate_in_other_stage`: another stage found a value, for example a rate stated only in
+    prose when the table stage was selected. Look it up in `unverified_candidates`.
+  - `ambiguous_without_value`: the row was located, but no value could be chosen, for example when
+    a section heading separates a two-year table from its year headers. Open the page in
+    `evidence_refs`; the row text and the reason are in `stages[].ambiguous_rows`.
+  - `not_found_in_any_stage`: no stage found a value or a row.
+- `unverified_candidates`: the values found, one entry per stage and metric, with `stage_name`.
+  Check each against the page in its `evidence_refs` (`p.95#table` is a table on PDF page 95).
+  These are not published facts.
+- `stages`: each attempted stage's missing metrics, diagnostics and ambiguous rows.
+- `warnings`: parser `actionable_flags` and `validation_findings`, including unit assumptions.
+  `extract_diagnostic:stage_value_conflict` lists the values when stages disagree on a metric.
+- `review_queue_rows`: items needing review. A missing metric has confidence `0.0`; its evidence
+  references are empty only when no stage located it. Stage conflicts and low-confidence candidates
+  also appear here.
+
+The record is outside `one_pdf_pilot/` and has no `run_manifest.json`, so the query API, the
+workspace bundle builder and the quant workspace producer do not read it. Do not copy it into the
+run tree. To publish, fix the source text or the parser and rerun until the parse is complete.
+
 ## Troubleshooting
 
 1. Missing required fields:
@@ -91,7 +127,8 @@ Coverage summary (`coverage/component_coverage_summary.json`) includes:
    - Action: verify `--pdf-path` points to a local readable file and use an absolute path when possible.
 3. Missing required funded metrics:
    - Symptom: CLI exits with `Unable to parse required funded metrics`.
-   - Action: validate PDF text extractability and confirm required labels exist in the source document.
+   - Action: if the message names a review record, start there (see
+     [Incomplete Parse Review Record](#incomplete-parse-review-record)). Validate PDF text extractability and confirm required labels exist in the source document.
 4. OCR not configured for image-only PDFs:
    - Symptom: parser cannot produce funded metrics and exits with the same required-metrics failure.
    - Action: run OCR outside this harness, then retry with a text-searchable PDF.
