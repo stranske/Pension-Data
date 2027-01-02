@@ -129,6 +129,7 @@ def _pdf_metric(
         ("AAL amortization period  18 years  19 years", (0.81, 0.77)),
         ("AAL for active participants who are eligible  $300,000  $290,000", (0.81, 0.77)),
         ("Other schedule entry  [unreadable]  [unreadable]", (0.81, 0.77)),
+        ("Other schedule entry  Illegible  Obscured", (0.81, 0.77)),
         ("Next section", (None, None)),
     ],
     ids=[
@@ -136,6 +137,7 @@ def _pdf_metric(
         "metric-labeled-duration",
         "prose-like-label",
         "unread-cells",
+        "distinct-alphabetic-unread-cells",
         "no-column-boundary",
     ],
 )
@@ -171,8 +173,8 @@ def test_an_unread_row_does_not_change_the_year_of_the_next_one(
 )
 @pytest.mark.parametrize(
     "label_value",
-    ["81.0% for FY2024, versus FY2023", "FY2024: 81.0%"],
-    ids=["value-first", "year-first"],
+    ["81.0% for FY2024, versus FY2023", "FY2024: 81.0%", "FY2024 = 81.0%"],
+    ids=["value-first", "year-first", "year-first-equals"],
 )
 def test_a_year_value_in_the_label_is_never_replaced_silently(
     table_parser_backend: Literal["legacy", "doc-lineage"],
@@ -182,9 +184,11 @@ def test_a_year_value_in_the_label_is_never_replaced_silently(
     pdf = _build_text_pdf([*header, f"The funded ratio ({label_value})  77.0%"])
     ratio, diagnostics = _pdf_metric(pdf, table_parser_backend, "2024")
     assert ratio is None
-    assert any(
-        d.code == "ambiguous_metric" and d.metric_name == "funded_ratio" for d in diagnostics
-    )
+    conflicts = [
+        d for d in diagnostics if d.code == "ambiguous_metric" and d.metric_name == "funded_ratio"
+    ]
+    assert conflicts
+    assert all(d.evidence_refs == ("p.1#table",) for d in conflicts)
 
 
 def test_identical_funded_ratio_rows_keep_the_year_mapped_occurrence() -> None:
@@ -238,8 +242,9 @@ def test_funded_ratio_label_requires_an_agreeing_single_cell(
             "funded_ratio",
         ),
         ("Assumption | Prior | Current", "Discount rate | 7.00% | 6.75%", "discount_rate"),
+        ("Plan  Teachers  Police", "Funded ratio  77.0%  81.0%", "funded_ratio"),
     ],
-    ids=["date-header", "text-header"],
+    ids=["date-header", "text-header", "entity-header"],
 )
 def test_unrecognized_column_header_ends_previous_year_mapping(
     table_parser_backend: Literal["legacy", "doc-lineage"],
