@@ -56,16 +56,27 @@ _MONTHS: dict[str, int] = {
 }
 _MONTH_PATTERN = "|".join(_MONTHS)
 _MONTH_DAY_YEAR = rf"(?P<month>{_MONTH_PATTERN})\s+(?P<day>\d{{1,2}}),\s*(?P<year>\d{{4}})\b"
-_FISCAL_YEAR_DATE = re.compile(
-    rf"\bfiscal\s+years?\s+(?:ending|ended)\s+{_MONTH_DAY_YEAR}"
-    rf"(?:\s+and\s+(?:(?P<month2>{_MONTH_PATTERN})\s+(?P<day2>\d{{1,2}}),\s*)?(?P<year2>\d{{4}})\b)?",
+_REPORT_DATE_LEAD = (
+    r"\b(?:(?:for\s+the\s+)?fiscal\s+years?\s+(?:ending|ended)"
+    r"|for\s+the\s+years?\s+(?:ending|ended)"
+    r"|as\s+of)\s+"
+)
+_COMP_TEXT_ITEM = rf"(?:(?:{_MONTH_PATTERN})\s+\d{{1,2}},\s*\d{{4}}|(?:19|20)\d{{2}})\b"
+_TEXT_REPORT_DATE = re.compile(
+    rf"{_REPORT_DATE_LEAD}{_MONTH_DAY_YEAR}"
+    rf"(?P<tail>(?:(?:,\s*{_COMP_TEXT_ITEM})*,?\s+and\s+{_COMP_TEXT_ITEM})?)",
     re.IGNORECASE,
 )
-_AS_OF_DATE = re.compile(rf"\bas\s+of\s+{_MONTH_DAY_YEAR}", re.IGNORECASE)
+_TEXT_DATE_TAIL_PART = re.compile(
+    rf"(?:(?P<month>{_MONTH_PATTERN})\s+(?P<day>\d{{1,2}}),\s*)?(?P<year>\d{{4}})\b",
+    re.IGNORECASE,
+)
 _ISO_REPORT_DATE = re.compile(
-    r"\b(?:fiscal\s+years?\s+(?:ending|ended)|as\s+of)\s+(?P<iso>\d{4}-\d{2}-\d{2})\b",
+    rf"{_REPORT_DATE_LEAD}(?P<iso>\d{{4}}-\d{{2}}-\d{{2}})\b"
+    r"(?P<tail>(?:(?:,\s*\d{4}-\d{2}-\d{2}\b)*,?\s+and\s+\d{4}-\d{2}-\d{2}\b)?)",
     re.IGNORECASE,
 )
+_ISO_DATE_PART = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 # Standalone heading lines naming a pension plan (excluding prose sentences and section titles).
 _PLAN_TITLE_LINE = re.compile(
@@ -170,27 +181,27 @@ def _extract_reporting_dates(raw_page_text: str, page_index: int) -> set[str]:
     """Return distinct ISO reporting dates stated on the allocation page."""
     text = " ".join(raw_page_text.split())
     dates: set[str] = set()
-    for match in _FISCAL_YEAR_DATE.finditer(text):
-        dates.add(_iso_from_month_day_year(match["month"], match["day"], match["year"], page_index))
-        if match["year2"] is not None:
+    for match in _TEXT_REPORT_DATE.finditer(text):
+        month, day = match["month"], match["day"]
+        dates.add(_iso_from_month_day_year(month, day, match["year"], page_index))
+        for tail_match in _TEXT_DATE_TAIL_PART.finditer(match["tail"] or ""):
             dates.add(
                 _iso_from_month_day_year(
-                    match["month2"] or match["month"],
-                    match["day2"] or match["day"],
-                    match["year2"],
+                    tail_match["month"] or month,
+                    tail_match["day"] or day,
+                    tail_match["year"],
                     page_index,
                 )
             )
-    for match in _AS_OF_DATE.finditer(text):
-        dates.add(_iso_from_month_day_year(match["month"], match["day"], match["year"], page_index))
     for match in _ISO_REPORT_DATE.finditer(text):
-        raw_iso = match["iso"]
-        try:
-            dates.add(date.fromisoformat(raw_iso).isoformat())
-        except ValueError as exc:
-            raise ValueError(
-                f"invalid reporting date {raw_iso!r} on page_index {page_index}"
-            ) from exc
+        raw_isos = [match["iso"], *_ISO_DATE_PART.findall(match["tail"] or "")]
+        for raw_iso in raw_isos:
+            try:
+                dates.add(date.fromisoformat(raw_iso).isoformat())
+            except ValueError as exc:
+                raise ValueError(
+                    f"invalid reporting date {raw_iso!r} on page_index {page_index}"
+                ) from exc
     return dates
 
 

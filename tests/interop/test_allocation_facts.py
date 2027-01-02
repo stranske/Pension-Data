@@ -326,6 +326,71 @@ def test_refuses_absent_or_ambiguous_reporting_date(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="ambiguous reporting dates"):
         build_allocation_facts(conflicting_date_pdf, 0, entity_ref=ENTITY_REF, as_of=AS_OF)
 
+    comparative_as_of_pdf = _pdf_with_pages(
+        tmp_path / "comparative_as_of.pdf",
+        [
+            [
+                "Oklahoma Firefighters Pension and Retirement System",
+                "As of June 30, 2024, and June 30, 2023, total assets grew.",
+                VALID_ALLOCATION_SENTENCE,
+            ]
+        ],
+    )
+    with pytest.raises(ValueError, match="ambiguous reporting dates"):
+        build_allocation_facts(comparative_as_of_pdf, 0, entity_ref=ENTITY_REF, as_of=AS_OF)
+
+    multi_year_pdf = _pdf_with_pages(
+        tmp_path / "multi_year.pdf",
+        [
+            [
+                "Oklahoma Firefighters Pension and Retirement System",
+                "For the years ended June 30, 2024, 2023, and 2022, total assets grew.",
+                VALID_ALLOCATION_SENTENCE,
+            ]
+        ],
+    )
+    with pytest.raises(ValueError, match="ambiguous reporting dates"):
+        build_allocation_facts(multi_year_pdf, 0, entity_ref=ENTITY_REF, as_of=AS_OF)
+
+    comparative_iso_pdf = _pdf_with_pages(
+        tmp_path / "comparative_iso.pdf",
+        [
+            [
+                "Oklahoma Firefighters Pension and Retirement System",
+                "As of 2024-06-30 and 2023-06-30, total assets grew.",
+                VALID_ALLOCATION_SENTENCE,
+            ]
+        ],
+    )
+    with pytest.raises(ValueError, match="ambiguous reporting dates"):
+        build_allocation_facts(comparative_iso_pdf, 0, entity_ref=ENTITY_REF, as_of=AS_OF)
+
+    invalid_date_pdf = _pdf_with_pages(
+        tmp_path / "invalid_date.pdf",
+        [
+            [
+                "Oklahoma Firefighters Pension and Retirement System",
+                "As of February 30, 2024, total assets grew.",
+                VALID_ALLOCATION_SENTENCE,
+            ]
+        ],
+    )
+    with pytest.raises(ValueError, match="invalid reporting date"):
+        build_allocation_facts(invalid_date_pdf, 0, entity_ref=ENTITY_REF, as_of=AS_OF)
+
+    invalid_iso_date_pdf = _pdf_with_pages(
+        tmp_path / "invalid_iso_date.pdf",
+        [
+            [
+                "Oklahoma Firefighters Pension and Retirement System",
+                "As of 2024-02-30, total assets grew.",
+                VALID_ALLOCATION_SENTENCE,
+            ]
+        ],
+    )
+    with pytest.raises(ValueError, match="invalid reporting date"):
+        build_allocation_facts(invalid_iso_date_pdf, 0, entity_ref=ENTITY_REF, as_of=AS_OF)
+
 
 def test_accepts_unambiguous_cover_plan_and_as_of_date(tmp_path: Path) -> None:
     synthetic_pdf = _pdf_with_pages(
@@ -343,6 +408,22 @@ def test_accepts_unambiguous_cover_plan_and_as_of_date(tmp_path: Path) -> None:
     assert all(
         fact["entity_ref"] == ENTITY_REF and fact["as_of"] == AS_OF for fact in payload["facts"]
     )
+
+    iso_pdf = _pdf_with_pages(
+        tmp_path / "synthetic_iso_ok.pdf",
+        [
+            [
+                "Oklahoma Firefighters Pension and Retirement System",
+                "As of 2024-06-30, portfolio compliance was verified.",
+                VALID_ALLOCATION_SENTENCE,
+            ]
+        ],
+    )
+    iso_payload = build_allocation_facts(iso_pdf, 0, entity_ref=ENTITY_REF, as_of=AS_OF)
+    assert len(iso_payload["facts"]) == 5
+    assert all(fact["as_of"] == AS_OF for fact in iso_payload["facts"])
+    with pytest.raises(ValueError, match="does not match report date '2024-06-30'"):
+        build_allocation_facts(iso_pdf, 0, entity_ref=ENTITY_REF, as_of="2025-06-30")
 
 
 def test_partial_write_failure_preserves_existing_facts_json(
