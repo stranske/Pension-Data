@@ -974,6 +974,126 @@ def test_skipped_pilot_replay_preserves_disclosed_financial_flows(tmp_path, monk
     assert len(trend) == 1 and trend[0].net_external_cash_flow_usd == 85_000_000
 
 
+def _component_rows_by_name(result: dict[str, str]) -> dict[str, dict[str, object]]:
+    manifest_path = Path(result["schema_component_datasets_manifest_json"])
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    return {
+        name: json.loads((manifest_path.parent / relative).read_text(encoding="utf-8"))[0]
+        for name, relative in manifest.items()
+    }
+
+
+def _golden_pilot_input() -> OnePdfPilotInput:
+    return OnePdfPilotInput(
+        pdf_path=Path(__file__).resolve().parents[1] / "golden/one_pdf_pilot/fixture_synthetic.pdf",
+        plan_id="FLOW",
+        plan_period="FY2024",
+        effective_date="2024-06-30",
+        ingestion_date="2026-01-01",
+    )
+
+
+def test_pilot_component_coverage_counts_disclosed_domain_rows_and_survives_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original_parser = pilot_module.parse_pdf_to_funded_input
+
+    def disclosed_parser(payload):
+        result = original_parser(payload)
+        assert result.raw is not None
+        return replace(
+            result,
+            raw=replace(
+                result.raw,
+                table_rows=(
+                    *result.raw.table_rows,
+                    {
+                        "label": "Employer Contributions",
+                        "value": "$100 million",
+                        "evidence_ref": "p.1#flows",
+                    },
+                    {
+                        "label": "Benefit Payments",
+                        "value": "$-30 million",
+                        "evidence_ref": "p.1#flows",
+                    },
+                    {
+                        "label": "Risk:derivatives:futures:policy_limit",
+                        "value": "$5 million",
+                        "evidence_ref": "p.2#risk",
+                    },
+                ),
+                text_blocks=(
+                    *result.raw.text_blocks,
+                    "Consultant: Callan | Investment advisor",
+                    "Recommendation: Callan | Rebalancing | Adopt a new range | adopted",
+                    "Attribution: Callan | Rebalancing | Range adopted | explicit",
+                ),
+            ),
+        )
+
+    monkeypatch.setattr(pilot_module, "parse_pdf_to_funded_input", disclosed_parser)
+    first = run_one_pdf_pilot(
+        pilot_input=_golden_pilot_input(), output_root=tmp_path, run_id="coverage"
+    )
+    flow_rows = json.loads(
+        (
+            Path(first["run_manifest_json"]).parent
+            / "document_orchestration/coverage/financial_flow_rows.json"
+        ).read_text(encoding="utf-8")
+    )
+    assert flow_rows[0]["net_external_cash_flow_usd"] == 70_000_000
+
+    components = _component_rows_by_name(first)
+    flow = components["plan_financial_flow"]
+    assert flow["status"] == "present"
+    assert flow["row_count"] == 1
+    assert flow["evidence_refs"] == ["p.1#flows"]
+    for component in (
+        "risk_exposure_observation",
+        "consultant_entity",
+        "plan_consultant_engagement",
+        "consultant_recommendation",
+        "consultant_attribution_observation",
+    ):
+        row = components[component]
+        assert (row["status"], row["row_count"]) == ("present", 1), component
+
+    state_payload = json.loads(Path(first["orchestration_state_json"]).read_text(encoding="utf-8"))
+    second = run_one_pdf_pilot(
+        pilot_input=_golden_pilot_input(),
+        output_root=tmp_path,
+        run_id="coverage",
+        state=DocumentOrchestrationState(
+            artifact_records=tuple(
+                RawArtifactRecord(**row) for row in state_payload["artifact_records"]
+            ),
+            processed_artifact_ids=tuple(state_payload["processed_artifact_ids"]),
+            published_fact_ids=tuple(state_payload["published_fact_ids"]),
+        ),
+    )
+    ledger = json.loads(Path(second["orchestration_ledger_json"]).read_text(encoding="utf-8"))
+    assert [row["status"] for row in ledger["document_outcomes"]] == ["skipped"]
+    assert _component_rows_by_name(second) == components
+
+
+def test_pilot_reports_unparsed_domains_as_not_extracted(tmp_path: Path) -> None:
+    result = run_one_pdf_pilot(
+        pilot_input=_golden_pilot_input(), output_root=tmp_path, run_id="unparsed"
+    )
+
+    components = _component_rows_by_name(result)
+    for component in (
+        "plan_financial_flow",
+        "risk_exposure_observation",
+        "consultant_entity",
+        "plan_consultant_engagement",
+    ):
+        row = components[component]
+        assert (row["status"], row["row_count"]) == ("not_extracted", 0), component
+        assert "non-disclosure" not in str(row["notes"]), component
+
+
 def test_escalation_and_declared_authority_survive_to_bundle_and_api(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

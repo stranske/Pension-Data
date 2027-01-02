@@ -11,6 +11,7 @@ InvestmentWarningCode = Literal[
     "partial_fee_disclosure",
     "ambiguous_manager_name",
     "non_disclosure",
+    "unreadable_fee_value",
 ]
 
 

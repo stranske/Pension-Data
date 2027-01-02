@@ -13,7 +13,9 @@ from unittest.mock import patch
 import pytest
 
 import pension_data.ops.document_orchestration as document_orchestration_module
+from pension_data.coverage.component_completeness import build_component_datasets
 from pension_data.extract.actuarial.metrics import RawFundedActuarialInput
+from pension_data.extract.persistence import build_schema_component_datasets
 from pension_data.ingest.artifacts import RawArtifactRecord
 from pension_data.ops.document_orchestration import (
     DocumentOrchestrationLedger,
@@ -234,6 +236,12 @@ def test_one_document_run_is_reproducible_and_idempotent() -> None:
     ]
     assert first_report["is_valid"] is True
     assert first_report["expected_component_count"] == 19
+    assert first_report["additional_component_coverage"] == [
+        {"component_name": "plan_financial_flow", "status": "present", "row_count": 1}
+    ]
+    component_status = first_report["component_status"]
+    assert component_status["risk_exposure_observation"] == "present"
+    assert component_status["plan_consultant_engagement"] == "present"
     assert first_ledger.failures == ()
 
     assert second_ledger.status == "success"
@@ -2038,3 +2046,211 @@ def test_manager_table_row_without_unit_skips_silent_normalization() -> None:
         row.get("code") == "partial_disclosure" and row.get("manager_name") == "Mystery Manager"
         for row in warnings
     )
+
+
+def _run_coverage_document(*table_rows: dict[str, str]) -> dict[str, object]:
+    """Run one document holding the funded rows plus `table_rows`; return its artifacts."""
+
+    def parser(item: SourceDocumentJobItem, artifact: object) -> RawFundedActuarialInput:
+        raw = _parser(item, artifact)
+        funded_rows = tuple(row for row in raw.table_rows if row["evidence_ref"] < "p.50")
+        return replace(raw, table_rows=(*funded_rows, *table_rows), text_blocks=())
+
+    _, _, artifacts = run_document_orchestration(
+        documents=[
+            _job(
+                source_url="https://example.org/coverage.pdf",
+                fetched_at="2026-03-03T00:00:00Z",
+                source_document_id="doc:coverage",
+                content=b"coverage",
+            )
+        ],
+        parser=parser,
+        run_id="coverage",
+    )
+    return artifacts
+
+
+def _component_statuses_from_both_builders(
+    *table_rows: dict[str, str],
+) -> dict[str, tuple[object, object]]:
+    """Run one document and return each component's (orchestration, pilot) status."""
+    artifacts = _run_coverage_document(*table_rows)
+    report = _artifact_rows(artifacts, "component_coverage_reports")[0]["component_coverage_report"]
+    orchestration = {
+        **report["component_status"],
+        **{row["component_name"]: row["status"] for row in report["additional_component_coverage"]},
+    }
+    # The pilot builds its datasets from these same serialized artifact rows.
+    pilot = build_schema_component_datasets(
+        persisted_core_metrics=artifacts["published_rows"],
+        relationship_rows=artifacts["manager_relationship_rows"],
+        warning_rows=artifacts["extraction_warning_rows"],
+        plan_financial_flow_rows=artifacts["financial_flow_rows"],
+        risk_exposure_rows=artifacts["risk_exposure_rows"],
+    )
+    return {
+        name: (status, pilot[name][0]["status"])
+        for name, status in orchestration.items()
+        if name in pilot
+    }
+
+
+_ALLOCATION = {"label": "Allocation:Public Equity", "value": "45%", "evidence_ref": "p.61"}
+_WITHHELD_POSITION = {
+    "label": "Position:Alpha Capital::not_disclosed",
+    "value": "",
+    "evidence_ref": "p.62",
+}
+_POSITION = {
+    "label": "Position:Alpha Capital:Fund I:market_value",
+    "value": "$95 million",
+    "evidence_ref": "p.63",
+}
+
+
+@pytest.mark.parametrize(
+    ("rows", "expected"),
+    [
+        ((_ALLOCATION,), "present"),
+        ((_ALLOCATION, _WITHHELD_POSITION), "present"),
+        ((_POSITION,), "present"),
+        ((_WITHHELD_POSITION,), "not_disclosed"),
+        ((), "not_extracted"),
+    ],
+)
+def test_both_builders_agree_on_investment_exposure(rows, expected) -> None:
+    statuses = _component_statuses_from_both_builders(*rows)
+    assert statuses["investment_exposure"] == (expected, expected)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "expected"),
+    [
+        ("bps", "45", "not_extracted"),
+        ("rate", "see the fee schedule", "not_extracted"),
+        ("rate", "Not disclosed", "not_disclosed"),
+        ("rate", "Not disclosed (see Note 7)", "not_disclosed"),
+        ("rate", "0.45%", "present"),
+    ],
+)
+def test_unreadable_fee_is_not_reported_as_non_disclosure(field, value, expected) -> None:
+    statuses = _component_statuses_from_both_builders(
+        {
+            "label": f"Fee:Alpha Capital:management_fee:{field}",
+            "value": value,
+            "evidence_ref": "p.64",
+        }
+    )
+    assert statuses["fee_observation"] == (expected, expected)
+
+
+@pytest.mark.parametrize("evidence_ref", ["p.55", ""])
+@pytest.mark.parametrize(
+    ("label", "value", "expected"),
+    [
+        ("Employer Contributions", "Not disclosed", "not_disclosed"),
+        ("Employer Contributions", "Not disclosed (see Note 7)", "not_disclosed"),
+        ("Benefit Payments", "Undisclosed", "not_disclosed"),
+        ("Employer Contributions", "see the appendix", "not_extracted"),
+        ("Employer Contribution Rate", "Not disclosed", "not_extracted"),
+        ("Employer Contributions", "$18 million (timing not disclosed)", "present"),
+    ],
+)
+def test_withheld_cash_flow_is_reported_as_not_disclosed(
+    label, value, expected, evidence_ref
+) -> None:
+    statuses = _component_statuses_from_both_builders(
+        {"label": label, "value": value, "evidence_ref": evidence_ref}
+    )
+    assert statuses["plan_financial_flow"] == (expected, expected)
+
+
+def test_both_builders_add_allocations_and_positions() -> None:
+    artifacts = _run_coverage_document(_ALLOCATION, _POSITION)
+    rows = {
+        "persisted_core_metrics": artifacts["published_rows"],
+        "relationship_rows": artifacts["manager_relationship_rows"],
+        "warning_rows": artifacts["extraction_warning_rows"],
+    }
+    orchestration = build_component_datasets(
+        **rows,
+        plan_id="CA-PERS",
+        plan_period="FY2024",
+        effective_date="2024-06-30",
+        ingestion_date="2026-03-03",
+        source_document_id="doc:coverage",
+    )
+    pilot = build_schema_component_datasets(**rows)
+    for datasets in (orchestration, pilot):
+        exposure = datasets["investment_exposure"][0]
+        assert (exposure["status"], exposure["row_count"]) == ("present", 2)
+
+
+@pytest.mark.parametrize("field", ["rate", ""])
+def test_fee_rate_with_trailing_withholding_qualifier_stays_disclosed(field) -> None:
+    artifacts = _run_coverage_document(
+        {
+            "label": f"Fee:Alpha Capital:management_fee:{field}",
+            "value": "0.45% (timing undisclosed)",
+            "evidence_ref": "p.64",
+        }
+    )
+    fee_codes = {
+        row["code"]
+        for row in _artifact_rows(artifacts, "extraction_warning_rows")
+        if row["warning_domain"] == "investment_fee"
+    }
+    assert "non_disclosure" not in fee_codes
+    if field == "rate":
+        fees = [
+            row
+            for row in _artifact_rows(artifacts, "published_rows")
+            if row["metric_family"] == "fee"
+        ]
+        assert [row["as_reported_value"] for row in fees] == [0.45]
+        assert fees[0]["relationship_completeness"] == "partial"
+
+
+@pytest.mark.parametrize("evidence_ref", ["p.65", ""])
+@pytest.mark.parametrize("risk_kind", ["derivatives", "securities_lending"])
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("Not disclosed", "not_disclosed"),
+        ("Not disclosed (see Note 7)", "not_disclosed"),
+        ("not_disclosed", "not_disclosed"),
+        ("see the appendix", "not_extracted"),
+        ("$5 million (timing not disclosed)", "present"),
+    ],
+)
+def test_withheld_risk_cell_is_separated_from_unreadable(
+    risk_kind, value, expected, evidence_ref
+) -> None:
+    statuses = _component_statuses_from_both_builders(
+        {
+            "label": f"Risk:{risk_kind}:Futures:policy_limit",
+            "value": value,
+            "evidence_ref": evidence_ref,
+        }
+    )
+    assert statuses["risk_exposure_observation"] == (expected, expected)
+
+
+def test_withheld_risk_cell_keeps_its_text_and_evidence_without_a_value() -> None:
+    artifacts = _run_coverage_document(
+        {
+            "label": "Risk:derivatives:Interest-rate swaps:realized_exposure",
+            "value": "Not disclosed (see Note 7)",
+            "evidence_ref": "p.65",
+        }
+    )
+    (row,) = (
+        row
+        for row in _artifact_rows(artifacts, "risk_exposure_rows")
+        if row["disclosure_type"] == "derivatives"
+    )
+    assert row["metric_name"] == "derivatives:interest_rate_swaps:realized_exposure"
+    assert (row["value_usd"], row["value_ratio"]) == (None, None)
+    assert row["as_reported_text"] == "Not disclosed (see Note 7)"
+    assert row["evidence_refs"] == ["p.65"]

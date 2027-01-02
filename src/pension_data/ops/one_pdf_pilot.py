@@ -264,6 +264,18 @@ def _write_json(path: Path, payload: object) -> None:
     path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+# Extracted-domain rows that component coverage counts, by orchestration artifact key.
+# Orchestration writes each one to `<key>.json` in its run directory.
+_COVERAGE_DOMAIN_ARTIFACT_KEYS: tuple[str, ...] = (
+    "financial_flow_rows",
+    "risk_exposure_rows",
+    "consultant_entity_rows",
+    "consultant_engagement_rows",
+    "consultant_recommendation_rows",
+    "consultant_attribution_rows",
+)
+
+
 def _read_json_row_list(path: Path) -> list[dict[str, object]]:
     if not path.is_file():
         return []
@@ -569,10 +581,13 @@ def run_one_pdf_pilot(
         ingestion_date=pilot_input.ingestion_date,
         default_money_unit_scale=pilot_input.default_money_unit_scale,
     )
-    flow_path = run_root / "document_orchestration" / effective_run_id / "financial_flow_rows.json"
+    domain_paths = {
+        key: run_root / "document_orchestration" / effective_run_id / f"{key}.json"
+        for key in _COVERAGE_DOMAIN_ARTIFACT_KEYS
+    }
     # Orchestration rewrites its outputs even when this document is already
-    # processed. Capture the prior disclosure before that skipped replay.
-    prior_flow_rows = _read_json_row_list(flow_path)
+    # processed. Capture the prior disclosures before that skipped replay.
+    prior_domain_rows = {key: _read_json_row_list(path) for key, path in domain_paths.items()}
     ledger, next_state, orchestration_artifacts = run_document_orchestration(
         documents=[job],
         parser=_parser,
@@ -603,9 +618,10 @@ def run_one_pdf_pilot(
     )
 
     if _ledger_has_skipped_outcomes(ledger):
-        if not orchestration_artifacts["financial_flow_rows"] and prior_flow_rows:
-            orchestration_artifacts["financial_flow_rows"] = prior_flow_rows
-            _write_json(flow_path, prior_flow_rows)
+        for key, prior_rows in prior_domain_rows.items():
+            if not orchestration_artifacts[key] and prior_rows:
+                orchestration_artifacts[key] = prior_rows
+                _write_json(domain_paths[key], prior_rows)
         persistence_dir = run_root / "extraction_persistence"
         if not core_rows:
             core_rows = _read_json_row_list(persistence_dir / "staging_core_metrics.json")
@@ -616,10 +632,20 @@ def run_one_pdf_pilot(
         if not warning_rows:
             warning_rows = _read_json_row_list(persistence_dir / "extraction_warnings.json")
 
+    domain_rows = {
+        key: cast(list[dict[str, object]], orchestration_artifacts[key])
+        for key in _COVERAGE_DOMAIN_ARTIFACT_KEYS
+    }
     schema_component_datasets = build_schema_component_datasets(
         persisted_core_metrics=core_rows,
         relationship_rows=relationship_rows,
         warning_rows=warning_rows,
+        plan_financial_flow_rows=domain_rows["financial_flow_rows"],
+        risk_exposure_rows=domain_rows["risk_exposure_rows"],
+        consultant_entities=domain_rows["consultant_entity_rows"],
+        consultant_engagements=domain_rows["consultant_engagement_rows"],
+        consultant_recommendations=domain_rows["consultant_recommendation_rows"],
+        consultant_attributions=domain_rows["consultant_attribution_rows"],
     )
 
     persistence_paths = write_extraction_persistence_artifacts(

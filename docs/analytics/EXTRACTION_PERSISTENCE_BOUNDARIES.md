@@ -49,6 +49,15 @@ These fields are carried from extractor output into persisted rows, with canonic
 - Every manager-position row (including non-disclosure rows) persists into `staging_manager_fund_vehicle_relationships`.
 - Explicit non-disclosure rows use sentinel manager identifiers when source rows do not include a manager name, so non-disclosure states are represented rather than dropped.
 
+## Component Coverage Statuses
+
+Each schema component dataset row reports one status. `row_count` counts only rows that carry disclosed values, so extractor placeholder rows never make a component `present`.
+
+- `present`: disclosed rows were extracted.
+- `partial`: related context exists, but the component has no dedicated extraction yet.
+- `not_disclosed`: no disclosed rows, and the document itself carried a non-disclosure marker.
+- `not_extracted`: no disclosed rows and no marker. Whether the document discloses the item is unknown.
+
 ## Artifact Write Path
 
 `write_extraction_persistence_artifacts(...)` writes deterministic JSON artifacts to:

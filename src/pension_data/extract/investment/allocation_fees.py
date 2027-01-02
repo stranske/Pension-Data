@@ -23,6 +23,7 @@ _WARNING_MESSAGES: dict[InvestmentWarningCode, str] = {
     "partial_fee_disclosure": "Fee disclosure is partial for this manager/plan-period.",
     "ambiguous_manager_name": "Manager naming is ambiguous across fee disclosures.",
     "non_disclosure": "Fee disclosure is not available for this manager/plan-period.",
+    "unreadable_fee_value": "Fee line was found but its value could not be read.",
 }
 
 
@@ -216,7 +217,9 @@ def extract_fee_observations(
         if completeness == "not_disclosed":
             warnings.append(
                 _warning_for_fee_row(
-                    code="non_disclosure",
+                    code=(
+                        "non_disclosure" if row.explicit_not_disclosed else "unreadable_fee_value"
+                    ),
                     plan_id=plan_id,
                     plan_period=plan_period,
                     manager_name=manager_name,

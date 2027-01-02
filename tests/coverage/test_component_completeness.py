@@ -374,3 +374,165 @@ def test_component_coverage_report_is_diffable_across_artifact_roots(tmp_path: P
     )
 
     assert first_report == second_report
+
+
+_RUN_METADATA = {
+    "plan_id": "CA-PERS",
+    "plan_period": "FY2024",
+    "effective_date": "2024-06-30",
+    "ingestion_date": "2026-03-03",
+    "source_document_id": "doc:1",
+}
+_CORE_ROWS = [{"metric_family": "funded", "evidence_refs": ["p.40"]}]
+
+
+def test_build_component_datasets_counts_disclosed_cash_flow_risk_and_consultants() -> None:
+    datasets = build_component_datasets(
+        persisted_core_metrics=_CORE_ROWS,
+        relationship_rows=[],
+        warning_rows=[],
+        plan_financial_flow_rows=[
+            {"net_external_cash_flow_usd": 85_000_000.0, "evidence_refs": ["p.3"]},
+            {"net_external_cash_flow_usd": None, "disclosure_level": "not_disclosed"},
+        ],
+        risk_exposure_rows=[
+            {"observation_kind": "policy_limit", "value_usd": 5e6, "evidence_refs": ["p.7"]},
+            {"observation_kind": "not_disclosed", "value_usd": None, "value_ratio": None},
+        ],
+        consultant_entities=[{"consultant_name": "Callan"}],
+        consultant_engagements=[{"consultant_name": "Callan"}],
+        consultant_recommendations=[
+            {"consultant_name": "Callan", "topic": "Rebalancing", "recommendation_text": "Adopt"}
+        ],
+        **_RUN_METADATA,
+    )
+
+    for component, refs in {
+        "plan_financial_flow": ["p.3"],
+        "risk_exposure_observation": ["p.7"],
+        "consultant_entity": ["p.40"],
+        "plan_consultant_engagement": ["p.40"],
+        "consultant_recommendation": ["p.40"],
+    }.items():
+        row = datasets[component][0]
+        assert (row["status"], row["row_count"]) == ("present", 1), component
+        assert row["evidence_refs"] == refs, component
+    report = validate_component_coverage(
+        component_datasets=datasets,
+        expected_components=(*CORE_SCHEMA_COMPONENTS, "plan_financial_flow"),
+    )
+    assert report["is_valid"] is True
+
+
+def test_unparsed_domain_is_not_labelled_as_explicit_non_disclosure() -> None:
+    placeholder = {"consultant_name": "not_disclosed", "evidence_refs": []}
+    datasets = build_component_datasets(
+        persisted_core_metrics=_CORE_ROWS,
+        relationship_rows=[],
+        warning_rows=[],
+        plan_financial_flow_rows=[{"net_external_cash_flow_usd": None, "evidence_refs": []}],
+        risk_exposure_rows=[{"observation_kind": "not_disclosed", "evidence_refs": []}],
+        consultant_engagements=[placeholder],
+        **_RUN_METADATA,
+    )
+
+    for component in (
+        "plan_financial_flow",
+        "risk_exposure_observation",
+        "plan_consultant_engagement",
+        "fee_observation",
+    ):
+        row = datasets[component][0]
+        assert (row["status"], row["row_count"]) == ("not_extracted", 0), component
+        assert "non-disclosure" not in str(row["notes"]), component
+    datasets.pop("plan_financial_flow")
+    report = validate_component_coverage(component_datasets=datasets)
+    assert report["is_valid"] is True
+    status_counts = report["status_counts"]
+    assert isinstance(status_counts, dict)
+    assert status_counts["not_disclosed"] == 0
+    assert status_counts["not_extracted"] > 0
+
+
+def test_document_non_disclosure_marker_is_reported_as_not_disclosed() -> None:
+    datasets = build_component_datasets(
+        persisted_core_metrics=_CORE_ROWS,
+        relationship_rows=[
+            {"manager_name": "[not_disclosed]", "relationship_completeness": "not_disclosed"}
+        ],
+        warning_rows=[{"warning_domain": "investment_fee", "code": "non_disclosure"}],
+        consultant_engagements=[{"consultant_name": "Not disclosed"}],
+        **_RUN_METADATA,
+    )
+
+    for component in (
+        "plan_consultant_engagement",
+        "plan_manager_fund_position",
+        "manager_entity",
+        "investment_exposure",
+        "fee_observation",
+    ):
+        row = datasets[component][0]
+        assert (row["status"], row["row_count"]) == ("not_disclosed", 0), component
+        assert "non-disclosure marker found" in str(row["notes"]), component
+    assert datasets["manager_lifecycle_event"][0]["status"] == "not_extracted"
+
+
+def test_validator_rejects_not_extracted_rows_that_claim_data() -> None:
+    row = {
+        **_RUN_METADATA,
+        "status": "not_extracted",
+        "row_count": 2,
+        "confidence": 0.5,
+        "evidence_refs": ["p.1"],
+    }
+    report = validate_component_coverage(
+        component_datasets={"metric_observation": [row]},
+        expected_components=("metric_observation",),
+    )
+
+    assert report["is_valid"] is False
+    violations = report["metadata_violations"]
+    assert isinstance(violations, list)
+    assert {item["field"] for item in violations} == {"evidence_refs", "confidence", "row_count"}
+
+
+def test_evidence_reference_counts_refs_supplied_only_by_disclosed_domain_rows() -> None:
+    datasets = build_component_datasets(
+        persisted_core_metrics=_CORE_ROWS,
+        relationship_rows=[],
+        warning_rows=[],
+        plan_financial_flow_rows=[
+            {"net_external_cash_flow_usd": 1.0, "evidence_refs": ["p.3", "p.40"]}
+        ],
+        risk_exposure_rows=[
+            {"observation_kind": "policy_limit", "value_usd": 5e6, "evidence_refs": ("p.7", "p.3")},
+            {"observation_kind": "not_disclosed", "value_usd": None, "evidence_refs": ["p.99"]},
+        ],
+        consultant_attributions=[{"observed_outcome": "Adopted", "evidence_refs": ["p.8"]}],
+        **_RUN_METADATA,
+    )
+
+    row = datasets["evidence_reference"][0]
+    assert (row["status"], row["row_count"]) == ("present", 4)
+    assert row["evidence_refs"] == ["p.3", "p.40", "p.7", "p.8"]
+
+
+def test_cited_rows_without_a_marker_are_not_reported_as_non_disclosure() -> None:
+    datasets = build_component_datasets(
+        persisted_core_metrics=_CORE_ROWS,
+        relationship_rows=[],
+        warning_rows=[],
+        plan_financial_flow_rows=[{"net_external_cash_flow_usd": None, "evidence_refs": ["p.3"]}],
+        risk_exposure_rows=[{"observation_kind": "not_disclosed", "evidence_refs": ["p.7"]}],
+        consultant_engagements=[{"consultant_name": "not_disclosed", "evidence_refs": ["p.9"]}],
+        **_RUN_METADATA,
+    )
+
+    for component in (
+        "plan_financial_flow",
+        "risk_exposure_observation",
+        "plan_consultant_engagement",
+    ):
+        row = datasets[component][0]
+        assert (row["status"], row["row_count"]) == ("not_extracted", 0), component

@@ -5,14 +5,31 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Literal
 
-ComponentDatasetStatus = Literal["present", "partial", "not_disclosed"]
+from pension_data.db.models.consultant_attribution import ConsultantAttributionObservation
+from pension_data.db.models.consultants import (
+    ConsultantEntity,
+    ConsultantRecommendation,
+    PlanConsultantEngagement,
+)
+from pension_data.db.models.financial_flows import PlanFinancialFlow
+from pension_data.db.models.risk_exposures import RiskExposureObservation
+from pension_data.extract.common.component_disclosure import (
+    ComponentDatasetStatus,
+    count_investment_exposures,
+    has_fee_non_disclosure,
+    is_disclosed_relationship,
+    summarize_component_rows,
+    union_evidence_refs,
+    unreported_status,
+)
+from pension_data.extract.persistence import NON_DISCLOSED_MANAGER_NAME, UNKNOWN_MANAGER_NAME
 
 ALLOWED_COMPONENT_STATUSES: tuple[ComponentDatasetStatus, ...] = (
     "present",
     "partial",
     "not_disclosed",
+    "not_extracted",
 )
 
 CORE_SCHEMA_COMPONENTS: tuple[str, ...] = (
@@ -99,8 +116,21 @@ def build_component_datasets(
     effective_date: str,
     ingestion_date: str,
     source_document_id: str,
+    plan_financial_flow_rows: Sequence[PlanFinancialFlow | Mapping[str, object]] | None = None,
+    risk_exposure_rows: Sequence[RiskExposureObservation | Mapping[str, object]] = (),
+    consultant_entities: Sequence[ConsultantEntity | Mapping[str, object]] = (),
+    consultant_engagements: Sequence[PlanConsultantEngagement | Mapping[str, object]] = (),
+    consultant_recommendations: Sequence[ConsultantRecommendation | Mapping[str, object]] = (),
+    consultant_attributions: Sequence[ConsultantAttributionObservation | Mapping[str, object]] = (),
 ) -> dict[str, list[dict[str, object]]]:
-    """Build deterministic one-row coverage datasets for each core schema component."""
+    """Build deterministic one-row coverage datasets for each core schema component.
+
+    Only rows with disclosed values count. A zero count is `not_disclosed` when the
+    document itself carried a non-disclosure marker, and `not_extracted` otherwise.
+    `plan_financial_flow` is not a core component, so it is reported only when flow
+    rows are supplied. Attributions are not a core component either; they contribute
+    only their evidence references.
+    """
     all_rows = [*persisted_core_metrics, *relationship_rows, *warning_rows]
     shared_refs = _normalized_refs_from_rows(all_rows)
     has_payload = bool(persisted_core_metrics or relationship_rows or warning_rows)
@@ -114,19 +144,58 @@ def build_component_datasets(
         str(row.get("manager_name")).strip()
         for row in relationship_rows
         if isinstance(row.get("manager_name"), str) and str(row.get("manager_name")).strip()
-    }
+    } - {NON_DISCLOSED_MANAGER_NAME, UNKNOWN_MANAGER_NAME}
     unique_funds = {
         str(row.get("fund_name")).strip()
         for row in relationship_rows
         if isinstance(row.get("fund_name"), str) and str(row.get("fund_name")).strip()
     }
 
+    disclosed_positions = sum(is_disclosed_relationship(row) for row in relationship_rows)
+    domain_disclosures = {
+        component: summarize_component_rows(component, rows)
+        for component, rows in (
+            ("risk_exposure_observation", risk_exposure_rows),
+            ("consultant_entity", consultant_entities),
+            ("plan_consultant_engagement", consultant_engagements),
+            ("consultant_recommendation", consultant_recommendations),
+        )
+    }
+    components = list(CORE_SCHEMA_COMPONENTS)
+    if plan_financial_flow_rows is not None:
+        components.append("plan_financial_flow")
+        domain_disclosures["plan_financial_flow"] = summarize_component_rows(
+            "plan_financial_flow", plan_financial_flow_rows
+        )
+    all_refs = union_evidence_refs(
+        shared_refs,
+        (
+            *domain_disclosures.values(),
+            summarize_component_rows("consultant_attribution_observation", consultant_attributions),
+        ),
+    )
+    marked_components = {
+        component for component, summary in domain_disclosures.items() if summary.marker_found
+    }
+    if disclosed_positions < len(relationship_rows):
+        marked_components.update(
+            (
+                "investment_exposure",
+                "manager_entity",
+                "fund_vehicle_entity",
+                "plan_manager_fund_position",
+            )
+        )
+    if has_fee_non_disclosure(warning_rows):
+        marked_components.add("fee_observation")
+
     component_rows: dict[str, list[dict[str, object]]] = {}
 
-    for component in CORE_SCHEMA_COMPONENTS:
-        status: ComponentDatasetStatus = "not_disclosed"
+    for component in components:
+        status, notes = unreported_status(marker_found=component in marked_components)
         row_count = 0
-        notes = "no rows for component in current one-pdf artifact set"
+        refs = shared_refs
+        disclosure = domain_disclosures.get(component)
 
         if component in {"pension_plan", "source_document", "document_version", "plan_period"}:
             if has_payload:
@@ -139,15 +208,18 @@ def build_component_datasets(
                 status = "present"
                 notes = "metric rows emitted"
         elif component == "evidence_reference":
-            row_count = len(shared_refs)
+            row_count = len(all_refs)
+            refs = all_refs
             if row_count > 0:
                 status = "present"
                 notes = "evidence references emitted"
         elif component == "investment_exposure":
-            row_count = len(relationship_rows)
+            row_count = count_investment_exposures(
+                persisted_core_metrics, disclosed_positions=disclosed_positions
+            )
             if row_count > 0:
                 status = "present"
-                notes = "investment relationship rows emitted"
+                notes = "allocation or investment relationship rows emitted"
         elif component == "manager_entity":
             row_count = len(unique_managers)
             if row_count > 0:
@@ -159,14 +231,14 @@ def build_component_datasets(
                 status = "present"
                 notes = "fund/vehicle entities inferred from relationship rows"
         elif component == "plan_manager_fund_position":
-            row_count = len(relationship_rows)
+            row_count = disclosed_positions
             if row_count > 0:
                 status = "present"
                 notes = "plan-manager-fund position rows emitted"
         elif component == "manager_lifecycle_event":
-            if relationship_rows:
+            if disclosed_positions:
                 status = "partial"
-                row_count = len(relationship_rows)
+                row_count = disclosed_positions
                 notes = "manager relationships available; lifecycle extraction pending"
         elif component in {"benchmark_definition", "benchmark_version"}:
             if persisted_core_metrics:
@@ -190,6 +262,11 @@ def build_component_datasets(
             if row_count > 0:
                 status = "present"
                 notes = "fee rows emitted"
+        elif disclosure is not None and disclosure.row_count > 0:
+            status = "present"
+            row_count = disclosure.row_count
+            notes = "disclosed component rows emitted"
+            refs = disclosure.evidence_refs or shared_refs
         elif component == "risk_exposure_observation":
             row_count = sum(
                 1 for row in persisted_core_metrics if row.get("metric_family") == "risk"
@@ -206,7 +283,8 @@ def build_component_datasets(
             row_count = 1
             notes = "governance metrics present; dedicated consultant datasets pending"
 
-        refs = shared_refs if status in {"present", "partial"} else ()
+        if status not in {"present", "partial"}:
+            refs = ()
         component_rows[component] = [
             _component_row(
                 component_name=component,
@@ -243,7 +321,7 @@ def validate_component_coverage(
     invalid_state_rows: list[dict[str, object]] = []
     metadata_violations: list[dict[str, object]] = []
     component_status: dict[str, str] = {}
-    status_counts = {"present": 0, "partial": 0, "not_disclosed": 0}
+    status_counts: dict[str, int] = dict.fromkeys(ALLOWED_COMPONENT_STATUSES, 0)
 
     for component in expected:
         rows = component_datasets.get(component)
@@ -273,7 +351,8 @@ def validate_component_coverage(
                         "component": component,
                         "row_index": index,
                         "status": status,
-                        "message": "status must be present, partial, or not_disclosed",
+                        "message": "status must be one of: "
+                        + ", ".join(ALLOWED_COMPONENT_STATUSES),
                     }
                 )
                 continue
@@ -303,19 +382,19 @@ def validate_component_coverage(
                         "confidence",
                         f"{status_token} rows require confidence={expected_confidence}",
                     )
-            elif status_token == "not_disclosed":
+            else:
                 if not isinstance(evidence_refs, list) or any(
                     isinstance(ref, str) and ref.strip() for ref in evidence_refs
                 ):
                     _add_metadata_violation(
-                        "evidence_refs", "not_disclosed rows require empty evidence_refs"
+                        "evidence_refs", f"{status_token} rows require empty evidence_refs"
                     )
                 if confidence is not None:
                     _add_metadata_violation(
-                        "confidence", "not_disclosed rows require confidence=null"
+                        "confidence", f"{status_token} rows require confidence=null"
                     )
                 if row_count != 0:
-                    _add_metadata_violation("row_count", "not_disclosed rows require row_count=0")
+                    _add_metadata_violation("row_count", f"{status_token} rows require row_count=0")
 
         if not statuses:
             component_status[component] = "missing"

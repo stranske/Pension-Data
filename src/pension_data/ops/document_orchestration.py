@@ -39,6 +39,11 @@ from pension_data.extract.actuarial.metrics import (
     RawFundedActuarialInput,
     extract_funded_and_actuarial_metrics,
 )
+from pension_data.extract.common.component_disclosure import (
+    NON_DISCLOSURE_KEY,
+    has_non_disclosure_marker,
+    is_withheld_value,
+)
 from pension_data.extract.funded.financial_flows import (
     FinancialFlowWarning,
     RawFinancialFlowInput,
@@ -330,9 +335,10 @@ def _money_entry_value(label: str, value: str) -> float | None:
     """Classify the disclosure before applying the report's monetary unit scale.
 
     A bare number is an amount in this cash-flow domain (with the report's
-    default scale), but an explicit rate in either column cannot be dollars.
+    default scale), but an explicit rate in either column cannot be dollars, and a
+    number after a non-disclosure marker ("Not disclosed (see Note 7)") is not one.
     """
-    if _RATE_TOKEN.search(f"{label} {value}"):
+    if is_withheld_value(value) or _RATE_TOKEN.search(f"{label} {value}"):
         return None
     return _parse_numeric_token(value)
 
@@ -364,6 +370,7 @@ def _build_financial_flow_input(
         "benefit_payments": ("benefit payment", "benefit payments"),
         "refunds": ("refund", "refunds"),
     }
+    flow_aliases = [alias for aliases in field_aliases.values() for alias in aliases]
     parsed_values: dict[str, float | None] = {}
     parsed_evidence: list[str] = []
     inferred_scale = raw.default_money_unit_scale
@@ -399,6 +406,12 @@ def _build_financial_flow_input(
         benefit_payments=parsed_values["benefit_payments"],
         refunds=parsed_values["refunds"],
         evidence_refs=tuple(dict.fromkeys(parsed_evidence)),
+        explicit_not_disclosed=any(
+            has_non_disclosure_marker(value)
+            and not _RATE_TOKEN.search(label)
+            and any(alias in _canonical_label(label) for alias in flow_aliases)
+            for label, value, _ in entries
+        ),
     )
 
 
@@ -453,10 +466,11 @@ def _build_fee_inputs(raw: RawFundedActuarialInput) -> list[FeeDisclosureInput]:
         manager_name = tokens[1] if len(tokens) > 1 and tokens[1].strip() else None
         fee_type = _fee_type_from_token(tokens[2] if len(tokens) > 2 else "other_fee")
         field = _canonical_label(tokens[3] if len(tokens) > 3 else "")
-        numeric = _parse_numeric_token(value)
+        numeric = None if is_withheld_value(value) else _parse_numeric_token(value)
         rate_value = numeric if field in ("rate", "rate_pct", "percent") else None
         amount_value = numeric if field in ("amount", "amount_usd", "usd") else None
-        explicit_not_disclosed = "not disclosed" in _canonical_label(value)
+        # A figure with a trailing qualifier ("0.45% (timing undisclosed)") is disclosed.
+        explicit_not_disclosed = numeric is None and has_non_disclosure_marker(value)
         rows.append(
             FeeDisclosureInput(
                 manager_name=manager_name,
@@ -576,7 +590,16 @@ def _risk_kind_from_tokens(
 
 def _build_risk_inputs(
     raw: RawFundedActuarialInput,
-) -> tuple[list[DerivativesDisclosureInput], list[SecuritiesLendingDisclosureInput]]:
+    *,
+    plan_id: str,
+    plan_period: str,
+) -> tuple[
+    list[DerivativesDisclosureInput],
+    list[SecuritiesLendingDisclosureInput],
+    list[RiskExposureObservation],
+]:
+    """Return parsed disclosures plus one marker row per cell the document withholds."""
+    withheld_rows: list[RiskExposureObservation] = []
     derivatives: dict[str, dict[str, object]] = {}
     securities: dict[str, dict[str, object]] = {}
     for label, value, evidence_ref in _table_entries(raw):
@@ -605,8 +628,29 @@ def _build_risk_inputs(
         )
         if evidence_ref:
             cast(list[str], row["evidence_refs"]).append(evidence_ref)
+        parsed = None if is_withheld_value(value) else _parse_numeric_token(value)
+        if parsed is None and has_non_disclosure_marker(value):
+            topic_slug = re.sub(r"[^a-z0-9]+", "_", topic.lower()).strip("_") or "not_specified"
+            withheld_rows.append(
+                RiskExposureObservation(
+                    plan_id=plan_id,
+                    plan_period=plan_period,
+                    disclosure_type=risk_kind,
+                    metric_name=":".join(part for part in (risk_kind, topic_slug, field) if part),
+                    observation_kind="not_disclosed",
+                    value_usd=None,
+                    value_ratio=None,
+                    as_reported_text=value,
+                    confidence=cast(float, row["confidence"]),
+                    evidence_refs=(evidence_ref,) if evidence_ref else (),
+                    source_metadata={
+                        "source_url": raw.source_url,
+                        "source_kind": "table",
+                        NON_DISCLOSURE_KEY: "true",
+                    },
+                )
+            )
         if field in ("policy_limit", "realized_exposure", "collateral"):
-            parsed = _parse_numeric_token(value)
             if field == "policy_limit":
                 row["policy_limit_value"] = parsed
             elif field == "realized_exposure":
@@ -651,7 +695,7 @@ def _build_risk_inputs(
         )
         for topic, payload in sorted(securities.items(), key=lambda item: _canonical_label(item[0]))
     ]
-    return derivative_rows, securities_rows
+    return derivative_rows, securities_rows, withheld_rows
 
 
 def _build_consultant_mentions(
@@ -1190,13 +1234,16 @@ def run_document_orchestration(
         risk_acc = domain_accumulators["risk_exposure"]
         risk_acc.parse_attempts += 1
         try:
-            derivative_inputs, lending_inputs = _build_risk_inputs(raw_input)
+            derivative_inputs, lending_inputs, withheld_risk_rows = _build_risk_inputs(
+                raw_input, plan_id=item.plan_id, plan_period=item.plan_period
+            )
             risk_rows, risk_diagnostics = extract_risk_exposure_observations(
                 plan_id=item.plan_id,
                 plan_period=item.plan_period,
                 derivatives_disclosures=derivative_inputs,
                 securities_lending_disclosures=lending_inputs,
             )
+            risk_rows = [*risk_rows, *withheld_risk_rows]
             risk_acc.parse_records += len(risk_rows)
             risk_acc.validation_attempts += 1
             risk_acc.validation_records += len(risk_diagnostics)
@@ -1404,6 +1451,14 @@ def run_document_orchestration(
                 source_document_id=item.source_document_id,
                 source_url=item.source_url,
             ),
+            plan_financial_flow_rows=(
+                [financial_flow_row] if financial_flow_row is not None else []
+            ),
+            risk_exposure_rows=risk_rows,
+            consultant_entities=consultant_entities,
+            consultant_engagements=consultant_engagements,
+            consultant_recommendations=consultant_recommendations,
+            consultant_attributions=consultant_attributions,
             benchmark_version=benchmark_version,
         )
         core_rows = artifacts["staging_core_metrics_rows"]
@@ -1422,8 +1477,23 @@ def run_document_orchestration(
             effective_date=item.effective_date,
             ingestion_date=item.ingestion_date,
             source_document_id=item.source_document_id,
+            plan_financial_flow_rows=(
+                [financial_flow_row] if financial_flow_row is not None else []
+            ),
+            risk_exposure_rows=risk_rows,
+            consultant_entities=consultant_entities,
+            consultant_engagements=consultant_engagements,
+            consultant_recommendations=consultant_recommendations,
+            consultant_attributions=consultant_attributions,
         )
+        # Cash flow is outside the core set the promotion gate validates, so it is
+        # reported beside that result rather than as an unexpected component.
+        flow_datasets = component_datasets.pop("plan_financial_flow", [])
         coverage_report = validate_component_coverage(component_datasets=component_datasets)
+        coverage_report["additional_component_coverage"] = [
+            {key: row[key] for key in ("component_name", "status", "row_count")}
+            for row in flow_datasets
+        ]
         component_coverage_reports.append(
             {
                 "document_key": _document_key(item),

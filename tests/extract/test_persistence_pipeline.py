@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
+from dataclasses import fields, replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -12,6 +12,14 @@ import pytest
 from pension_data.extract.actuarial.metrics import (
     RawFundedActuarialInput,
     extract_funded_and_actuarial_metrics,
+)
+from pension_data.extract.funded.financial_flows import (
+    RawFinancialFlowInput,
+    extract_plan_financial_flow,
+)
+from pension_data.extract.governance.consultants import (
+    ConsultantMention,
+    extract_consultant_records,
 )
 from pension_data.extract.investment.allocation_fees import (
     AllocationDisclosureInput,
@@ -22,6 +30,10 @@ from pension_data.extract.investment.allocation_fees import (
 from pension_data.extract.investment.manager_positions import (
     ManagerFundDisclosureInput,
     build_manager_fund_positions,
+)
+from pension_data.extract.investment.risk_disclosures import (
+    DerivativesDisclosureInput,
+    extract_risk_exposure_observations,
 )
 from pension_data.extract.persistence import (
     NON_DISCLOSED_MANAGER_NAME,
@@ -56,6 +68,34 @@ def _raw_funded(payload: dict[str, Any]) -> RawFundedActuarialInput:
         default_money_unit_scale=payload["default_money_unit_scale"],
         text_blocks=tuple(payload["text_blocks"]),
         table_rows=tuple(payload["table_rows"]),
+    )
+
+
+def _raw_flow(*, employer_contributions: float | None) -> RawFinancialFlowInput:
+    return RawFinancialFlowInput(
+        source_document_id="doc:1",
+        source_url="https://example.gov/a.pdf",
+        effective_period="2024-06-30",
+        reported_at="2026-01-01",
+        unit_scale="million_usd",
+        outflows_reported_as_negative=False,
+        beginning_aum=None,
+        ending_aum=None,
+        employer_contributions=employer_contributions,
+        employee_contributions=None,
+        benefit_payments=None,
+        refunds=None,
+        evidence_refs=("p.3",) if employer_contributions is not None else (),
+    )
+
+
+def _consultant_mention(name: str) -> ConsultantMention:
+    return ConsultantMention(
+        consultant_name=name,
+        role_description=None,
+        confidence=0.86,
+        evidence_refs=(),
+        source_url="https://example.gov/a.pdf",
     )
 
 
@@ -234,7 +274,7 @@ def test_extraction_to_persistence_pipeline_writes_core_rows_relationships_and_w
     assert isinstance(component_datasets, dict)
     assert set(component_datasets) == set(SCHEMA_COMPONENT_TABLES)
     assert component_datasets["metric_observation"][0]["status"] == "present"
-    assert component_datasets["plan_financial_flow"][0]["status"] == "not_disclosed"
+    assert component_datasets["plan_financial_flow"][0]["status"] == "not_extracted"
     assert component_datasets["benchmark_definition"][0]["status"] in {
         "partial",
         "not_disclosed",
@@ -285,6 +325,206 @@ def test_schema_component_datasets_fallback_to_metric_dates_without_warning_cont
     assert metric_row["effective_date"] == "2025-06-30"
     assert metric_row["ingestion_date"] == "2026-01-15"
     assert metric_row["source_document_id"] == "doc:ca:2025"
+
+
+@pytest.mark.parametrize("serialized", [False, True])
+def test_component_datasets_count_only_disclosed_domain_rows(serialized: bool) -> None:
+    flow, _ = extract_plan_financial_flow(
+        plan_id="P", plan_period="FY2024", raw=_raw_flow(employer_contributions=100.0)
+    )
+    empty_flow, _ = extract_plan_financial_flow(
+        plan_id="P", plan_period="FY2024", raw=_raw_flow(employer_contributions=None)
+    )
+    # Only derivatives are disclosed, so the extractor adds a securities-lending placeholder.
+    risk_rows, _ = extract_risk_exposure_observations(
+        plan_id="P",
+        plan_period="FY2024",
+        derivatives_disclosures=[
+            DerivativesDisclosureInput(
+                usage_type="futures",
+                policy_limit_value=5.0,
+                realized_exposure_value=None,
+                value_unit="million_usd",
+                as_reported_text="$5 million",
+                source_kind="table",
+                confidence=0.8,
+                evidence_refs=("p.7",),
+                source_url="https://example.gov/a.pdf",
+            )
+        ],
+        securities_lending_disclosures=[],
+    )
+    assert len(risk_rows) == 2
+    # A named consultant without recommendations yields a recommendation placeholder.
+    consultants = extract_consultant_records(
+        plan_id="P",
+        plan_period="FY2024",
+        consultant_mentions=[_consultant_mention("Callan")],
+        recommendation_mentions=[],
+        attribution_mentions=[],
+    )
+
+    def rows(values: object) -> list[Any]:
+        assert isinstance(values, list)
+        if not serialized:
+            return values
+        return [
+            {
+                field.name: (
+                    list(getattr(row, field.name))
+                    if field.name == "evidence_refs"
+                    else getattr(row, field.name)
+                )
+                for field in fields(row)
+            }
+            for row in values
+        ]
+
+    datasets = build_schema_component_datasets(
+        persisted_core_metrics=[],
+        relationship_rows=[],
+        warning_rows=[],
+        plan_financial_flow_rows=rows([flow, empty_flow]),
+        risk_exposure_rows=rows(risk_rows),
+        consultant_entities=rows(consultants["consultant_entities"]),
+        consultant_engagements=rows(consultants["plan_consultant_engagements"]),
+        consultant_recommendations=rows(consultants["consultant_recommendations"]),
+        consultant_attributions=rows(consultants["consultant_attribution_observations"]),
+    )
+
+    observed = {
+        name: (rows_[0]["status"], rows_[0]["row_count"]) for name, rows_ in datasets.items()
+    }
+    assert observed["plan_financial_flow"] == ("present", 1)
+    assert observed["risk_exposure_observation"] == ("present", 1)
+    assert observed["consultant_entity"] == ("present", 1)
+    assert observed["plan_consultant_engagement"] == ("present", 1)
+    assert observed["consultant_recommendation"] == ("not_extracted", 0)
+    assert observed["consultant_attribution_observation"] == ("not_extracted", 0)
+    assert datasets["plan_financial_flow"][0]["evidence_refs"] == ["p.3"]
+    assert datasets["risk_exposure_observation"][0]["evidence_refs"] == ["p.7"]
+
+
+def test_component_datasets_report_document_non_disclosure_markers() -> None:
+    consultants = extract_consultant_records(
+        plan_id="P",
+        plan_period="FY2024",
+        consultant_mentions=[_consultant_mention("Not disclosed")],
+        recommendation_mentions=[],
+        attribution_mentions=[],
+    )
+    datasets = build_schema_component_datasets(
+        persisted_core_metrics=[],
+        relationship_rows=[
+            {
+                "manager_name": NON_DISCLOSED_MANAGER_NAME,
+                "fund_name": None,
+                "relationship_completeness": "not_disclosed",
+                "known_not_invested": 0,
+            }
+        ],
+        warning_rows=[{"warning_domain": "investment_fee", "code": "non_disclosure"}],
+        consultant_entities=consultants["consultant_entities"],  # type: ignore[arg-type]
+        consultant_engagements=consultants["plan_consultant_engagements"],  # type: ignore[arg-type]
+        consultant_recommendations=consultants["consultant_recommendations"],  # type: ignore[arg-type]
+    )
+
+    marked = {name for name, rows in datasets.items() if rows[0]["status"] == "not_disclosed"}
+    assert marked == {
+        "consultant_entity",
+        "plan_consultant_engagement",
+        "fee_observation",
+        "investment_exposure",
+        "manager_entity",
+        "fund_vehicle_entity",
+        "plan_manager_fund_position",
+    }
+    assert all(datasets[name][0]["row_count"] == 0 for name in marked)
+    assert datasets["consultant_recommendation"][0]["status"] == "not_extracted"
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"), [(None, "not_extracted"), ("Not disclosed", "not_disclosed")]
+)
+def test_cited_consultant_engagement_needs_a_marker_for_non_disclosure(
+    name: str | None, expected: str
+) -> None:
+    consultants = extract_consultant_records(
+        plan_id="P",
+        plan_period="FY2024",
+        consultant_mentions=[
+            ConsultantMention(
+                consultant_name=name,
+                role_description="General investment consultant",
+                confidence=0.86,
+                evidence_refs=("p.9",),
+                source_url="https://example.gov/a.pdf",
+            )
+        ],
+        recommendation_mentions=[],
+        attribution_mentions=[],
+    )
+    engagements = cast(list[Any], consultants["plan_consultant_engagements"])
+    assert [row.evidence_refs for row in engagements] == [("p.9",)]
+
+    datasets = build_schema_component_datasets(
+        persisted_core_metrics=[],
+        relationship_rows=[],
+        warning_rows=[],
+        consultant_engagements=engagements,
+    )
+    row = datasets["plan_consultant_engagement"][0]
+    assert (row["status"], row["row_count"]) == (expected, 0)
+
+
+def test_evidence_reference_counts_refs_supplied_only_by_disclosed_domain_rows() -> None:
+    datasets = build_schema_component_datasets(
+        persisted_core_metrics=[],
+        relationship_rows=[],
+        warning_rows=[{"evidence_refs": ["p.40"]}],
+        risk_exposure_rows=[
+            {"observation_kind": "policy_limit", "value_usd": 5e6, "evidence_refs": ["p.7"]},
+            {"observation_kind": "not_disclosed", "value_usd": None, "evidence_refs": ["p.99"]},
+        ],
+        consultant_attributions=[
+            {"observed_outcome": "Adopted", "evidence_refs": ["p.7", "p.8", "p.40"]}
+        ],
+    )
+
+    row = datasets["evidence_reference"][0]
+    assert (row["status"], row["row_count"]) == ("present", 3)
+    assert row["evidence_refs"] == ["p.40", "p.7", "p.8"]
+
+
+def test_component_datasets_count_positions_from_serialized_relationship_rows() -> None:
+    datasets = build_schema_component_datasets(
+        persisted_core_metrics=[],
+        relationship_rows=[
+            {
+                "manager_name": "Alpha Capital",
+                "fund_name": "Fund I",
+                "relationship_completeness": "partial",
+                "known_not_invested": 0,
+            },
+            {
+                "manager_name": "Beta Partners",
+                "fund_name": None,
+                "relationship_completeness": "not_disclosed",
+                "known_not_invested": 1,
+            },
+            {
+                "manager_name": NON_DISCLOSED_MANAGER_NAME,
+                "fund_name": None,
+                "relationship_completeness": "not_disclosed",
+                "known_not_invested": 0,
+            },
+        ],
+        warning_rows=[],
+    )
+
+    assert datasets["plan_manager_fund_position"][0]["row_count"] == 2
+    assert datasets["manager_entity"][0]["row_count"] == 2
+    assert datasets["fund_vehicle_entity"][0]["row_count"] == 1
 
 
 def test_persistence_artifacts_are_deterministic_for_input_order() -> None:
