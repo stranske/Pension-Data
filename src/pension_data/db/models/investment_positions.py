@@ -35,6 +35,7 @@ class PlanManagerFundPosition:
     warnings: tuple[PositionWarningCode, ...] = ()
     as_reported_market_value: float | None = None
     as_reported_unit: UnitScale | None = None
+    vehicle_name: str | None = None
 
     @property
     def is_disclosed(self) -> bool:

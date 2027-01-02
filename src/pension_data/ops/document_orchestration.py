@@ -534,6 +534,19 @@ def _build_manager_disclosure_inputs(
             )
         )
 
+    manager_row_counts: dict[tuple[str, str], int] = {}
+    for manager_row in raw.manager_rows:
+        if not manager_row.name or not manager_row.name.strip():
+            continue
+        asset_class_token = (
+            manager_row.asset_class.strip()
+            if manager_row.asset_class and manager_row.asset_class.strip()
+            else ""
+        )
+        pair_key = (_canonical_label(manager_row.name), _canonical_label(asset_class_token))
+        manager_row_counts[pair_key] = manager_row_counts.get(pair_key, 0) + 1
+
+    seen_manager_row_counts: dict[tuple[str, str], int] = {}
     for manager_row in raw.manager_rows:
         if not manager_row.name or not manager_row.name.strip():
             continue
@@ -547,6 +560,25 @@ def _build_manager_disclosure_inputs(
                 market_value = normalize_money_to_usd(
                     manager_row.fair_value, unit_scale=as_reported_unit
                 )
+        asset_class_label = (
+            manager_row.asset_class.strip()
+            if manager_row.asset_class and manager_row.asset_class.strip()
+            else None
+        )
+        pair_key = (
+            _canonical_label(manager_row.name),
+            _canonical_label(asset_class_label or ""),
+        )
+        occurrence = seen_manager_row_counts.get(pair_key, 0) + 1
+        seen_manager_row_counts[pair_key] = occurrence
+        if manager_row_counts[pair_key] > 1:
+            vehicle_name: str | None = (
+                f"{asset_class_label} #{occurrence}"
+                if asset_class_label is not None
+                else f"row #{occurrence}"
+            )
+        else:
+            vehicle_name = asset_class_label
         evidence_refs = (f"p.{manager_row.page + 1}#table",) if manager_row.page >= 0 else ()
         disclosures.append(
             ManagerFundDisclosureInput(
@@ -562,6 +594,7 @@ def _build_manager_disclosure_inputs(
                 evidence_refs=evidence_refs,
                 as_reported_market_value=as_reported_market_value,
                 as_reported_unit=as_reported_unit,
+                vehicle_name=vehicle_name,
             )
         )
     return disclosures
