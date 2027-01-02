@@ -25,6 +25,7 @@ from pension_data.normalize.financial_units import (
 from pension_data.normalize.numeric_parsing import (
     _MONEY_UNIT_HEADING_PATTERN,
     _THOUSAND_ZEROS_PATTERN,
+    _UNIT_CURRENCY_FRAGMENT,
     _first_metric_char_index,
     _has_parseable_metric_number,
 )
@@ -73,10 +74,11 @@ _YEAR_KEY_PATTERN = re.compile(r"^(?:19|20)\d{2}$")
 _YEAR_TOKEN_PATTERN = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 _TABLE_CHANGE_COLUMN_KEY_PATTERN = re.compile(r"(?i)^%?\s*change|change\s*%?$")
 _VALUE_TRAILING_UNIT_PATTERN = re.compile(
-    r"(?:\s*(?:in\s+)?(?:thousands?|millions?|billions?|bn|mm|k)\b"
+    rf"(?:\s*(?:in\s+(?:{_UNIT_CURRENCY_FRAGMENT}\s+)?)?"
+    r"(?:thousands?|millions?|billions?|bn|mm|k)\b"
     r"|\s+in\s+000(?:'?s)?(?![\w]|[,.]\d)"
     r"|\s*\(\s*\$?\s*(?:in\s+)?(?:thousands?|millions?|billions?|000(?:'?s)?)\s*\))?"
-    r"(?:\s+(?:of\s+)?(?:canadian\s+dollars?|u\.?s\.?\s+dollars?|dollars?|"
+    r"(?:\s+(?:(?:in|of)\s+)?(?:canadian\s+dollars?|u\.?s\.?\s+dollars?|dollars?|"
     r"euros?|pounds?\s+sterling|cad|eur|gbp|usd)\b"
     r"|\s*\(\s*(?:cad|eur|gbp|usd|c\$|us\$|\$|€|£)\s*\))?",
     re.IGNORECASE,

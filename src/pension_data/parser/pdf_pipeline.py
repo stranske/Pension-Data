@@ -184,13 +184,17 @@ _METRIC_ROW_GLUED_UNIT_SUFFIX_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _METRIC_ROW_CURRENCY_FRAGMENT = (
-    r"(?:(?:usd|cad|euros?|eur|gbp|canadian\s+dollars?|u\.?s\.?\s+dollars?|pounds?\s+sterling)\b"
+    r"(?:(?:usd|cad|euros?|eur|gbp|(?:canadian\s+|u\.?s\.?\s+)?dollars?|pounds?\s+sterling)\b"
     r"|(?:c\$|us\$|\$|€|£)(?!\d))"
 )
+# A unit may follow punctuation or a verb ("4.6, stated in millions"). A pipe ends the cell, so
+# it is crossed only into a unit cell ("| in USD millions").
 _METRIC_ROW_ADJACENT_UNIT_PATTERN = re.compile(
-    r"\s*(?:(?P<scale>(?:in\s+)?(?:millions?|billions?|thousands?|mn|bn|mm|k)\b"
+    r"[\s,;:\[\]-]*(?:\|\s*(?=in\s))?"
+    r"(?:(?:stated|expressed|reported|presented|shown|denominated)\s+(?=in\s))?"
+    r"(?:(?P<scale>(?:in\s+)?(?:millions?|billions?|thousands?|mn|bn|mm|k)\b"
     r"|in\s+000(?:'?s)?(?![\w]|[,.]\d))"
-    rf"|(?:of\s+)?(?P<currency>{_METRIC_ROW_CURRENCY_FRAGMENT})"
+    rf"|(?:(?P<connector>in|of)\s+)?(?P<currency>{_METRIC_ROW_CURRENCY_FRAGMENT})"
     r"|(?P<annotation>\([^()]*\)))",
     re.IGNORECASE,
 )
@@ -510,11 +514,12 @@ def _adjacent_money_units(value: str, suffix: str) -> str:
     """Return the scale and currency printed directly after ``value``.
 
     Stops at the first other token, so units of the next column are never read. The first
-    stated scale and the first stated currency win.
+    stated scale and the first stated currency win; repeating that currency
+    ("US$4.6 in USD millions") does not hide the scale after it.
     """
     units: list[str] = []
     has_scale = False
-    has_currency = _detect_explicit_currency(value) is not None
+    currency = _detect_explicit_currency(value)
     position = 0
     while (match := _METRIC_ROW_ADJACENT_UNIT_PATTERN.match(suffix, position)) is not None:
         if match["scale"] is not None:
@@ -525,27 +530,33 @@ def _adjacent_money_units(value: str, suffix: str) -> str:
         elif match["currency"] is not None:
             # "4,600,000 EUR 4,300,000": the code prefixes the next column's amount unless
             # the line also ends in a currency, which shows the codes trail their amounts.
+            # "4,600,000 in EUR 4,300,000" always describes the amount before it.
             prefixes_next_amount = (
-                re.match(r"\s*[-+(]?\d", suffix[match.end() :]) is not None
+                match["connector"] is None
+                and re.match(r"\s*[-+(]?\d", suffix[match.end() :]) is not None
                 and _METRIC_ROW_TRAILING_CURRENCY_PATTERN.search(suffix) is None
             )
-            if has_currency or prefixes_next_amount:
-                break
             token = match["currency"]
-            has_currency = True
+            # A bare "$" or "dollars" names no currency, so a later explicit one still counts.
+            stated_currency = _detect_explicit_currency(token)
+            if prefixes_next_amount or (
+                currency is not None and stated_currency not in {None, currency}
+            ):
+                break
+            currency = currency or stated_currency
         else:
             token = match["annotation"]
             # "457 (k)" names a plan type, not thousands.
             states_scale = token.lower() != "(k)" and _annotation_states_money_scale(token)
-            states_currency = _detect_explicit_currency(token) is not None
+            stated_currency = _detect_explicit_currency(token)
             if (
-                not (states_scale or states_currency)
+                not (states_scale or stated_currency is not None)
                 or (states_scale and has_scale)
-                or (states_currency and has_currency and not states_scale)
+                or (stated_currency is not None and currency is not None and not states_scale)
             ):
                 break
             has_scale = has_scale or states_scale
-            has_currency = has_currency or states_currency
+            currency = currency or stated_currency
         units.append(token)
         position = match.end()
     return " ".join(units)
