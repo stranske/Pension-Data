@@ -2076,6 +2076,22 @@ def test_inconsistent_funded_ratio_routes_metrics_to_high_priority_review_queue(
 
     assert ledger.status == "success"
     assert not ledger.failures
+    published = _artifact_rows(artifacts, "published_rows")
+    published_funded = {
+        str(row["metric_name"]): row
+        for row in published
+        if str(row["metric_name"]) in {"aal_usd", "ava_usd", "funded_ratio"}
+    }
+    assert set(published_funded) == {"aal_usd", "ava_usd", "funded_ratio"}
+    assert float(cast(float, published_funded["aal_usd"]["normalized_value"])) == pytest.approx(
+        640_000_000.0
+    )
+    assert float(cast(float, published_funded["ava_usd"]["normalized_value"])) == pytest.approx(
+        400_000_000.0
+    )
+    assert float(
+        cast(float, published_funded["funded_ratio"]["normalized_value"])
+    ) == pytest.approx(0.78)
     review = _artifact_rows(artifacts, "review_queue_rows")
     funded_review = {
         str(row["metric_name"]): row

@@ -1363,3 +1363,68 @@ def test_table_row_selected_year_does_not_inherit_money_scale_or_currency_from_o
     assert by_metric["aal_usd"].normalized_unit == "usd"
     assert by_metric["ava_usd"].normalized_value == pytest.approx(3_500_000.0)
     assert by_metric["ava_usd"].as_reported_unit == "million_usd"
+
+
+@pytest.mark.parametrize(
+    ("line", "expected_row", "expected_value", "expected_reported_unit", "expected_norm_unit"),
+    [
+        (
+            "AAL (EUR) 4,600,000",
+            ("AAL (EUR)", "4,600,000"),
+            4_600_000.0,
+            "eur",
+            "eur",
+        ),
+        (
+            "AAL (unaudited) (in millions) 4.6",
+            ("AAL (in millions)", "4.6"),
+            4_600_000.0,
+            "million_usd",
+            "usd",
+        ),
+        (
+            "AAL (unaudited) (in billions) 4 million",
+            ("AAL (in billions)", "4 million"),
+            4_000_000.0,
+            "million_usd",
+            "usd",
+        ),
+        (
+            "AAL (unaudited) 4,600,000",
+            ("AAL", "4,600,000"),
+            4_600_000.0,
+            "usd",
+            "usd",
+        ),
+    ],
+)
+def test_inline_row_parenthetical_prefix_preserves_currency_and_cell_unit_precedence(
+    line: str,
+    expected_row: tuple[str, str],
+    expected_value: float,
+    expected_reported_unit: str,
+    expected_norm_unit: str,
+) -> None:
+    """Parenthetical currency/scale prefixes attach to the label so cell units take precedence."""
+    assert _metric_like_row_from_line(line) == expected_row
+    parsed = parse_pdf_to_funded_input(
+        PDFParserInput(
+            source_document_id="doc:inline-prefix",
+            source_url="https://example.org/inline-prefix.pdf",
+            effective_date="2024-06-30",
+            ingestion_date="2026-12-31",
+            default_money_unit_scale="usd",
+            pdf_bytes=_build_text_pdf([line]),
+            parser_backend="legacy",
+        )
+    )
+    assert parsed.raw is not None
+    facts, _ = extract_funded_and_actuarial_metrics(
+        plan_id="TEST",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    aal = next(fact for fact in facts if fact.metric_name == "aal_usd")
+    assert aal.normalized_value == pytest.approx(expected_value)
+    assert aal.as_reported_unit == expected_reported_unit
+    assert aal.normalized_unit == expected_norm_unit

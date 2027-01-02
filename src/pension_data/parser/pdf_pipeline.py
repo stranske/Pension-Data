@@ -29,6 +29,7 @@ from pension_data.extract.actuarial.metrics import (
 )
 from pension_data.normalize.financial_units import UnitScale
 from pension_data.normalize.numeric_parsing import (
+    _detect_explicit_currency,
     _heading_scale_narrative_prose,
     detect_heading_money_scale,
     is_money_unit_heading,
@@ -508,14 +509,17 @@ def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
         if value_match is None:
             continue
         label = line[hint_index:label_end]
-        value = value_match.group(0)
         prefix_units = [
             match.group(0)
             for match in _PARENTHETICAL_SEGMENT_PATTERN.finditer(tail[:value_offset])
-            if detect_heading_money_scale(match.group(0)) is not None
+            if (
+                detect_heading_money_scale(match.group(0)) is not None
+                or _detect_explicit_currency(match.group(0)) is not None
+            )
         ]
         if prefix_units:
-            value = f"{' '.join(prefix_units)} {value}"
+            label = f"{label} {' '.join(prefix_units)}"
+        value = value_match.group(0)
         suffix = tail[value_match.end() :]
         if DURATION_UNIT_SUFFIX_PATTERN.match(suffix):
             continue
