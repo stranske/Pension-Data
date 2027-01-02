@@ -1535,17 +1535,18 @@ def test_inline_row_keeps_units_adjacent_to_the_selected_amount(
     assert warned is (expected_norm_unit != "usd")
 
 
+@pytest.mark.parametrize("money_line_end", ["", "."], ids=["inline-row", "sentence"])
 @pytest.mark.parametrize(
-    ("aal_line", "expected_aal_unit", "expected_diagnostic"),
+    ("aal_line", "expected_currency"),
     [
-        ("AAL 4.6 in USD millions", "million_usd", None),
-        ("AAL 4.6 million in Canadian dollars", "million_cad", "non_usd_currency"),
+        ("AAL 4.6 in USD millions", "usd"),
+        ("AAL 4.6 million in Canadian dollars", "cad"),
     ],
 )
 def test_promotable_rows_keep_units_introduced_by_in(
     aal_line: str,
-    expected_aal_unit: str,
-    expected_diagnostic: str | None,
+    expected_currency: str,
+    money_line_end: str,
 ) -> None:
     """With every required metric present the validator promotes AAL, so its unit must be right."""
     parsed = parse_pdf_to_funded_input(
@@ -1557,8 +1558,8 @@ def test_promotable_rows_keep_units_introduced_by_in(
             default_money_unit_scale="usd",
             pdf_bytes=_build_text_pdf(
                 [
-                    aal_line,
-                    "AVA 3.5 in USD millions",
+                    f"{aal_line}{money_line_end}",
+                    f"AVA 3.5 in USD millions{money_line_end}",
                     "Funded ratio 76.1%",
                     "Discount rate 6.75%",
                     "Employer contribution rate 12.0%",
@@ -1579,9 +1580,10 @@ def test_promotable_rows_keep_units_introduced_by_in(
     promoted = {row.metric_name: row for row in result.promotable_rows}
     assert len(promoted) == 7
     assert promoted["aal_usd"].normalized_value == pytest.approx(4_600_000.0)
-    assert promoted["aal_usd"].as_reported_unit == expected_aal_unit
+    assert promoted["aal_usd"].as_reported_unit == f"million_{expected_currency}"
+    assert promoted["aal_usd"].normalized_unit == expected_currency
     assert promoted["ava_usd"].normalized_value == pytest.approx(3_500_000.0)
     assert promoted["ava_usd"].as_reported_unit == "million_usd"
     aal_codes = {item.code for item in diagnostics if item.metric_name == "aal_usd"}
     assert "money_unit_assumed" not in aal_codes
-    assert expected_diagnostic is None or expected_diagnostic in aal_codes
+    assert ("non_usd_currency" in aal_codes) is (expected_currency != "usd")
