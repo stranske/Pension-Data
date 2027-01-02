@@ -397,9 +397,13 @@ def test_refuses_absent_or_ambiguous_reporting_date(tmp_path: Path) -> None:
     [
         "For the fiscal years ended June 30, 2024, June 30, 2023",
         "For the fiscal years ended 2024-06-30, 2023-06-30",
+        "For the fiscal years ended June 30, 2024, 2023-06-30",
+        "For the fiscal years ended 2024-06-30, June 30, 2023",
+        "As of June 30, 2024 and 2023-06-30",
+        "As of 2024-06-30 and June 30, 2023",
     ],
 )
-def test_cli_refuses_comma_separated_reporting_dates(
+def test_cli_refuses_multiple_reporting_dates_in_one_heading(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], date_heading: str
 ) -> None:
     pdf = _pdf_with_pages(
@@ -418,13 +422,20 @@ def test_cli_refuses_comma_separated_reporting_dates(
     assert not (tmp_path / "facts.json").exists()
 
 
-def test_accepts_unambiguous_cover_plan_and_as_of_date(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "date_text",
+    [
+        "As of June 30, 2024, portfolio compliance was verified.",
+        "As of 2024-06-30 and June 30, 2024, portfolio compliance was verified.",
+    ],
+)
+def test_accepts_unambiguous_cover_plan_and_as_of_date(tmp_path: Path, date_text: str) -> None:
     synthetic_pdf = _pdf_with_pages(
         tmp_path / "synthetic_ok.pdf",
         [
             ["Oklahoma Firefighters Pension and Retirement System", "2024"],
             [
-                "As of June 30, 2024, portfolio compliance was verified.",
+                date_text,
                 VALID_ALLOCATION_SENTENCE,
             ],
         ],
@@ -435,6 +446,8 @@ def test_accepts_unambiguous_cover_plan_and_as_of_date(tmp_path: Path) -> None:
         fact["entity_ref"] == ENTITY_REF and fact["as_of"] == AS_OF for fact in payload["facts"]
     )
 
+
+def test_accepts_unambiguous_iso_reporting_date(tmp_path: Path) -> None:
     iso_pdf = _pdf_with_pages(
         tmp_path / "synthetic_iso_ok.pdf",
         [

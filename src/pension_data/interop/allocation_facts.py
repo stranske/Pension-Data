@@ -55,32 +55,27 @@ _MONTHS: dict[str, int] = {
     "december": 12,
 }
 _MONTH_PATTERN = "|".join(_MONTHS)
-_MONTH_DAY_YEAR = rf"(?P<month>{_MONTH_PATTERN})\s+(?P<day>\d{{1,2}}),\s*(?P<year>\d{{4}})\b"
 _REPORT_DATE_LEAD = (
     r"\b(?:(?:for\s+the\s+)?fiscal\s+years?\s+(?:ending|ended)"
     r"|for\s+the\s+years?\s+(?:ending|ended)"
     r"|as\s+of)\s+"
 )
-_FULL_TEXT_DATE = rf"(?:{_MONTH_PATTERN})\s+\d{{1,2}},\s*\d{{4}}\b"
-_COMP_TEXT_ITEM = rf"(?:{_FULL_TEXT_DATE}|(?:19|20)\d{{2}}\b)"
+_MONTH_DAY = rf"(?:{_MONTH_PATTERN})\s+\d{{1,2}},\s*"
+_ISO_DATE = r"\d{4}-\d{2}-\d{2}\b"
+_FULL_REPORT_DATE = rf"(?:{_MONTH_DAY}\d{{4}}\b|{_ISO_DATE})"
+_COMPARATIVE_DATE = rf"(?:{_FULL_REPORT_DATE}|(?:19|20)\d{{2}}\b(?!-))"
 # A bare year can inherit month and day in a list joined by "and". Comma-only
 # lists need complete dates to avoid treating numbers in the next clause as dates.
-_TEXT_REPORT_DATE = re.compile(
-    rf"{_REPORT_DATE_LEAD}{_MONTH_DAY_YEAR}"
-    rf"(?P<tail>(?:,\s*{_COMP_TEXT_ITEM})*,?\s+and\s+{_COMP_TEXT_ITEM}|(?:,\s*{_FULL_TEXT_DATE})*)",
+_REPORT_DATE_LIST = re.compile(
+    rf"{_REPORT_DATE_LEAD}(?P<dates>{_FULL_REPORT_DATE}"
+    rf"(?:(?:,\s*{_COMPARATIVE_DATE})*,?\s+and\s+{_COMPARATIVE_DATE}|(?:,\s*{_FULL_REPORT_DATE})*))",
     re.IGNORECASE,
 )
-_TEXT_DATE_TAIL_PART = re.compile(
+_REPORT_DATE_PART = re.compile(
+    rf"(?P<iso>{_ISO_DATE})|"
     rf"(?:(?P<month>{_MONTH_PATTERN})\s+(?P<day>\d{{1,2}}),\s*)?(?P<year>\d{{4}})\b",
     re.IGNORECASE,
 )
-_ISO_DATE = r"\d{4}-\d{2}-\d{2}\b"
-_ISO_REPORT_DATE = re.compile(
-    rf"{_REPORT_DATE_LEAD}(?P<iso>{_ISO_DATE})"
-    rf"(?P<tail>(?:,\s*{_ISO_DATE})*(?:,?\s+and\s+{_ISO_DATE})?)",
-    re.IGNORECASE,
-)
-_ISO_DATE_PART = re.compile(_ISO_DATE)
 
 # Standalone heading lines naming a pension plan (excluding prose sentences and section titles).
 _PLAN_TITLE_LINE = re.compile(
@@ -172,40 +167,30 @@ def _verify_report_entity_ref(
         )
 
 
-def _iso_from_month_day_year(month_name: str, day_str: str, year_str: str, page_index: int) -> str:
-    try:
-        return date(int(year_str), _MONTHS[month_name.lower()], int(day_str)).isoformat()
-    except ValueError as exc:
-        raise ValueError(
-            f"invalid reporting date {month_name} {day_str}, {year_str} on page_index {page_index}"
-        ) from exc
-
-
 def _extract_reporting_dates(raw_page_text: str, page_index: int) -> set[str]:
     """Return distinct ISO reporting dates stated on the allocation page."""
     text = " ".join(raw_page_text.split())
     dates: set[str] = set()
-    for match in _TEXT_REPORT_DATE.finditer(text):
-        month, day = match["month"], match["day"]
-        dates.add(_iso_from_month_day_year(month, day, match["year"], page_index))
-        for tail_match in _TEXT_DATE_TAIL_PART.finditer(match["tail"] or ""):
-            dates.add(
-                _iso_from_month_day_year(
-                    tail_match["month"] or month,
-                    tail_match["day"] or day,
-                    tail_match["year"],
-                    page_index,
-                )
-            )
-    for match in _ISO_REPORT_DATE.finditer(text):
-        raw_isos = [match["iso"], *_ISO_DATE_PART.findall(match["tail"] or "")]
-        for raw_iso in raw_isos:
+    for match in _REPORT_DATE_LIST.finditer(text):
+        first_date: date | None = None
+        for part in _REPORT_DATE_PART.finditer(match["dates"]):
             try:
-                dates.add(date.fromisoformat(raw_iso).isoformat())
+                if part["iso"] is not None:
+                    reporting_date = date.fromisoformat(part["iso"])
+                elif part["month"] is not None:
+                    reporting_date = date(
+                        int(part["year"]), _MONTHS[part["month"].lower()], int(part["day"])
+                    )
+                else:
+                    assert first_date is not None
+                    reporting_date = first_date.replace(year=int(part["year"]))
             except ValueError as exc:
                 raise ValueError(
-                    f"invalid reporting date {raw_iso!r} on page_index {page_index}"
+                    f"invalid reporting date {part[0]!r} on page_index {page_index}"
                 ) from exc
+            dates.add(reporting_date.isoformat())
+            if first_date is None:
+                first_date = reporting_date
     return dates
 
 
