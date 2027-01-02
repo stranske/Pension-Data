@@ -1545,6 +1545,54 @@ def test_manager_table_footer_note_vs_later_section_heading_backfill() -> None:
     later_section_rows = extract_manager_rows_from_bytes(later_section_pdf, 0)
     assert later_section_rows[0].fair_value_unit is None
 
+    two_line_later_section_pdf = _build_multipage_winansi_pdf(
+        [
+            [
+                "Portfolio by Investment Type and Manager",
+                "  Alpha Capital Equity 42 100.0% 100.0%",
+                "Administrative Expenses",
+                "(in millions)",
+                "Salaries  12",
+            ],
+        ]
+    )
+    two_line_later_section_rows = extract_manager_rows_from_bytes(two_line_later_section_pdf, 0)
+    assert two_line_later_section_rows[0].fair_value_unit is None
+
+
+def test_manager_table_unscaled_in_dollars_resets_earlier_millions_scale() -> None:
+    """Explicit unscaled 'in dollars' heading resets an earlier table's millions scale."""
+    from pension_data.interop.manager_table import extract_manager_rows_from_bytes
+
+    unscaled_pdf = _build_multipage_winansi_pdf(
+        [
+            [
+                "Administrative Expenses (in millions)",
+                "Salaries  12",
+                "Portfolio by Investment Type and Manager",
+                "Fair Value (in dollars)",
+                "  Alpha Capital Equity 42 100.0% 100.0%",
+            ],
+        ]
+    )
+    unscaled_rows = extract_manager_rows_from_bytes(unscaled_pdf, 0)
+    assert len(unscaled_rows) == 1
+    assert unscaled_rows[0].fair_value == 42.0
+    assert unscaled_rows[0].fair_value_unit == "usd"
+
+    currency_column_pdf = _build_multipage_winansi_pdf(
+        [
+            [
+                "Schedule of Investments (in thousands)",
+                "Fair Value (USD)",
+                "  Beta Partners Equity 42 100.0% 100.0%",
+            ],
+        ]
+    )
+    currency_column_rows = extract_manager_rows_from_bytes(currency_column_pdf, 0)
+    assert len(currency_column_rows) == 1
+    assert currency_column_rows[0].fair_value_unit == "thousand_usd"
+
 
 def test_same_manager_multi_asset_class_positions_persist_in_sqlite_without_collision(
     tmp_path: Path,
@@ -1599,6 +1647,15 @@ def test_same_manager_multi_asset_class_positions_persist_in_sqlite_without_coll
     assert len(relationships) == 2
     assert len({row["relationship_id"] for row in relationships}) == 2
     assert {row["vehicle_name"] for row in relationships} == {"Equity", "Fixed Income"}
+
+    warnings = json.loads(Path(result["extraction_warnings_json"]).read_text(encoding="utf-8"))
+    alpha_warnings = [
+        row
+        for row in warnings
+        if row["warning_domain"] == "manager_position" and row["manager_name"] == "Alpha Capital"
+    ]
+    assert len(alpha_warnings) == 2
+    assert len({row["warning_id"] for row in alpha_warnings}) == 2
 
     connection = connect_database(resolve_database_config(database_url="sqlite:///:memory:"))
     try:

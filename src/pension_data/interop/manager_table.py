@@ -95,6 +95,27 @@ _STANDALONE_UNIT_NOTE_PATTERN = re.compile(
 )
 
 
+_UNSCALED_CURRENCY_HEADING_PATTERN = re.compile(
+    r"(?:\(\s*in\s+(?:(?:whole|exact|actual)\s+)?"
+    r"(?:u\.?s\.?\s+dollars?|canadian\s+dollars?|dollars?|euros?|pounds?\s+sterling|usd|cad|eur|gbp)"
+    r"\s*\))"
+    r"|(?:\b(?:amounts?|values?|figures?|balances?)\b(?:\s+(?:are|shown))?"
+    r"\s+(?:(?:expressed|reported|stated|presented)\s+)?in\s+"
+    r"(?:(?:whole|exact|actual)\s+)?"
+    r"(?:u\.?s\.?\s+dollars?|canadian\s+dollars?|dollars?|euros?|pounds?\s+sterling|usd|cad|eur|gbp)\b)"
+    r"|(?:^\s*in\s+(?:(?:whole|exact|actual)\s+)?"
+    r"(?:u\.?s\.?\s+dollars?|canadian\s+dollars?|dollars?|euros?|pounds?\s+sterling|usd|cad|eur|gbp)\s*\.?\s*$)",
+    re.IGNORECASE,
+)
+
+
+def _detect_unscaled_heading_scale(line: str) -> UnitScale | None:
+    """Return base-unit scale when a heading explicitly states unscaled currency (e.g. 'in dollars')."""
+    if _UNSCALED_CURRENCY_HEADING_PATTERN.search(line) is None:
+        return None
+    return "usd"
+
+
 def _line_carries_data_value(line: str) -> bool:
     """Return true when a line carries a metric figure rather than a pure heading."""
     if not _has_parseable_metric_number(line):
@@ -137,16 +158,20 @@ def _detect_line_money_scales(lines: Sequence[str], page_text: str) -> list[Unit
             continue
 
         candidate_line = line
-        heading_scale = detect_heading_money_scale(line)
+        joined_from_previous = False
+        heading_scale = detect_heading_money_scale(line) or _detect_unscaled_heading_scale(line)
         if heading_scale is None and previous_unmatched_line:
             stripped_line = line.lstrip()
             if not _heading_scale_narrative_prose(stripped_line):
                 joined_line = f"{previous_unmatched_line} {line}"
                 if not _heading_scale_narrative_prose(joined_line.lstrip()):
-                    joined_scale = detect_heading_money_scale(joined_line)
+                    joined_scale = detect_heading_money_scale(
+                        joined_line
+                    ) or _detect_unscaled_heading_scale(joined_line)
                     if joined_scale is not None:
                         heading_scale = joined_scale
                         candidate_line = joined_line
+                        joined_from_previous = True
 
         if heading_scale is not None and _line_carries_data_value(candidate_line):
             previous_unmatched_line = ""
@@ -157,9 +182,12 @@ def _detect_line_money_scales(lines: Sequence[str], page_text: str) -> list[Unit
             currency = detect_currency(page_text, fallback="usd", hint=candidate_line)
             resolved_scale = replace_unit_scale_currency(heading_scale, currency=currency)
             current = resolved_scale
-            declared.append(
-                (resolved_scale, _STANDALONE_UNIT_NOTE_PATTERN.match(candidate_line) is not None)
+            is_standalone = _STANDALONE_UNIT_NOTE_PATTERN.match(candidate_line) is not None and (
+                joined_from_previous
+                or not previous_unmatched_line
+                or _STANDALONE_UNIT_NOTE_PATTERN.match(previous_unmatched_line) is not None
             )
+            declared.append((resolved_scale, is_standalone))
             previous_unmatched_line = ""
         else:
             previous_unmatched_line = "" if _line_carries_data_value(line) else line

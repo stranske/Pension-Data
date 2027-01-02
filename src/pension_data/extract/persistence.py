@@ -734,6 +734,14 @@ def persist_extraction_warnings(
             position_context.source_url if position_context is not None else None
         )
         evidence_refs = _normalize_refs(position_warning.evidence_refs)
+        warning_vehicle_name = (
+            position_warning.vehicle_name.strip()
+            if position_warning.vehicle_name and position_warning.vehicle_name.strip()
+            else None
+        )
+        warning_vehicle_key_parts: tuple[str, ...] = (
+            (warning_vehicle_name,) if warning_vehicle_name is not None else ()
+        )
         warning_rows.append(
             {
                 "warning_id": _stable_id(
@@ -744,6 +752,7 @@ def persist_extraction_warnings(
                     position_warning.plan_period,
                     position_warning.manager_name,
                     position_warning.fund_name,
+                    *warning_vehicle_key_parts,
                     position_warning.message,
                     evidence_refs,
                 ),
@@ -775,6 +784,7 @@ def persist_extraction_warnings(
             str(item["metric_name"] or ""),
             str(item["code"]),
             str(item["message"]),
+            str(item["warning_id"]),
         ),
     )
 

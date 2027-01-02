@@ -51,6 +51,7 @@ class ExtractionWarning:
     fund_name: str | None
     message: str
     evidence_refs: tuple[str, ...]
+    vehicle_name: str | None = None
 
 
 def _normalize_token(value: str | None) -> str:
@@ -109,6 +110,7 @@ def _as_warning(position: PlanManagerFundPosition, code: PositionWarningCode) ->
         fund_name=position.fund_name,
         message=_WARNING_MESSAGES[code],
         evidence_refs=position.evidence_refs,
+        vehicle_name=position.vehicle_name,
     )
 
 

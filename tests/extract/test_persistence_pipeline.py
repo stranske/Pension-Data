@@ -531,7 +531,7 @@ def test_investment_warnings_use_null_when_temporal_provenance_is_unknown() -> N
 
 
 def test_persist_manager_positions_distinguishes_vehicle_name_for_same_manager() -> None:
-    positions, _ = build_manager_fund_positions(
+    positions, position_warnings = build_manager_fund_positions(
         [
             ManagerFundDisclosureInput(
                 plan_id="CA-PERS",
@@ -578,3 +578,10 @@ def test_persist_manager_positions_distinguishes_vehicle_name_for_same_manager()
     assert len(relationship_rows) == 2
     assert len({row["relationship_id"] for row in relationship_rows}) == 2
     assert [row["vehicle_name"] for row in relationship_rows] == ["Equity", "Fixed Income"]
+
+    warning_rows = persist_extraction_warnings(
+        manager_position_warnings=position_warnings,
+        manager_position_context=context,
+    )
+    assert len(warning_rows) == 2
+    assert len({row["warning_id"] for row in warning_rows}) == 2
