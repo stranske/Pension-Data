@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
+import os
 import re
 import sys
+import tempfile
 from datetime import date
 from io import BytesIO
 from pathlib import Path
@@ -14,6 +17,8 @@ from typing import Any
 
 from pypdf import PdfReader
 from pypdf.errors import DependencyError, PyPdfError
+
+from pension_data.interop.identity_normalize import canonical_id, normalize_name
 
 CLASS_TERMS: dict[str, str] = {
     "domestic equity": "alloc.equity_weight",
@@ -35,17 +40,56 @@ _ENTITY_REF = re.compile(r"pension:[a-z0-9][a-z0-9_.:-]*")
 _SEPARATOR = re.compile(r",\s*(?:and\s+)?|\s+and\s+(?=\d)")
 _PART = re.compile(r"(?P<number>\d+(?:\.\d+)?)%\s(?P<label>.+)")
 
+_MONTHS: dict[str, int] = {
+    "january": 1,
+    "february": 2,
+    "march": 3,
+    "april": 4,
+    "may": 5,
+    "june": 6,
+    "july": 7,
+    "august": 8,
+    "september": 9,
+    "october": 10,
+    "november": 11,
+    "december": 12,
+}
+_MONTH_PATTERN = "|".join(_MONTHS)
+_MONTH_DAY_YEAR = rf"(?P<month>{_MONTH_PATTERN})\s+(?P<day>\d{{1,2}}),\s*(?P<year>\d{{4}})\b"
+_FISCAL_YEAR_DATE = re.compile(
+    rf"\bfiscal\s+years?\s+(?:ending|ended)\s+{_MONTH_DAY_YEAR}"
+    rf"(?:\s+and\s+(?:(?P<month2>{_MONTH_PATTERN})\s+(?P<day2>\d{{1,2}}),\s*)?(?P<year2>\d{{4}})\b)?",
+    re.IGNORECASE,
+)
+_AS_OF_DATE = re.compile(rf"\bas\s+of\s+{_MONTH_DAY_YEAR}", re.IGNORECASE)
+_ISO_REPORT_DATE = re.compile(
+    r"\b(?:fiscal\s+years?\s+(?:ending|ended)|as\s+of)\s+(?P<iso>\d{4}-\d{2}-\d{2})\b",
+    re.IGNORECASE,
+)
+
+# Standalone heading lines naming a pension plan (excluding prose sentences and section titles).
+_PLAN_TITLE_LINE = re.compile(
+    r"^(?:[A-Z][A-Za-z0-9'\u2019&/-]*"
+    r"(?:\s+(?:of|and|for|the|in|&|[A-Z][A-Za-z0-9'\u2019&/-]*))*)$"
+)
+_PENSION_TITLE_KEYWORD = re.compile(r"\b(?:pension|retirement)\b", re.IGNORECASE)
+_PLAN_ENTITY_KIND = re.compile(r"\b(?:system|plan|fund|association|trust)\b", re.IGNORECASE)
+_NON_PLAN_TITLE_WORDS = re.compile(
+    r"\b(?:board|trustees|report|statement|schedule|section|notes|department|"
+    r"history|summary|actuarial|investment|financial|comprehensive|audit|auditors)\b",
+    re.IGNORECASE,
+)
+_SENTENCE_PUNCTUATION = re.compile(r"[.;:?!]")
+_MAX_HEADER_WORDS = 12
+
 
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _read_sentence(pdf_bytes: bytes, page_index: int) -> tuple[str, list[str]]:
+def _extract_sentence(raw_page_text: str, page_index: int) -> tuple[str, list[str]]:
     """Return the whole allocation sentence and its printed `<number>% <label>` parts."""
-    pages = PdfReader(BytesIO(pdf_bytes)).pages
-    if not 0 <= page_index < len(pages):
-        raise ValueError(f"page_index {page_index} is outside the report's {len(pages)} pages")
-    text = " ".join((pages[page_index].extract_text() or "").split())
+    text = " ".join(raw_page_text.split())
     phrase_start = text.find(_PHRASE)
     if phrase_start < 0:
         raise ValueError(f"page_index {page_index} does not contain {_PHRASE!r}")
@@ -57,6 +101,144 @@ def _read_sentence(pdf_bytes: bytes, page_index: int) -> tuple[str, list[str]]:
     previous_end = text.rfind(". ", 0, phrase_start)
     sentence_start = 0 if previous_end < 0 else previous_end + 2
     return text[sentence_start : list_end + 1], _SEPARATOR.split(text[list_start:list_end].strip())
+
+
+def _read_sentence(pdf_bytes: bytes, page_index: int) -> tuple[str, list[str]]:
+    """Return the whole allocation sentence and its printed `<number>% <label>` parts."""
+    pages = PdfReader(BytesIO(pdf_bytes)).pages
+    if not 0 <= page_index < len(pages):
+        raise ValueError(f"page_index {page_index} is outside the report's {len(pages)} pages")
+    return _extract_sentence(pages[page_index].extract_text() or "", page_index)
+
+
+def _extract_plan_refs(raw_page_text: str) -> set[str]:
+    """Return canonical pension entity_refs from standalone plan title headings on one page."""
+    refs: set[str] = set()
+    for raw_line in raw_page_text.splitlines():
+        line = " ".join(raw_line.split())
+        if not line:
+            continue
+        if _SENTENCE_PUNCTUATION.search(line) or len(line.split()) > _MAX_HEADER_WORDS:
+            break
+        if line.endswith(("'s", "\u2019s")):
+            continue
+        if (
+            _PLAN_TITLE_LINE.fullmatch(line)
+            and _PENSION_TITLE_KEYWORD.search(line)
+            and _PLAN_ENTITY_KIND.search(line)
+            and not _NON_PLAN_TITLE_WORDS.search(line)
+        ):
+            refs.add(canonical_id("pension", normalize_name(line)))
+    return refs
+
+
+def _verify_report_entity_ref(
+    cover_text: str | None, page_text: str, page_index: int, entity_ref: str
+) -> None:
+    """Verify the supplied entity_ref against the report's cover and allocation page headings."""
+    plan_refs = _extract_plan_refs(page_text)
+    if cover_text is not None:
+        plan_refs |= _extract_plan_refs(cover_text)
+    if not plan_refs:
+        raise ValueError(
+            f"cannot verify entity_ref {entity_ref!r}: "
+            f"report states no identifiable pension plan title on cover or page_index {page_index}"
+        )
+    if len(plan_refs) > 1:
+        found = ", ".join(sorted(plan_refs))
+        raise ValueError(
+            f"cannot verify entity_ref {entity_ref!r}: "
+            f"report states ambiguous pension plan titles ({found})"
+        )
+    (report_entity_ref,) = tuple(plan_refs)
+    if entity_ref != report_entity_ref:
+        raise ValueError(
+            f"entity_ref {entity_ref!r} does not match report plan {report_entity_ref!r}"
+        )
+
+
+def _iso_from_month_day_year(month_name: str, day_str: str, year_str: str, page_index: int) -> str:
+    try:
+        return date(int(year_str), _MONTHS[month_name.lower()], int(day_str)).isoformat()
+    except ValueError as exc:
+        raise ValueError(
+            f"invalid reporting date {month_name} {day_str}, {year_str} on page_index {page_index}"
+        ) from exc
+
+
+def _extract_reporting_dates(raw_page_text: str, page_index: int) -> set[str]:
+    """Return distinct ISO reporting dates stated on the allocation page."""
+    text = " ".join(raw_page_text.split())
+    dates: set[str] = set()
+    for match in _FISCAL_YEAR_DATE.finditer(text):
+        dates.add(_iso_from_month_day_year(match["month"], match["day"], match["year"], page_index))
+        if match["year2"] is not None:
+            dates.add(
+                _iso_from_month_day_year(
+                    match["month2"] or match["month"],
+                    match["day2"] or match["day"],
+                    match["year2"],
+                    page_index,
+                )
+            )
+    for match in _AS_OF_DATE.finditer(text):
+        dates.add(_iso_from_month_day_year(match["month"], match["day"], match["year"], page_index))
+    for match in _ISO_REPORT_DATE.finditer(text):
+        raw_iso = match["iso"]
+        try:
+            dates.add(date.fromisoformat(raw_iso).isoformat())
+        except ValueError as exc:
+            raise ValueError(
+                f"invalid reporting date {raw_iso!r} on page_index {page_index}"
+            ) from exc
+    return dates
+
+
+def _verify_report_as_of(page_text: str, page_index: int, as_of: str) -> None:
+    """Verify the supplied as_of date against the reporting date stated on the allocation page."""
+    dates = _extract_reporting_dates(page_text, page_index)
+    if not dates:
+        raise ValueError(
+            f"cannot verify as_of {as_of!r}: page_index {page_index} states no reporting date"
+        )
+    if len(dates) > 1:
+        found = ", ".join(sorted(dates))
+        raise ValueError(
+            f"cannot verify as_of {as_of!r}: "
+            f"page_index {page_index} states ambiguous reporting dates ({found})"
+        )
+    (report_as_of,) = tuple(dates)
+    if as_of != report_as_of:
+        raise ValueError(
+            f"as_of {as_of!r} does not match report date {report_as_of!r} on page_index {page_index}"
+        )
+
+
+def _write_json_atomic(out_path: Path, payload: dict[str, Any]) -> None:
+    """Write JSON atomically via a same-directory temporary file and os.replace."""
+    content = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=out_path.parent,
+            prefix=f".{out_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, out_path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink()
 
 
 def _parse_parts(parts: list[str]) -> list[tuple[str, float]]:
@@ -92,7 +274,14 @@ def build_allocation_facts(
     path = Path(pdf_path)
     pdf_bytes = path.read_bytes()
     pdf_sha256 = _sha256(pdf_bytes)
-    sentence, parts = _read_sentence(pdf_bytes, page_index)
+    pages = PdfReader(BytesIO(pdf_bytes)).pages
+    if not 0 <= page_index < len(pages):
+        raise ValueError(f"page_index {page_index} is outside the report's {len(pages)} pages")
+    page_text = pages[page_index].extract_text() or ""
+    cover_text = (pages[0].extract_text() or "") if page_index != 0 else None
+    sentence, parts = _extract_sentence(page_text, page_index)
+    _verify_report_entity_ref(cover_text, page_text, page_index, entity_ref)
+    _verify_report_as_of(page_text, page_index, as_of)
     pairs = _parse_parts(parts)
 
     facts: list[dict[str, Any]] = []
@@ -172,10 +361,7 @@ def main(argv: list[str] | None = None) -> int:
         payload = build_allocation_facts(
             args.pdf, args.page_index, entity_ref=args.entity_ref, as_of=args.as_of
         )
-        args.out.mkdir(parents=True, exist_ok=True)
-        (args.out / "facts.json").write_text(
-            json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n"
-        )
+        _write_json_atomic(args.out / "facts.json", payload)
     # DependencyError (an AES-encrypted report without the cryptography package) is not a PyPdfError.
     except (OSError, DependencyError, PyPdfError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
