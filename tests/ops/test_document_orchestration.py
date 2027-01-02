@@ -2038,3 +2038,76 @@ def test_manager_table_row_without_unit_skips_silent_normalization() -> None:
         row.get("code") == "partial_disclosure" and row.get("manager_name") == "Mystery Manager"
         for row in warnings
     )
+
+
+def test_inconsistent_funded_ratio_routes_metrics_to_high_priority_review_queue(
+    tmp_path: Path,
+) -> None:
+    document = _job(
+        source_url="https://example.org/ca-inconsistent-2024.pdf",
+        fetched_at="2026-03-03T00:00:00Z",
+        source_document_id="doc:ca:2024:inconsistent",
+        content=b"doc-inconsistent",
+    )
+
+    def _inconsistent_parser(
+        item: SourceDocumentJobItem, artifact: object
+    ) -> RawFundedActuarialInput:
+        base = _parser(item, artifact)
+        updated_rows = []
+        for row in base.table_rows:
+            if row["label"] == "Funded Ratio":
+                updated_rows.append({**row, "value": "78%"})
+            elif row["label"] == "AAL":
+                updated_rows.append({**row, "value": "$640 million"})
+            elif row["label"] == "AVA":
+                updated_rows.append({**row, "value": "$400 million"})
+            else:
+                updated_rows.append(row)
+        return replace(base, table_rows=tuple(updated_rows))
+
+    ledger, _, artifacts = run_document_orchestration(
+        documents=[document],
+        parser=_inconsistent_parser,
+        state=DocumentOrchestrationState(),
+        run_id="inconsistent-funded-ratio",
+        output_root=tmp_path,
+    )
+
+    assert ledger.status == "success"
+    assert not ledger.failures
+    review = _artifact_rows(artifacts, "review_queue_rows")
+    funded_review = {
+        str(row["metric_name"]): row
+        for row in review
+        if str(row["metric_name"]) in {"aal_usd", "ava_usd", "funded_ratio"}
+    }
+    assert set(funded_review) == {"aal_usd", "ava_usd", "funded_ratio"}
+    for metric_name in ("aal_usd", "ava_usd", "funded_ratio"):
+        queued = funded_review[metric_name]
+        assert queued["priority"] == "high"
+        findings = cast(list[dict[str, object]], queued.get("validation_findings", []))
+        assert any(finding["code"] == "funded_ratio_inconsistent" for finding in findings)
+    assert ledger.document_outcomes[0].review_queue_count == len(review)
+    validation_stage = next(
+        metric
+        for metric in ledger.stage_metrics
+        if metric.stage == "validation" and metric.domain is None
+    )
+    assert validation_stage.record_count == len(review)
+    run_dir = tmp_path / "document_orchestration" / "inconsistent-funded-ratio"
+    assert json.loads((run_dir / "review_queue_rows.json").read_text()) == review
+
+    consistent_ledger, _, consistent_artifacts = run_document_orchestration(
+        documents=[document],
+        parser=_parser,
+        state=DocumentOrchestrationState(),
+        run_id="consistent-funded-ratio",
+    )
+    assert consistent_ledger.status == "success"
+    consistent_review = _artifact_rows(consistent_artifacts, "review_queue_rows")
+    assert not any(
+        str(row["metric_name"]) in {"aal_usd", "ava_usd", "funded_ratio"}
+        for row in consistent_review
+    )
+    assert len(review) == len(consistent_review) + 3
