@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from pypdf import PdfReader
-from pypdf.errors import PyPdfError
+from pypdf.errors import DependencyError, PyPdfError
 
 CLASS_TERMS: dict[str, str] = {
     "domestic equity": "alloc.equity_weight",
@@ -29,6 +29,8 @@ CLASS_TERMS: dict[str, str] = {
 
 _PHRASE = "asset allocation of the Plan was comprised as follows:"
 _SUM_TOLERANCE = 0.1
+# The contract's entity_ref shape, limited to the one entity type the alloc.* terms allow.
+_ENTITY_REF = re.compile(r"pension:[a-z0-9][a-z0-9_.:-]*")
 # A list separator: a comma, "and", or both, but only "and" before a number splits a label.
 _SEPARATOR = re.compile(r",\s*(?:and\s+)?|\s+and\s+(?=\d)")
 _PART = re.compile(r"(?P<number>\d+(?:\.\d+)?)%\s(?P<label>.+)")
@@ -83,6 +85,8 @@ def build_allocation_facts(
     pdf_path: Path | str, page_index: int, *, entity_ref: str, as_of: str
 ) -> dict[str, Any]:
     """Return a fact-set/v1 payload with one fact per allocation term."""
+    if _ENTITY_REF.fullmatch(entity_ref) is None:
+        raise ValueError(f"entity_ref must match {_ENTITY_REF.pattern}, got {entity_ref!r}")
     if date.fromisoformat(as_of).isoformat() != as_of:
         raise ValueError(f"as_of must be YYYY-MM-DD, got {as_of!r}")
     path = Path(pdf_path)
@@ -172,7 +176,8 @@ def main(argv: list[str] | None = None) -> int:
         (args.out / "facts.json").write_text(
             json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n"
         )
-    except (OSError, PyPdfError, ValueError) as exc:
+    # DependencyError (an AES-encrypted report without the cryptography package) is not a PyPdfError.
+    except (OSError, DependencyError, PyPdfError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
     facts = payload["facts"]

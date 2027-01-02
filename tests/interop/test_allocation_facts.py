@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from pypdf.errors import DependencyError
 
 from pension_data.interop.allocation_facts import (
     build_allocation_facts,
@@ -21,14 +22,14 @@ ENTITY_REF = "pension:oklahoma_firefighters_pension_and_retirement_system"
 AS_OF = "2024-06-30"
 
 
-def _cli_args(out_dir: Path) -> list[str]:
+def _cli_args(out_dir: Path, entity_ref: str = ENTITY_REF) -> list[str]:
     return [
         "--pdf",
         str(PDF),
         "--page-index",
         str(PAGE_INDEX),
         "--entity-ref",
-        ENTITY_REF,
+        entity_ref,
         "--as-of",
         AS_OF,
         "--out",
@@ -121,3 +122,29 @@ def test_unreadable_allocation_is_refused(
     monkeypatch.setattr("pypdf.PageObject.extract_text", lambda _self: text)
     with pytest.raises(ValueError, match=message):
         read_allocation_sentence(PDF, PAGE_INDEX)
+
+
+@pytest.mark.parametrize(
+    "entity_ref", ["", "okfprs", "Oklahoma Firefighters", "pension:", "manager:okfprs"]
+)
+def test_cli_refuses_an_entity_ref_the_contract_rejects(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], entity_ref: str
+) -> None:
+    assert main(_cli_args(tmp_path, entity_ref)) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "entity_ref must match" in captured.err
+    assert not (tmp_path / "facts.json").exists()
+
+
+def test_cli_reports_a_report_pypdf_cannot_decrypt(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _needs_cryptography(_stream: object) -> None:
+        raise DependencyError("cryptography>=3.1 is required for AES algorithm")
+
+    monkeypatch.setattr("pension_data.interop.allocation_facts.PdfReader", _needs_cryptography)
+    assert main(_cli_args(tmp_path)) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "cryptography>=3.1 is required for AES algorithm\n"
