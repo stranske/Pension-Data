@@ -1437,3 +1437,300 @@ def test_manager_table_detects_money_scale_after_spurious_row_like_line(tmp_path
     real_row = next(row for row in rows if row.name == "Real Manager")
     assert real_row.fair_value == 187_958.0
     assert real_row.fair_value_unit == "thousand_usd"
+
+
+def test_manager_table_scopes_money_scale_after_earlier_table_in_millions(
+    tmp_path: Path,
+) -> None:
+    """Issue #1266 finding 1: earlier table scale on the same page must not override manager table."""
+    pdf_path = tmp_path / "mixed_scales_same_page.pdf"
+    pdf_bytes = _build_multipage_winansi_pdf(
+        [
+            [
+                "Administrative Expenses (in millions)",
+                "Salaries  12",
+                "Total Administrative Expenses  12",
+                "Portfolio by Investment Type and Manager",
+                "Fair Value (in thousands)",
+                "  Alpha Capital Partners Equity 42 60.0% 30.0%",
+            ],
+        ]
+    )
+    pdf_path.write_bytes(pdf_bytes)
+
+    from pension_data.interop.manager_table import extract_manager_rows_from_bytes
+
+    extracted = extract_manager_rows_from_bytes(pdf_bytes, 0)
+    assert len(extracted) == 1
+    assert extracted[0].name == "Alpha Capital Partners"
+    assert extracted[0].fair_value == 42.0
+    assert extracted[0].fair_value_unit == "thousand_usd"
+
+    result = run_one_pdf_pilot(
+        pilot_input=OnePdfPilotInput(
+            pdf_path=pdf_path,
+            plan_id="SYNTH-SCALE",
+            plan_period="FY2024",
+            effective_date="2024-06-30",
+            ingestion_date="2026-01-01",
+        ),
+        output_root=tmp_path / "outputs",
+        run_id="mixed-scales-same-page",
+    )
+
+    core_metrics = json.loads(Path(result["staging_core_metrics_json"]).read_text(encoding="utf-8"))
+    holding = next(
+        row
+        for row in core_metrics
+        if row["metric_family"] == "holding" and row["manager_name"] == "Alpha Capital Partners"
+    )
+    assert holding["as_reported_value"] == 42.0
+    assert holding["as_reported_unit"] == "thousand_usd"
+    assert holding["normalized_value"] == 42_000.0
+    assert holding["normalized_unit"] == "usd"
+
+
+def test_manager_table_scopes_multiple_tables_currencies_and_inline_rows() -> None:
+    """Per-line scoping handles multiple scales, currency switches, and inline metric rows."""
+    pdf_bytes = _build_multipage_winansi_pdf(
+        [
+            [
+                "Administrative Expenses (in millions of Canadian dollars)",
+                "Salaries  12",
+                "Portfolio by Investment Type and Manager",
+                "Fair Value (in thousands of U.S. dollars)",
+                "Covered payroll (in millions) | $10",
+                "  Alpha Capital Equity 42 50.0% 25.0%",
+                "Private Markets Sleeve (in millions of U.S. dollars)",
+                "  Beta Partners Private Equity 7 50.0% 25.0%",
+            ],
+        ]
+    )
+    from pension_data.interop.manager_table import extract_manager_rows_from_bytes
+
+    rows = extract_manager_rows_from_bytes(pdf_bytes, 0)
+    by_name = {row.name: row for row in rows}
+    assert by_name["Alpha Capital"].fair_value == 42.0
+    assert by_name["Alpha Capital"].fair_value_unit == "thousand_usd"
+    assert by_name["Beta Partners"].fair_value == 7.0
+    assert by_name["Beta Partners"].fair_value_unit == "million_usd"
+
+
+def test_manager_table_footer_note_vs_later_section_heading_backfill() -> None:
+    """Standalone footer notes backfill rows above; titled later sections do not."""
+    from pension_data.interop.manager_table import extract_manager_rows_from_bytes
+
+    footer_pdf = _build_multipage_winansi_pdf(
+        [
+            [
+                "Portfolio by Investment Type and Manager",
+                "  Alpha Capital Equity 42 100.0% 100.0%",
+                "Note: All dollar amounts in thousands.",
+            ],
+        ]
+    )
+    footer_rows = extract_manager_rows_from_bytes(footer_pdf, 0)
+    assert footer_rows[0].fair_value_unit == "thousand_usd"
+
+    later_section_pdf = _build_multipage_winansi_pdf(
+        [
+            [
+                "Portfolio by Investment Type and Manager",
+                "  Alpha Capital Equity 42 100.0% 100.0%",
+                "Administrative Expenses (in millions)",
+                "Salaries  12",
+            ],
+        ]
+    )
+    later_section_rows = extract_manager_rows_from_bytes(later_section_pdf, 0)
+    assert later_section_rows[0].fair_value_unit is None
+
+    two_line_later_section_pdf = _build_multipage_winansi_pdf(
+        [
+            [
+                "Portfolio by Investment Type and Manager",
+                "  Alpha Capital Equity 42 100.0% 100.0%",
+                "Administrative Expenses",
+                "(in millions)",
+                "Salaries  12",
+            ],
+        ]
+    )
+    two_line_later_section_rows = extract_manager_rows_from_bytes(two_line_later_section_pdf, 0)
+    assert two_line_later_section_rows[0].fair_value_unit is None
+
+
+def test_manager_table_unscaled_in_dollars_resets_earlier_millions_scale() -> None:
+    """Explicit unscaled 'in dollars' heading resets an earlier table's millions scale."""
+    from pension_data.interop.manager_table import extract_manager_rows_from_bytes
+
+    unscaled_pdf = _build_multipage_winansi_pdf(
+        [
+            [
+                "Administrative Expenses (in millions)",
+                "Salaries  12",
+                "Portfolio by Investment Type and Manager",
+                "Fair Value (in dollars)",
+                "  Alpha Capital Equity 42 100.0% 100.0%",
+            ],
+        ]
+    )
+    unscaled_rows = extract_manager_rows_from_bytes(unscaled_pdf, 0)
+    assert len(unscaled_rows) == 1
+    assert unscaled_rows[0].fair_value == 42.0
+    assert unscaled_rows[0].fair_value_unit == "usd"
+
+    currency_column_pdf = _build_multipage_winansi_pdf(
+        [
+            [
+                "Schedule of Investments (in thousands)",
+                "Fair Value (USD)",
+                "  Beta Partners Equity 42 100.0% 100.0%",
+            ],
+        ]
+    )
+    currency_column_rows = extract_manager_rows_from_bytes(currency_column_pdf, 0)
+    assert len(currency_column_rows) == 1
+    assert currency_column_rows[0].fair_value_unit == "thousand_usd"
+
+
+def test_same_manager_multi_asset_class_positions_persist_in_sqlite_without_collision(
+    tmp_path: Path,
+) -> None:
+    """Issue #1266 finding 2: same manager across asset classes on one page must not collide."""
+    from pension_data.db.migrations_runner import apply_migrations
+    from pension_data.db.staging_persistence import persist_staging_core_metrics
+    from pension_data.db.strategy import connect_database, resolve_database_config
+
+    pdf_path = tmp_path / "same_manager_multi_asset.pdf"
+    pdf_path.write_bytes(
+        _build_multipage_winansi_pdf(
+            [
+                [
+                    "Portfolio by Investment Type and Manager",
+                    "Fair Value (in thousands)",
+                    "  Alpha Capital Equity 100 66.7% 50.0%",
+                    "  Alpha Capital Fixed Income 50 33.3% 25.0%",
+                ],
+            ]
+        )
+    )
+
+    result = run_one_pdf_pilot(
+        pilot_input=OnePdfPilotInput(
+            pdf_path=pdf_path,
+            plan_id="SYNTH-MULTI",
+            plan_period="FY2024",
+            effective_date="2024-06-30",
+            ingestion_date="2026-01-01",
+        ),
+        output_root=tmp_path / "outputs",
+        run_id="same-manager-multi-asset",
+    )
+
+    core_metrics = json.loads(Path(result["staging_core_metrics_json"]).read_text(encoding="utf-8"))
+    holdings = [
+        row
+        for row in core_metrics
+        if row["metric_family"] == "holding" and row["manager_name"] == "Alpha Capital"
+    ]
+    assert len(holdings) == 2
+    assert len({row["fact_id"] for row in holdings}) == 2
+    by_vehicle = {row["vehicle_name"]: row for row in holdings}
+    assert set(by_vehicle) == {"Equity", "Fixed Income"}
+    assert by_vehicle["Equity"]["normalized_value"] == 100_000.0
+    assert by_vehicle["Fixed Income"]["normalized_value"] == 50_000.0
+
+    relationships = json.loads(
+        Path(result["staging_manager_fund_vehicle_relationships_json"]).read_text(encoding="utf-8")
+    )
+    assert len(relationships) == 2
+    assert len({row["relationship_id"] for row in relationships}) == 2
+    assert {row["vehicle_name"] for row in relationships} == {"Equity", "Fixed Income"}
+
+    warnings = json.loads(Path(result["extraction_warnings_json"]).read_text(encoding="utf-8"))
+    alpha_warnings = [
+        row
+        for row in warnings
+        if row["warning_domain"] == "manager_position" and row["manager_name"] == "Alpha Capital"
+    ]
+    assert len(alpha_warnings) == 2
+    assert len({row["warning_id"] for row in alpha_warnings}) == 2
+
+    connection = connect_database(resolve_database_config(database_url="sqlite:///:memory:"))
+    try:
+        apply_migrations(connection, dialect="sqlite")
+        inserted = persist_staging_core_metrics(connection, dialect="sqlite", rows=core_metrics)
+        assert inserted == len(core_metrics)
+        assert persist_staging_core_metrics(connection, dialect="sqlite", rows=core_metrics) == 0
+        stored = connection.execute(
+            "SELECT manager_name, vehicle_name, normalized_value "
+            "FROM staging_core_metrics "
+            "WHERE metric_family = 'holding' "
+            "ORDER BY vehicle_name"
+        ).fetchall()
+        assert stored == [
+            ("Alpha Capital", "Equity", 100_000.0),
+            ("Alpha Capital", "Fixed Income", 50_000.0),
+        ]
+    finally:
+        connection.close()
+
+
+def test_same_manager_duplicate_asset_class_sleeves_persist_in_sqlite_without_collision(
+    tmp_path: Path,
+) -> None:
+    """Two distinct sleeves for the same manager and asset class must remain distinct in SQLite."""
+    from pension_data.db.migrations_runner import apply_migrations
+    from pension_data.db.staging_persistence import persist_staging_core_metrics
+    from pension_data.db.strategy import connect_database, resolve_database_config
+
+    pdf_path = tmp_path / "same_manager_same_asset.pdf"
+    pdf_path.write_bytes(
+        _build_multipage_winansi_pdf(
+            [
+                [
+                    "Portfolio by Investment Type and Manager",
+                    "Fair Value (in thousands)",
+                    "International Equity",
+                    "  Alpha Capital Equity 100 66.7% 50.0%",
+                    "Domestic Equity",
+                    "  Alpha Capital Equity 50 33.3% 25.0%",
+                ],
+            ]
+        )
+    )
+
+    result = run_one_pdf_pilot(
+        pilot_input=OnePdfPilotInput(
+            pdf_path=pdf_path,
+            plan_id="SYNTH-SLEEVE",
+            plan_period="FY2024",
+            effective_date="2024-06-30",
+            ingestion_date="2026-01-01",
+        ),
+        output_root=tmp_path / "outputs",
+        run_id="same-manager-same-asset",
+    )
+
+    core_metrics = json.loads(Path(result["staging_core_metrics_json"]).read_text(encoding="utf-8"))
+    holdings = [
+        row
+        for row in core_metrics
+        if row["metric_family"] == "holding" and row["manager_name"] == "Alpha Capital"
+    ]
+    assert len(holdings) == 2
+    assert len({row["fact_id"] for row in holdings}) == 2
+    assert sorted(row["normalized_value"] for row in holdings) == [50_000.0, 100_000.0]
+
+    connection = connect_database(resolve_database_config(database_url="sqlite:///:memory:"))
+    try:
+        apply_migrations(connection, dialect="sqlite")
+        inserted = persist_staging_core_metrics(connection, dialect="sqlite", rows=core_metrics)
+        assert inserted == len(core_metrics)
+        stored_count = connection.execute(
+            "SELECT COUNT(*) FROM staging_core_metrics WHERE metric_family = 'holding'"
+        ).fetchone()[0]
+        assert stored_count == 2
+    finally:
+        connection.close()

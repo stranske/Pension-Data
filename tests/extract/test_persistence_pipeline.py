@@ -33,6 +33,7 @@ from pension_data.extract.persistence import (
     extraction_persistence_contract,
     persist_extraction_warnings,
     persist_funded_actuarial_metrics,
+    persist_manager_positions,
     write_extraction_persistence_artifacts,
 )
 
@@ -527,3 +528,60 @@ def test_investment_warnings_use_null_when_temporal_provenance_is_unknown() -> N
         assert row["ingestion_date"] is None
         assert row["source_document_id"] is None
         assert row["source_url"] is None
+
+
+def test_persist_manager_positions_distinguishes_vehicle_name_for_same_manager() -> None:
+    positions, position_warnings = build_manager_fund_positions(
+        [
+            ManagerFundDisclosureInput(
+                plan_id="CA-PERS",
+                plan_period="FY2025",
+                manager_name="Alpha Capital",
+                fund_name=None,
+                commitment=None,
+                unfunded=None,
+                market_value=100_000.0,
+                evidence_refs=("p.1#table",),
+                as_reported_market_value=100.0,
+                as_reported_unit="thousand_usd",
+                vehicle_name="Equity",
+            ),
+            ManagerFundDisclosureInput(
+                plan_id="CA-PERS",
+                plan_period="FY2025",
+                manager_name="Alpha Capital",
+                fund_name=None,
+                commitment=None,
+                unfunded=None,
+                market_value=50_000.0,
+                evidence_refs=("p.1#table",),
+                as_reported_market_value=50.0,
+                as_reported_unit="thousand_usd",
+                vehicle_name="Fixed Income",
+            ),
+        ]
+    )
+    context = PositionPersistenceContext(
+        effective_date="2025-06-30",
+        ingestion_date="2026-01-15",
+        source_document_id="doc:ca:2025",
+        source_url="https://example.gov/ca-2025.pdf",
+    )
+
+    metric_rows, relationship_rows = persist_manager_positions(positions, context=context)
+
+    assert len(metric_rows) == 2
+    assert len({row["fact_id"] for row in metric_rows}) == 2
+    assert [row["vehicle_name"] for row in metric_rows] == ["Equity", "Fixed Income"]
+    assert [row["normalized_value"] for row in metric_rows] == [100_000.0, 50_000.0]
+
+    assert len(relationship_rows) == 2
+    assert len({row["relationship_id"] for row in relationship_rows}) == 2
+    assert [row["vehicle_name"] for row in relationship_rows] == ["Equity", "Fixed Income"]
+
+    warning_rows = persist_extraction_warnings(
+        manager_position_warnings=position_warnings,
+        manager_position_context=context,
+    )
+    assert len(warning_rows) == 2
+    assert len({row["warning_id"] for row in warning_rows}) == 2

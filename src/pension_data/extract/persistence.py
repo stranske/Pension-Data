@@ -509,6 +509,10 @@ def persist_manager_positions(
 
     for row in rows:
         manager_name = _manager_name_for_relationship(row)
+        vehicle_name = (
+            row.vehicle_name.strip() if row.vehicle_name and row.vehicle_name.strip() else None
+        )
+        vehicle_key_parts: tuple[str, ...] = (vehicle_name,) if vehicle_name is not None else ()
         evidence_refs = _normalize_refs(row.evidence_refs)
         relationship_row: dict[str, object] = {
             "relationship_id": _stable_id(
@@ -517,6 +521,7 @@ def persist_manager_positions(
                 row.plan_period,
                 manager_name,
                 row.fund_name,
+                *vehicle_key_parts,
                 row.completeness,
                 context.effective_date,
                 context.ingestion_date,
@@ -528,7 +533,7 @@ def persist_manager_positions(
             "plan_period": row.plan_period,
             "manager_name": manager_name,
             "fund_name": row.fund_name,
-            "vehicle_name": None,
+            "vehicle_name": vehicle_name,
             "relationship_completeness": row.completeness,
             "known_not_invested": 1 if row.known_not_invested else 0,
             "evidence_refs": list(evidence_refs),
@@ -572,6 +577,7 @@ def persist_manager_positions(
                         metric_name,
                         manager_name,
                         row.fund_name,
+                        *vehicle_key_parts,
                         context.effective_date,
                         context.ingestion_date,
                         context.benchmark_version,
@@ -588,7 +594,7 @@ def persist_manager_positions(
                     "normalized_unit": normalized_unit,
                     "manager_name": manager_name,
                     "fund_name": row.fund_name,
-                    "vehicle_name": None,
+                    "vehicle_name": vehicle_name,
                     "relationship_completeness": row.completeness,
                     "confidence": row.confidence,
                     "evidence_refs": list(evidence_refs),
@@ -609,6 +615,7 @@ def persist_manager_positions(
             str(item["plan_period"]),
             str(item["manager_name"]),
             str(item["fund_name"] or ""),
+            str(item["vehicle_name"] or ""),
             str(item["metric_name"]),
             str(item["effective_date"]),
             str(item["source_document_id"]),
@@ -621,6 +628,7 @@ def persist_manager_positions(
             str(item["plan_period"]),
             str(item["manager_name"]),
             str(item["fund_name"] or ""),
+            str(item["vehicle_name"] or ""),
             str(item["effective_date"]),
             str(item["source_document_id"]),
         ),
@@ -726,6 +734,14 @@ def persist_extraction_warnings(
             position_context.source_url if position_context is not None else None
         )
         evidence_refs = _normalize_refs(position_warning.evidence_refs)
+        warning_vehicle_name = (
+            position_warning.vehicle_name.strip()
+            if position_warning.vehicle_name and position_warning.vehicle_name.strip()
+            else None
+        )
+        warning_vehicle_key_parts: tuple[str, ...] = (
+            (warning_vehicle_name,) if warning_vehicle_name is not None else ()
+        )
         warning_rows.append(
             {
                 "warning_id": _stable_id(
@@ -736,6 +752,7 @@ def persist_extraction_warnings(
                     position_warning.plan_period,
                     position_warning.manager_name,
                     position_warning.fund_name,
+                    *warning_vehicle_key_parts,
                     position_warning.message,
                     evidence_refs,
                 ),
@@ -767,6 +784,7 @@ def persist_extraction_warnings(
             str(item["metric_name"] or ""),
             str(item["code"]),
             str(item["message"]),
+            str(item["warning_id"]),
         ),
     )
 
