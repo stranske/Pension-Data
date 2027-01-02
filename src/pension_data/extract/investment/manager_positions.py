@@ -37,6 +37,7 @@ class ManagerFundDisclosureInput:
     evidence_refs: tuple[str, ...] = ()
     as_reported_market_value: float | None = None
     as_reported_unit: UnitScale | None = None
+    vehicle_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +51,7 @@ class ExtractionWarning:
     fund_name: str | None
     message: str
     evidence_refs: tuple[str, ...]
+    vehicle_name: str | None = None
 
 
 def _normalize_token(value: str | None) -> str:
@@ -108,6 +110,7 @@ def _as_warning(position: PlanManagerFundPosition, code: PositionWarningCode) ->
         fund_name=position.fund_name,
         message=_WARNING_MESSAGES[code],
         evidence_refs=position.evidence_refs,
+        vehicle_name=position.vehicle_name,
     )
 
 
@@ -122,6 +125,7 @@ def build_manager_fund_positions(
             row.plan_period,
             (row.manager_name or "").strip().lower(),
             (row.fund_name or "").strip().lower(),
+            (row.vehicle_name or "").strip().lower(),
         ),
     )
 
@@ -157,6 +161,9 @@ def build_manager_fund_positions(
             warnings=warning_codes,
             as_reported_market_value=row.as_reported_market_value,
             as_reported_unit=row.as_reported_unit,
+            vehicle_name=(
+                row.vehicle_name.strip() if row.vehicle_name and row.vehicle_name.strip() else None
+            ),
         )
         positions.append(position)
         warnings.extend(_as_warning(position, code) for code in warning_codes)
