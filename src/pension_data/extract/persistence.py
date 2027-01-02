@@ -33,6 +33,7 @@ from pension_data.extract.common.component_disclosure import (
     has_fee_non_disclosure,
     is_disclosed_relationship,
     summarize_component_rows,
+    union_evidence_refs,
     unreported_status,
 )
 from pension_data.extract.common.ids import stable_id as _stable_id
@@ -944,13 +945,14 @@ def build_schema_component_datasets(
     evidence_refs = _collect_refs_from_row_dicts(
         [*persisted_core_metrics, *relationship_rows, *warning_rows]
     )
+    all_evidence_refs = union_evidence_refs(evidence_refs, domain_disclosures.values())
     component_counts: dict[str, int] = {
         "pension_plan": 1 if plan_id is not None else 0,
         "source_document": 1 if source_document_id is not None else 0,
         "document_version": 1 if source_document_id is not None else 0,
         "plan_period": 1 if plan_period is not None else 0,
         "metric_observation": len(persisted_core_metrics),
-        "evidence_reference": len(evidence_refs),
+        "evidence_reference": len(all_evidence_refs),
         "investment_exposure": count_investment_exposures(
             persisted_core_metrics, disclosed_positions=position_count
         ),
@@ -978,6 +980,8 @@ def build_schema_component_datasets(
             notes = "component rows emitted"
             if component in domain_disclosures:
                 component_refs = domain_disclosures[component].evidence_refs or evidence_refs
+            elif component == "evidence_reference":
+                component_refs = all_evidence_refs
         elif (
             component in ("benchmark_definition", "performance_observation") and has_metric_payload
         ):

@@ -495,3 +495,44 @@ def test_validator_rejects_not_extracted_rows_that_claim_data() -> None:
     violations = report["metadata_violations"]
     assert isinstance(violations, list)
     assert {item["field"] for item in violations} == {"evidence_refs", "confidence", "row_count"}
+
+
+def test_evidence_reference_counts_refs_supplied_only_by_disclosed_domain_rows() -> None:
+    datasets = build_component_datasets(
+        persisted_core_metrics=_CORE_ROWS,
+        relationship_rows=[],
+        warning_rows=[],
+        plan_financial_flow_rows=[
+            {"net_external_cash_flow_usd": 1.0, "evidence_refs": ["p.3", "p.40"]}
+        ],
+        risk_exposure_rows=[
+            {"observation_kind": "policy_limit", "value_usd": 5e6, "evidence_refs": ("p.7", "p.3")},
+            {"observation_kind": "not_disclosed", "value_usd": None, "evidence_refs": ["p.99"]},
+        ],
+        consultant_attributions=[{"observed_outcome": "Adopted", "evidence_refs": ["p.8"]}],
+        **_RUN_METADATA,
+    )
+
+    row = datasets["evidence_reference"][0]
+    assert (row["status"], row["row_count"]) == ("present", 4)
+    assert row["evidence_refs"] == ["p.3", "p.40", "p.7", "p.8"]
+
+
+def test_cited_rows_without_a_marker_are_not_reported_as_non_disclosure() -> None:
+    datasets = build_component_datasets(
+        persisted_core_metrics=_CORE_ROWS,
+        relationship_rows=[],
+        warning_rows=[],
+        plan_financial_flow_rows=[{"net_external_cash_flow_usd": None, "evidence_refs": ["p.3"]}],
+        risk_exposure_rows=[{"observation_kind": "not_disclosed", "evidence_refs": ["p.7"]}],
+        consultant_engagements=[{"consultant_name": "not_disclosed", "evidence_refs": ["p.9"]}],
+        **_RUN_METADATA,
+    )
+
+    for component in (
+        "plan_financial_flow",
+        "risk_exposure_observation",
+        "plan_consultant_engagement",
+    ):
+        row = datasets[component][0]
+        assert (row["status"], row["row_count"]) == ("not_extracted", 0), component

@@ -7,7 +7,7 @@ from types import MappingProxyType
 from typing import Literal
 
 from pension_data.db.models.financial_flows import FinancialDisclosureLevel, PlanFinancialFlow
-from pension_data.extract.common.component_disclosure import FLOW_NON_DISCLOSURE_KEY
+from pension_data.extract.common.component_disclosure import NON_DISCLOSURE_KEY
 from pension_data.normalize.financial_units import (
     UnitScale,
     normalize_flow_sign,
@@ -94,7 +94,7 @@ def _source_metadata(
 ) -> MappingProxyType[str, str]:
     metadata: dict[str, str] = {"source_url": source_url, "unit_scale": unit_scale}
     if withheld:
-        metadata[FLOW_NON_DISCLOSURE_KEY] = "true"
+        metadata[NON_DISCLOSURE_KEY] = "true"
     return MappingProxyType(metadata)
 
 

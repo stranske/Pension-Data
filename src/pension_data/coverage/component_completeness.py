@@ -6,6 +6,7 @@ import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from pension_data.db.models.consultant_attribution import ConsultantAttributionObservation
 from pension_data.db.models.consultants import (
     ConsultantEntity,
     ConsultantRecommendation,
@@ -19,6 +20,7 @@ from pension_data.extract.common.component_disclosure import (
     has_fee_non_disclosure,
     is_disclosed_relationship,
     summarize_component_rows,
+    union_evidence_refs,
     unreported_status,
 )
 from pension_data.extract.persistence import NON_DISCLOSED_MANAGER_NAME, UNKNOWN_MANAGER_NAME
@@ -119,13 +121,15 @@ def build_component_datasets(
     consultant_entities: Sequence[ConsultantEntity | Mapping[str, object]] = (),
     consultant_engagements: Sequence[PlanConsultantEngagement | Mapping[str, object]] = (),
     consultant_recommendations: Sequence[ConsultantRecommendation | Mapping[str, object]] = (),
+    consultant_attributions: Sequence[ConsultantAttributionObservation | Mapping[str, object]] = (),
 ) -> dict[str, list[dict[str, object]]]:
     """Build deterministic one-row coverage datasets for each core schema component.
 
     Only rows with disclosed values count. A zero count is `not_disclosed` when the
     document itself carried a non-disclosure marker, and `not_extracted` otherwise.
     `plan_financial_flow` is not a core component, so it is reported only when flow
-    rows are supplied.
+    rows are supplied. Attributions are not a core component either; they contribute
+    only their evidence references.
     """
     all_rows = [*persisted_core_metrics, *relationship_rows, *warning_rows]
     shared_refs = _normalized_refs_from_rows(all_rows)
@@ -163,6 +167,13 @@ def build_component_datasets(
         domain_disclosures["plan_financial_flow"] = summarize_component_rows(
             "plan_financial_flow", plan_financial_flow_rows
         )
+    all_refs = union_evidence_refs(
+        shared_refs,
+        (
+            *domain_disclosures.values(),
+            summarize_component_rows("consultant_attribution_observation", consultant_attributions),
+        ),
+    )
     marked_components = {
         component for component, summary in domain_disclosures.items() if summary.marker_found
     }
@@ -197,7 +208,8 @@ def build_component_datasets(
                 status = "present"
                 notes = "metric rows emitted"
         elif component == "evidence_reference":
-            row_count = len(shared_refs)
+            row_count = len(all_refs)
+            refs = all_refs
             if row_count > 0:
                 status = "present"
                 notes = "evidence references emitted"

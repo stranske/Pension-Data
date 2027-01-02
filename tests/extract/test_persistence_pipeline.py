@@ -443,6 +443,59 @@ def test_component_datasets_report_document_non_disclosure_markers() -> None:
     assert datasets["consultant_recommendation"][0]["status"] == "not_extracted"
 
 
+@pytest.mark.parametrize(
+    ("name", "expected"), [(None, "not_extracted"), ("Not disclosed", "not_disclosed")]
+)
+def test_cited_consultant_engagement_needs_a_marker_for_non_disclosure(
+    name: str | None, expected: str
+) -> None:
+    consultants = extract_consultant_records(
+        plan_id="P",
+        plan_period="FY2024",
+        consultant_mentions=[
+            ConsultantMention(
+                consultant_name=name,
+                role_description="General investment consultant",
+                confidence=0.86,
+                evidence_refs=("p.9",),
+                source_url="https://example.gov/a.pdf",
+            )
+        ],
+        recommendation_mentions=[],
+        attribution_mentions=[],
+    )
+    engagements = cast(list[Any], consultants["plan_consultant_engagements"])
+    assert [row.evidence_refs for row in engagements] == [("p.9",)]
+
+    datasets = build_schema_component_datasets(
+        persisted_core_metrics=[],
+        relationship_rows=[],
+        warning_rows=[],
+        consultant_engagements=engagements,
+    )
+    row = datasets["plan_consultant_engagement"][0]
+    assert (row["status"], row["row_count"]) == (expected, 0)
+
+
+def test_evidence_reference_counts_refs_supplied_only_by_disclosed_domain_rows() -> None:
+    datasets = build_schema_component_datasets(
+        persisted_core_metrics=[],
+        relationship_rows=[],
+        warning_rows=[{"evidence_refs": ["p.40"]}],
+        risk_exposure_rows=[
+            {"observation_kind": "policy_limit", "value_usd": 5e6, "evidence_refs": ["p.7"]},
+            {"observation_kind": "not_disclosed", "value_usd": None, "evidence_refs": ["p.99"]},
+        ],
+        consultant_attributions=[
+            {"observed_outcome": "Adopted", "evidence_refs": ["p.7", "p.8", "p.40"]}
+        ],
+    )
+
+    row = datasets["evidence_reference"][0]
+    assert (row["status"], row["row_count"]) == ("present", 3)
+    assert row["evidence_refs"] == ["p.40", "p.7", "p.8"]
+
+
 def test_component_datasets_count_positions_from_serialized_relationship_rows() -> None:
     datasets = build_schema_component_datasets(
         persisted_core_metrics=[],

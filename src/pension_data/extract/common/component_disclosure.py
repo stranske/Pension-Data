@@ -9,7 +9,7 @@ reported as a non-disclosure.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
 from typing import Literal
 
@@ -27,8 +27,8 @@ _FIELD_FALLBACK = "not_disclosed"
 # "N/A" and "none" are left out: for a money or rate cell they can mean "does not
 # apply" or zero, which is not the plan withholding a figure.
 _NON_DISCLOSURE_PATTERN = re.compile(r"\b(?:not[\s_]+disclosed|undisclosed)\b", re.IGNORECASE)
-# Key set in a cash-flow row's `source_metadata` when the document withholds the figures.
-FLOW_NON_DISCLOSURE_KEY = "explicit_not_disclosed"
+# Key set in a cash-flow or risk row's `source_metadata` when the document withholds the figure.
+NON_DISCLOSURE_KEY = "explicit_not_disclosed"
 
 _FLOW_VALUE_FIELDS = (
     "beginning_aum_usd",
@@ -104,12 +104,14 @@ def _is_disclosed(component: str, row: Mapping[str, object]) -> bool:
 
 
 def _is_document_marker(component: str, row: Mapping[str, object]) -> bool:
-    """Whether a value-free row came from the document, not from an extractor default."""
-    if _row_refs(row):
-        return True
-    if component == "plan_financial_flow":
+    """Whether the document itself withheld a value-free row's content.
+
+    Evidence refs do not show that: a cited engagement with no consultant name is an
+    extraction gap, not a statement that the plan withheld the name.
+    """
+    if component in ("plan_financial_flow", "risk_exposure_observation"):
         metadata = row.get("source_metadata")
-        return isinstance(metadata, Mapping) and metadata.get(FLOW_NON_DISCLOSURE_KEY) == "true"
+        return isinstance(metadata, Mapping) and metadata.get(NON_DISCLOSURE_KEY) == "true"
     return component in _TEXT_FIELDS_BY_COMPONENT and any(
         value.strip() != _FIELD_FALLBACK and not is_disclosed_name(value)
         for value in _texts(component, row)
@@ -129,6 +131,13 @@ def summarize_component_rows(component: str, rows: Sequence[object]) -> Componen
         ),
         evidence_refs=tuple(sorted({ref for row in disclosed for ref in _row_refs(row)})),
     )
+
+
+def union_evidence_refs(
+    refs: Sequence[str], disclosures: Iterable[ComponentDisclosure]
+) -> tuple[str, ...]:
+    """Unique references across persisted rows and the disclosed domain rows."""
+    return tuple(sorted({*refs, *(ref for item in disclosures for ref in item.evidence_refs)}))
 
 
 def is_disclosed_relationship(row: Mapping[str, object]) -> bool:
