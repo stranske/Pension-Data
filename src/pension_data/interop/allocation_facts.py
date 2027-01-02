@@ -61,22 +61,26 @@ _REPORT_DATE_LEAD = (
     r"|for\s+the\s+years?\s+(?:ending|ended)"
     r"|as\s+of)\s+"
 )
-_COMP_TEXT_ITEM = rf"(?:(?:{_MONTH_PATTERN})\s+\d{{1,2}},\s*\d{{4}}|(?:19|20)\d{{2}})\b"
+_FULL_TEXT_DATE = rf"(?:{_MONTH_PATTERN})\s+\d{{1,2}},\s*\d{{4}}\b"
+_COMP_TEXT_ITEM = rf"(?:{_FULL_TEXT_DATE}|(?:19|20)\d{{2}}\b)"
+# A bare year can inherit month and day in a list joined by "and". Comma-only
+# lists need complete dates to avoid treating numbers in the next clause as dates.
 _TEXT_REPORT_DATE = re.compile(
     rf"{_REPORT_DATE_LEAD}{_MONTH_DAY_YEAR}"
-    rf"(?P<tail>(?:(?:,\s*{_COMP_TEXT_ITEM})*,?\s+and\s+{_COMP_TEXT_ITEM})?)",
+    rf"(?P<tail>(?:,\s*{_COMP_TEXT_ITEM})*,?\s+and\s+{_COMP_TEXT_ITEM}|(?:,\s*{_FULL_TEXT_DATE})*)",
     re.IGNORECASE,
 )
 _TEXT_DATE_TAIL_PART = re.compile(
     rf"(?:(?P<month>{_MONTH_PATTERN})\s+(?P<day>\d{{1,2}}),\s*)?(?P<year>\d{{4}})\b",
     re.IGNORECASE,
 )
+_ISO_DATE = r"\d{4}-\d{2}-\d{2}\b"
 _ISO_REPORT_DATE = re.compile(
-    rf"{_REPORT_DATE_LEAD}(?P<iso>\d{{4}}-\d{{2}}-\d{{2}})\b"
-    r"(?P<tail>(?:(?:,\s*\d{4}-\d{2}-\d{2}\b)*,?\s+and\s+\d{4}-\d{2}-\d{2}\b)?)",
+    rf"{_REPORT_DATE_LEAD}(?P<iso>{_ISO_DATE})"
+    rf"(?P<tail>(?:,\s*{_ISO_DATE})*(?:,?\s+and\s+{_ISO_DATE})?)",
     re.IGNORECASE,
 )
-_ISO_DATE_PART = re.compile(r"\d{4}-\d{2}-\d{2}")
+_ISO_DATE_PART = re.compile(_ISO_DATE)
 
 # Standalone heading lines naming a pension plan (excluding prose sentences and section titles).
 _PLAN_TITLE_LINE = re.compile(

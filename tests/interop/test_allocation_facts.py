@@ -392,6 +392,32 @@ def test_refuses_absent_or_ambiguous_reporting_date(tmp_path: Path) -> None:
         build_allocation_facts(invalid_iso_date_pdf, 0, entity_ref=ENTITY_REF, as_of=AS_OF)
 
 
+@pytest.mark.parametrize(
+    "date_heading",
+    [
+        "For the fiscal years ended June 30, 2024, June 30, 2023",
+        "For the fiscal years ended 2024-06-30, 2023-06-30",
+    ],
+)
+def test_cli_refuses_comma_separated_reporting_dates(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], date_heading: str
+) -> None:
+    pdf = _pdf_with_pages(
+        tmp_path / "comparative.pdf",
+        [
+            [
+                "Oklahoma Firefighters Pension and Retirement System",
+                date_heading,
+                VALID_ALLOCATION_SENTENCE,
+            ]
+        ],
+    )
+
+    assert main(_cli_args(tmp_path, pdf=pdf, page_index=0)) == 2
+    assert "ambiguous reporting dates (2023-06-30, 2024-06-30)" in capsys.readouterr().err
+    assert not (tmp_path / "facts.json").exists()
+
+
 def test_accepts_unambiguous_cover_plan_and_as_of_date(tmp_path: Path) -> None:
     synthetic_pdf = _pdf_with_pages(
         tmp_path / "synthetic_ok.pdf",
