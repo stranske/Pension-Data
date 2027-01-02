@@ -270,12 +270,16 @@ def _validate_job_items(
     return sorted_validated, errors
 
 
+def _funded_row_id(row: FundedActuarialStagingFact) -> str:
+    return f"{row.source_document_id}:{row.metric_name}"
+
+
 def _confidence_inputs(
     rows: Sequence[FundedActuarialStagingFact],
 ) -> list[ExtractionConfidenceInput]:
     return [
         ExtractionConfidenceInput(
-            row_id=f"{row.source_document_id}:{row.metric_name}",
+            row_id=_funded_row_id(row),
             plan_id=row.plan_id,
             plan_period=row.plan_period,
             metric_name=row.metric_name,
@@ -1052,7 +1056,9 @@ def run_document_orchestration(
         if funded_parse_ok:
             try:
                 funded_validation = validate_parser_outputs(
-                    rows=funded_rows, diagnostics=funded_diagnostics
+                    rows=funded_rows,
+                    diagnostics=funded_diagnostics,
+                    row_id_for=_funded_row_id,
                 )
                 funded_rows_for_publish = list(funded_validation.promotable_rows)
                 funded_publish_blocked = funded_validation.publish_blocked
@@ -1352,33 +1358,38 @@ def run_document_orchestration(
                 )
             )
 
-        confidence_inputs = [*_confidence_inputs(funded_rows), *warning_inputs]
-        confidence_decisions = route_confidence_rows(confidence_inputs)
-        blocked_decisions = (
-            [
-                decision
-                for decision in funded_validation.confidence_decisions
-                if decision.publish_blocked
-            ]
-            if funded_validation is not None
-            else []
+        validator_decisions = (
+            list(funded_validation.confidence_decisions) if funded_validation is not None else []
         )
-        confidence_decisions.extend(blocked_decisions)
-        blocked_row_ids = {decision.row_id for decision in blocked_decisions}
-        queue_by_row = {
-            row.row_id: row for row in build_extraction_review_queue(confidence_decisions)
+        blocked_row_ids = {
+            decision.row_id for decision in validator_decisions if decision.publish_blocked
         }
-        # Keep ordinary queue identities unchanged and reuse validator failure
-        # records with their deterministic timestamps rather than duplicating them.
+        validator_row_ids = {decision.row_id for decision in validator_decisions}
         if funded_validation is not None:
-            queue_by_row.update(
-                {
-                    row.row_id: row
-                    for row in funded_validation.review_queue_rows
-                    if row.row_id in blocked_row_ids
-                }
-            )
-        queue_rows = list(queue_by_row.values())
+            warning_decisions = route_confidence_rows(warning_inputs)
+            queue_by_row = {
+                row.row_id: row for row in build_extraction_review_queue(warning_decisions)
+            }
+            # Reuse all validator review-queue records (both blocking errors and
+            # non-blocking overrides such as funded_ratio_inconsistent) with their
+            # deterministic timestamps rather than re-routing raw funded scores.
+            queue_by_row.update({row.row_id: row for row in funded_validation.review_queue_rows})
+        else:
+            confidence_inputs = [*_confidence_inputs(funded_rows), *warning_inputs]
+            confidence_decisions = route_confidence_rows(confidence_inputs)
+            queue_by_row = {
+                row.row_id: row for row in build_extraction_review_queue(confidence_decisions)
+            }
+        queue_rows = sorted(
+            queue_by_row.values(),
+            key=lambda row: (
+                0 if row.priority == "high" else 1,
+                row.plan_id,
+                row.plan_period,
+                row.metric_name,
+                row.row_id,
+            ),
+        )
         validation_warnings += len(queue_rows)
 
         benchmark_version = "v1"
@@ -1505,8 +1516,8 @@ def run_document_orchestration(
         consultant_recommendation_rows.extend(_serialize_dataclass_rows(consultant_recommendations))
         consultant_attribution_rows.extend(_serialize_dataclass_rows(consultant_attributions))
         lifecycle_event_rows.extend(_serialize_dataclass_rows(lifecycle_rows))
-        review_queue_rows.extend(
-            {
+        for row in queue_rows:
+            serialized_row: dict[str, object] = {
                 "queue_id": row.queue_id,
                 "row_id": row.row_id,
                 "plan_id": row.plan_id,
@@ -1515,26 +1526,40 @@ def run_document_orchestration(
                 "confidence": row.confidence,
                 "priority": row.priority,
                 "state": row.state,
-                **(
-                    {
-                        "validation_findings": [
-                            {
-                                "code": finding.code,
-                                "message": finding.message,
-                                "incident_class_id": finding.incident_class_id,
-                                "runbook_path": finding.runbook_path,
-                            }
-                            for finding in funded_validation.findings
-                            if finding.severity == "error"
-                            and (finding.metric_name or "parser_validation") == row.metric_name
-                        ]
-                    }
-                    if funded_validation is not None and row.row_id in blocked_row_ids
-                    else {}
-                ),
             }
-            for row in queue_rows
-        )
+            if funded_validation is not None and row.row_id in blocked_row_ids:
+                serialized_row["validation_findings"] = [
+                    {
+                        "code": finding.code,
+                        "message": finding.message,
+                        "incident_class_id": finding.incident_class_id,
+                        "runbook_path": finding.runbook_path,
+                    }
+                    for finding in funded_validation.findings
+                    if finding.severity == "error"
+                    and (finding.metric_name or "parser_validation") == row.metric_name
+                ]
+            elif funded_validation is not None and row.row_id in validator_row_ids:
+                row_findings = [
+                    {
+                        "code": finding.code,
+                        "message": finding.message,
+                        "incident_class_id": finding.incident_class_id,
+                        "runbook_path": finding.runbook_path,
+                    }
+                    for finding in funded_validation.findings
+                    if finding.severity != "error"
+                    and (
+                        finding.metric_name == row.metric_name
+                        or (
+                            finding.code == "funded_ratio_inconsistent"
+                            and row.metric_name in {"aal_usd", "ava_usd", "funded_ratio"}
+                        )
+                    )
+                ]
+                if row_findings:
+                    serialized_row["validation_findings"] = row_findings
+            review_queue_rows.append(serialized_row)
 
         published_count = (
             len(new_rows)
