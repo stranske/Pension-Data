@@ -8,6 +8,7 @@ import json
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pypdf import PdfWriter
@@ -562,6 +563,162 @@ def test_incomplete_parse_exits_nonzero_and_retains_review_record(
         for finding in record["warnings"]["validation_findings"]
     )
     assert any("participant_count" in flag for flag in record["warnings"]["actionable_flags"])
+
+
+def _run_incomplete_cli(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    lines: list[str],
+) -> dict[str, Any]:
+    """Run the CLI on a PDF that must be blocked, and return its one review record."""
+    pdf_path = tmp_path / "incomplete.pdf"
+    pdf_path.write_bytes(_build_winansi_pdf(lines))
+    output_root = tmp_path / "outputs"
+    argv = ["one-pdf-pilot", "--pdf-path", str(pdf_path), "--output-root", str(output_root)]
+    argv += ["--run-id", "incomplete", "--plan-id", "CA-PERS", "--plan-period", "FY2024"]
+    argv += ["--effective-date", "2024-06-30", "--ingestion-date", "2026-03-03"]
+    argv += ["--parser-backend", "legacy"]
+    monkeypatch.setattr("sys.argv", argv)
+
+    assert one_pdf_pilot_cli.main() == 1
+
+    stderr = capsys.readouterr().err
+    assert "Unable to parse required funded metrics" in stderr
+    # The review record is the only file: no manifest and no promoted rows.
+    [record_path] = [path for path in output_root.rglob("*") if path.is_file()]
+    assert record_path.is_relative_to(output_root / ONE_PDF_PILOT_REVIEW_DIRNAME)
+    assert str(record_path) in stderr
+    record: dict[str, Any] = json.loads(record_path.read_text(encoding="utf-8"))
+    assert record["publication_status"] == "blocked"
+    return record
+
+
+def test_incomplete_parse_retains_rows_whose_year_headers_were_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    record = _run_incomplete_cli(
+        tmp_path,
+        monkeypatch,
+        capsys,
+        [
+            "Metric  2024  2023",
+            "Funding Status",
+            "Funded ratio  80.0%  78.0%",
+            "Actuarial accrued liability  $612,345  $600,000",
+            "Actuarial value of assets  $489,876  $468,000",
+            "Discount rate  6.75%  7.00%",
+            "Employer contribution rate  14.2%  14.0%",
+            "Employee contribution rate  7.5%  7.4%",
+        ],
+    )
+    warning = "value columns match the prior table width but have no year headers"
+    located = {
+        "funded_ratio",
+        "aal_usd",
+        "ava_usd",
+        "discount_rate",
+        "employer_contribution_rate",
+        "employee_contribution_rate",
+    }
+
+    assert record["unverified_candidates"] == []
+    evidence = record["missing_metric_evidence"]
+    assert set(evidence) == {*located, "participant_count"}
+    for metric in located:
+        assert evidence[metric] == {
+            "status": "ambiguous_without_value",
+            "stage_names": ["table_primary", "text_fallback"],
+            "evidence_refs": ["p.1#table"],
+        }
+    assert evidence["participant_count"] == {
+        "status": "not_found_in_any_stage",
+        "stage_names": [],
+        "evidence_refs": [],
+    }
+    assert {
+        finding["metric_name"]
+        for finding in record["warnings"]["validation_findings"]
+        if finding["message"] == warning and finding["evidence_refs"] == ["p.1#table"]
+    } == located
+    assert {
+        "label": "Funded ratio",
+        "excerpt": "Funded ratio 80.0% 78.0%",
+        "evidence_ref": "p.1#table",
+        "warning": warning,
+    } in record["stages"][0]["ambiguous_rows"]
+    # One queue row per metric, under the real plan and period, pointing at the located page.
+    queue = record["review_queue_rows"]
+    assert {(row["plan_id"], row["plan_period"]) for row in queue} == {("CA-PERS", "FY2024")}
+    assert sorted((row["metric_name"], row["evidence_refs"]) for row in queue) == sorted(
+        [(metric, ["p.1#table"]) for metric in located] + [("participant_count", [])]
+    )
+
+
+@pytest.mark.parametrize("prose_funded_ratio", [None, "79.0%"])
+def test_incomplete_parse_retains_candidates_from_every_stage(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    prose_funded_ratio: str | None,
+) -> None:
+    lines = [
+        "Actuarial accrued liability  $612,345",
+        "Actuarial value of assets  $489,876",
+        "Employer contribution rate  14.2%",
+        "Active participants (excl. DROP members)   325,000",
+        "The discount rate was 6.75%.",
+    ]
+    if prose_funded_ratio is None:
+        # The employee rate is absent, so one metric really is missing from every stage.
+        lines.append("Funded ratio  80.0%")
+    else:
+        lines += ["Employee contribution rate  7.5%", "Funded ratio (excl. DROP)  80.0%"]
+        lines.append(f"The funded ratio was {prose_funded_ratio}.")
+    record = _run_incomplete_cli(tmp_path, monkeypatch, capsys, lines)
+
+    # The gate still reports the selected table stage as incomplete.
+    assert record["parser"]["stage_name"] == "table_primary"
+    assert "discount_rate" in record["missing_metrics"]
+    candidates = {
+        (row["stage_name"], row["metric_name"]): row for row in record["unverified_candidates"]
+    }
+    prose_rate = candidates["text_fallback", "discount_rate"]
+    assert prose_rate["normalized_value"] == pytest.approx(0.0675)
+    assert prose_rate["evidence_refs"] == ["p.1#text"]
+    assert prose_rate["verification_status"] == "unverified"
+    assert prose_rate["from_selected_stage"] is False
+    table_count = candidates["table_primary", "participant_count"]
+    assert table_count["normalized_value"] == 325_000
+    assert table_count["from_selected_stage"] is True
+
+    evidence = record["missing_metric_evidence"]
+    assert evidence["discount_rate"] == {
+        "status": "candidate_in_other_stage",
+        "stage_names": ["text_fallback"],
+        "evidence_refs": ["p.1#text"],
+    }
+    queue = record["review_queue_rows"]
+    discount_rows = [row for row in queue if row["metric_name"] == "discount_rate"]
+    assert discount_rows
+    assert all(row["evidence_refs"] == ["p.1#text"] for row in discount_rows)
+    findings = record["warnings"]["validation_findings"]
+    missing = {f["metric_name"] for f in findings if f["code"] == "required_metric_missing"}
+    conflicts = [f for f in findings if f["code"] == "extract_diagnostic:stage_value_conflict"]
+    if prose_funded_ratio is None:
+        assert evidence["employee_contribution_rate"]["status"] == "not_found_in_any_stage"
+        assert missing == {"employee_contribution_rate"}
+        assert conflicts == []
+    else:
+        assert missing == set()
+        [conflict] = conflicts
+        assert conflict["metric_name"] == "funded_ratio"
+        assert conflict["evidence_refs"] == ["p.1#table", "p.1#text"]
+        assert "table_primary=0.8 " in conflict["message"]
+        assert "text_fallback=0.79 " in conflict["message"]
+        assert any(
+            row["metric_name"] == "funded_ratio" and row["priority"] == "high" for row in queue
+        )
 
 
 def test_incomplete_parse_reports_review_record_save_failure(

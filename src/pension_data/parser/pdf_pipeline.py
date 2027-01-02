@@ -262,6 +262,16 @@ class ParserStageOutput:
 
 
 @dataclass(frozen=True, slots=True)
+class ParserStageEvidence:
+    """What one attempted stage extracted, kept so an incomplete parse can be reviewed."""
+
+    stage_name: str
+    stage_confidence: float
+    raw: RawFundedActuarialInput
+    missing_metrics: tuple[FundedActuarialMetricName, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class PDFParserResult:
     """End-to-end parser result for funded/actuarial extraction readiness."""
 
@@ -275,6 +285,8 @@ class PDFParserResult:
     actionable_flags: tuple[str, ...]
     provenance_refs: tuple[str, ...]
     hybrid_result: HybridBackendResult | None = None
+    # Review only: every attempted stage, in order, when no stage was complete. Never publish it.
+    stage_evidence: tuple[ParserStageEvidence, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -2309,4 +2321,17 @@ def parse_pdf_to_funded_input(input_payload: PDFParserInput) -> PDFParserResult:
         actionable_flags=_dedupe_non_empty(flags),
         provenance_refs=_collect_provenance_refs(selected_raw),
         hybrid_result=hybrid_result,
+        stage_evidence=(
+            tuple(
+                ParserStageEvidence(
+                    stage_name=candidate.stage_name,
+                    stage_confidence=candidate.output.stage_confidence,
+                    raw=candidate.raw,
+                    missing_metrics=candidate.missing_metrics,
+                )
+                for candidate in stage_candidates.values()
+            )
+            if outcome.result is None
+            else ()
+        ),
     )

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,9 +16,14 @@ from pension_data.coverage.component_completeness import (
     build_component_coverage_report_from_manifest,
 )
 from pension_data.db.models.artifacts import RawArtifactRecord
-from pension_data.db.models.funded_actuarial import FUNDED_ACTUARIAL_REQUIRED_METRICS
+from pension_data.db.models.funded_actuarial import (
+    FUNDED_ACTUARIAL_REQUIRED_METRICS,
+    ExtractionDiagnostic,
+    FundedActuarialStagingFact,
+)
 from pension_data.export.workspace_bundle import build_workspace_bundle, write_workspace_bundle
 from pension_data.extract.actuarial.metrics import (
+    TABLE_ROW_AMBIGUITY_KEY,
     RawFundedActuarialInput,
     extract_funded_and_actuarial_metrics,
 )
@@ -39,6 +44,7 @@ from pension_data.ops.document_orchestration import (
     run_document_orchestration,
 )
 from pension_data.parser.pdf_pipeline import (
+    ParserStageEvidence,
     PDFParserInput,
     PDFParserResult,
     parse_pdf_to_funded_input,
@@ -447,6 +453,103 @@ def _extract_manager_rows_from_pdf(pdf_bytes: bytes) -> tuple[ManagerRow, ...]:
     return tuple(rows)
 
 
+_StageFacts = tuple[
+    ParserStageEvidence, list[FundedActuarialStagingFact], list[ExtractionDiagnostic]
+]
+
+
+def _unique_refs(
+    items: Iterable[FundedActuarialStagingFact | ExtractionDiagnostic],
+) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(ref for item in items for ref in item.evidence_refs))
+
+
+def _missing_metric_evidence(
+    missing_metrics: Sequence[str], stages: Sequence[_StageFacts]
+) -> dict[str, dict[str, object]]:
+    """Say, for each metric the selected stage lacks, what any attempted stage saw of it."""
+    evidence: dict[str, dict[str, object]] = {}
+    for metric in missing_metrics:
+        found = {
+            stage.stage_name: [fact for fact in facts if fact.metric_name == metric]
+            for stage, facts, _ in stages
+        }
+        status = "candidate_in_other_stage"
+        seen: Mapping[str, Sequence[FundedActuarialStagingFact | ExtractionDiagnostic]] = found
+        if not any(found.values()):
+            status = "ambiguous_without_value"
+            seen = {
+                stage.stage_name: [
+                    item
+                    for item in diagnostics
+                    if item.metric_name == metric and item.evidence_refs
+                ]
+                for stage, _, diagnostics in stages
+            }
+        if not any(seen.values()):
+            status = "not_found_in_any_stage"
+        evidence[metric] = {
+            "status": status,
+            "stage_names": [name for name, items in seen.items() if items],
+            "evidence_refs": list(_unique_refs(item for items in seen.values() for item in items)),
+        }
+    return evidence
+
+
+def _cross_stage_diagnostics(
+    *,
+    selected_stage: str | None,
+    missing_metrics: Sequence[str],
+    stages: Sequence[_StageFacts],
+) -> list[ExtractionDiagnostic]:
+    """Queue metrics that only another stage found, and metrics the stages disagree on."""
+    diagnostics: list[ExtractionDiagnostic] = []
+    for metric in FUNDED_ACTUARIAL_REQUIRED_METRICS:
+        found = [
+            (stage.stage_name, fact)
+            for stage, facts, _ in stages
+            for fact in facts
+            if fact.metric_name == metric
+        ]
+        if not found:
+            continue
+        refs = _unique_refs(fact for _, fact in found)
+        if metric in missing_metrics:
+            diagnostics.append(
+                ExtractionDiagnostic(
+                    code="metric_missing_from_selected_stage",
+                    severity="error",
+                    metric_name=metric,
+                    message=(
+                        f"'{metric}' is missing from selected stage '{selected_stage}' but has an "
+                        f"unverified candidate from: {', '.join(name for name, _ in found)}"
+                    ),
+                    evidence_refs=refs,
+                )
+            )
+        values = {
+            (
+                None if fact.normalized_value is None else round(fact.normalized_value, 9),
+                fact.normalized_unit,
+            )
+            for _, fact in found
+        }
+        if len(values) > 1:
+            listed = ", ".join(
+                f"{name}={fact.normalized_value} {fact.normalized_unit}" for name, fact in found
+            )
+            diagnostics.append(
+                ExtractionDiagnostic(
+                    code="stage_value_conflict",
+                    severity="error",
+                    metric_name=metric,
+                    message=f"parser stages disagree on '{metric}': {listed}",
+                    evidence_refs=refs,
+                )
+            )
+    return diagnostics
+
+
 def _write_incomplete_parse_review_record(
     *,
     pilot_input: OnePdfPilotInput,
@@ -459,21 +562,45 @@ def _write_incomplete_parse_review_record(
     source_url: str,
     fetched_at: str,
 ) -> Path | None:
-    """Save unverified candidates from an incomplete parse, or return None if there are none."""
-    if parser_result.raw is None:
+    """Save what every attempted stage located, or return None if no stage located a metric."""
+    stages: list[_StageFacts] = []
+    for stage in parser_result.stage_evidence:
+        facts, diagnostics = extract_funded_and_actuarial_metrics(
+            plan_id=pilot_input.plan_id,
+            plan_period=pilot_input.plan_period,
+            raw=stage.raw,
+        )
+        # The completeness check already reports each missing metric; passing the extractor's
+        # missing_metric diagnostics too would queue every missing metric twice.
+        stages.append(
+            (stage, facts, [item for item in diagnostics if item.code != "missing_metric"])
+        )
+    if not any(facts or _unique_refs(diagnostics) for _, facts, diagnostics in stages):
         return None
-    facts, diagnostics = extract_funded_and_actuarial_metrics(
+    # Validate one row per metric, preferring the selected stage's.
+    rows_by_metric: dict[str, FundedActuarialStagingFact] = {}
+    for _, facts, _ in sorted(
+        stages, key=lambda item: item[0].stage_name != parser_result.stage_name
+    ):
+        for fact in facts:
+            rows_by_metric.setdefault(fact.metric_name, fact)
+    missing_evidence = _missing_metric_evidence(parser_result.missing_metrics, stages)
+    validation = validate_parser_outputs(
+        rows=list(rows_by_metric.values()),
+        diagnostics=[
+            *(item for _, _, diagnostics in stages for item in diagnostics),
+            *_cross_stage_diagnostics(
+                selected_stage=parser_result.stage_name,
+                missing_metrics=parser_result.missing_metrics,
+                stages=stages,
+            ),
+        ],
         plan_id=pilot_input.plan_id,
         plan_period=pilot_input.plan_period,
-        raw=parser_result.raw,
-    )
-    if not facts:
-        return None
-    # The completeness check already reports each missing metric; passing the extractor's
-    # missing_metric diagnostics too would queue every missing metric twice.
-    validation = validate_parser_outputs(
-        rows=facts,
-        diagnostics=[item for item in diagnostics if item.code != "missing_metric"],
+        missing_metric_evidence_refs={
+            metric: cast(list[str], item["evidence_refs"])
+            for metric, item in missing_evidence.items()
+        },
     )
     pdf_sha256 = hashlib.sha256(pdf_bytes).hexdigest()
     record = {
@@ -500,8 +627,35 @@ def _write_incomplete_parse_review_record(
             "escalation_required": parser_result.escalation_required,
         },
         "missing_metrics": list(parser_result.missing_metrics),
+        "missing_metric_evidence": missing_evidence,
         "unverified_candidates": [
-            {**asdict(fact), "verification_status": "unverified"} for fact in facts
+            {
+                **asdict(fact),
+                "verification_status": "unverified",
+                "stage_name": stage.stage_name,
+                "from_selected_stage": stage.stage_name == parser_result.stage_name,
+            }
+            for stage, facts, _ in stages
+            for fact in facts
+        ],
+        "stages": [
+            {
+                "stage_name": stage.stage_name,
+                "stage_confidence": stage.stage_confidence,
+                "missing_metrics": list(stage.missing_metrics),
+                "diagnostics": [asdict(item) for item in diagnostics],
+                "ambiguous_rows": [
+                    {
+                        "label": row.get("label", ""),
+                        "excerpt": row.get("match_context", ""),
+                        "evidence_ref": row.get("evidence_ref", ""),
+                        "warning": row[TABLE_ROW_AMBIGUITY_KEY],
+                    }
+                    for row in stage.raw.table_rows
+                    if TABLE_ROW_AMBIGUITY_KEY in row
+                ],
+            }
+            for stage, _, diagnostics in stages
         ],
         "warnings": {
             "actionable_flags": list(parser_result.actionable_flags),
@@ -616,7 +770,7 @@ def run_one_pdf_pilot(
                 f"{message} Unable to save the incomplete parse review record: {exc}"
             ) from exc
         if review_record is not None:
-            message += f" Unverified candidates saved for review: {review_record}"
+            message += f" Unverified evidence saved for review: {review_record}"
         raise ValueError(message)
     if not has_partial_funded and manager_rows:
         missing_metrics = parser_result.missing_metrics or FUNDED_ACTUARIAL_REQUIRED_METRICS
