@@ -32,6 +32,7 @@ from pension_data.normalize.numeric_parsing import (
     _detect_explicit_currency,
     _heading_scale_narrative_prose,
     detect_heading_money_scale,
+    explicit_money_scale,
     is_money_unit_heading,
     parse_numeric_token,
 )
@@ -52,7 +53,7 @@ _TABLE_SPLIT_PATTERN = re.compile(r"\s{2,}|\|")
 _NON_PRINTABLE_PATTERN = re.compile(r"[^\x20-\x7E€£]")
 _VALUE_TOKEN_PATTERN = re.compile(
     r"[-+]?(?:(?:cad|eur|gbp|usd)\s+|(?:c\$|us\$|\$|€|£)\s*)?\d[\d,]*(?:\.\d+)?%?"
-    r"(?:\s*(?:c\$|us\$|\$|€|£))?",
+    r"(?:\s*(?:c\$|us\$|\$|€|£)(?!\d))?",
     re.IGNORECASE,
 )
 _LEADING_MONEY_UNIT_ANNOTATION_PATTERN = re.compile(
@@ -178,8 +179,23 @@ _RUNNING_FOOTER_TITLE_PATTERN = re.compile(
 _METRIC_ROW_VALUE_PREFIX_PATTERN = re.compile(r"^(?:[\s:|]|\([^()]*\))*")
 _METRIC_ROW_LABEL_QUALIFIER_PATTERN = re.compile(r"\s+-\s+actuarial\b", re.IGNORECASE)
 _METRIC_ROW_GLUED_UNIT_SUFFIX_PATTERN = re.compile(
-    r"^(?:million|billion|thousand|mn|bn|mm|m|b|k|percent|pct|usd|cad|eur|gbp)(?![a-zA-Z])",
+    r"^(?:millions?|billions?|thousands?|mn|bn|mm|m|b|k|percent|pct|usd|cad|euros?|eur|gbp)"
+    r"(?![a-zA-Z])",
     re.IGNORECASE,
+)
+_METRIC_ROW_CURRENCY_FRAGMENT = (
+    r"(?:(?:usd|cad|euros?|eur|gbp|canadian\s+dollars?|u\.?s\.?\s+dollars?|pounds?\s+sterling)\b"
+    r"|(?:c\$|us\$|\$|€|£)(?!\d))"
+)
+_METRIC_ROW_ADJACENT_UNIT_PATTERN = re.compile(
+    r"\s*(?:(?P<scale>(?:in\s+)?(?:millions?|billions?|thousands?|mn|bn|mm|k)\b"
+    r"|in\s+000(?:'?s)?(?![\w]|[,.]\d))"
+    rf"|(?:of\s+)?(?P<currency>{_METRIC_ROW_CURRENCY_FRAGMENT})"
+    r"|(?P<annotation>\([^()]*\)))",
+    re.IGNORECASE,
+)
+_METRIC_ROW_TRAILING_CURRENCY_PATTERN = re.compile(
+    rf"{_METRIC_ROW_CURRENCY_FRAGMENT}\s*$", re.IGNORECASE
 )
 _METRIC_ROW_DATE_OR_RANGE_SUFFIX_PATTERN = re.compile(r"^(?:/\d|-\d)")
 
@@ -483,6 +499,58 @@ def _has_valid_table_value_cells(cells: Sequence[str]) -> bool:
     )
 
 
+def _annotation_states_money_scale(annotation: str) -> bool:
+    """True when a parenthetical declares a scale, including "($mm)" but not "($5 million)"."""
+    return detect_heading_money_scale(annotation) is not None or (
+        explicit_money_scale(annotation) is not None and parse_numeric_token(annotation) is None
+    )
+
+
+def _adjacent_money_units(value: str, suffix: str) -> str:
+    """Return the scale and currency printed directly after ``value``.
+
+    Stops at the first other token, so units of the next column are never read. The first
+    stated scale and the first stated currency win.
+    """
+    units: list[str] = []
+    has_scale = False
+    has_currency = _detect_explicit_currency(value) is not None
+    position = 0
+    while (match := _METRIC_ROW_ADJACENT_UNIT_PATTERN.match(suffix, position)) is not None:
+        if match["scale"] is not None:
+            if has_scale:
+                break
+            token = match["scale"]
+            has_scale = True
+        elif match["currency"] is not None:
+            # "4,600,000 EUR 4,300,000": the code prefixes the next column's amount unless
+            # the line also ends in a currency, which shows the codes trail their amounts.
+            prefixes_next_amount = (
+                re.match(r"\s*[-+(]?\d", suffix[match.end() :]) is not None
+                and _METRIC_ROW_TRAILING_CURRENCY_PATTERN.search(suffix) is None
+            )
+            if has_currency or prefixes_next_amount:
+                break
+            token = match["currency"]
+            has_currency = True
+        else:
+            token = match["annotation"]
+            # "457 (k)" names a plan type, not thousands.
+            states_scale = token.lower() != "(k)" and _annotation_states_money_scale(token)
+            states_currency = _detect_explicit_currency(token) is not None
+            if (
+                not (states_scale or states_currency)
+                or (states_scale and has_scale)
+                or (states_currency and has_currency and not states_scale)
+            ):
+                break
+            has_scale = has_scale or states_scale
+            has_currency = has_currency or states_currency
+        units.append(token)
+        position = match.end()
+    return " ".join(units)
+
+
 def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
     if _looks_like_prose_line(line):
         return None
@@ -513,7 +581,7 @@ def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
             match.group(0)
             for match in _PARENTHETICAL_SEGMENT_PATTERN.finditer(tail[:value_offset])
             if (
-                detect_heading_money_scale(match.group(0)) is not None
+                _annotation_states_money_scale(match.group(0))
                 or _detect_explicit_currency(match.group(0)) is not None
             )
         ]
@@ -534,14 +602,9 @@ def _metric_like_row_from_line(line: str) -> tuple[str, str] | None:
             and _METRIC_ROW_GLUED_UNIT_SUFFIX_PATTERN.match(suffix) is None
         ):
             continue
-        unit_match = re.match(
-            r"\s*(million|billion|thousand|mn|bn)\b",
-            suffix,
-            re.IGNORECASE,
-        )
-        unit = unit_match[1] if unit_match is not None else _leading_money_unit_annotation(suffix)
+        unit = _adjacent_money_units(value, suffix)
         if unit:
-            value += f" {unit.strip()}"
+            value += f" {unit}"
         if "%" in tail[value_match.start() : value_match.end() + 4] and not value.endswith("%"):
             value += "%"
         if hint not in _COUNT_METRIC_HINTS and _parse_year_header_token(value) is not None:

@@ -2127,3 +2127,56 @@ def test_inconsistent_funded_ratio_routes_metrics_to_high_priority_review_queue(
         for row in consistent_review
     )
     assert len(review) == len(consistent_review) + 3
+
+
+def test_ordinary_funded_review_ids_are_source_document_based_and_stable() -> None:
+    """Two sources for one plan period stay distinct, and moved evidence keeps their IDs."""
+    source_ids = ("doc:ca:2024:annual-report", "doc:ca:2024:valuation")
+    documents = [
+        _job(
+            source_url=f"https://example.org/{source_id.rsplit(':', 1)[1]}.pdf",
+            fetched_at="2026-03-03T00:00:00Z",
+            source_document_id=source_id,
+            content=source_id.encode(),
+        )
+        for source_id in source_ids
+    ]
+
+    def _review_ids(page: int) -> list[tuple[str, str, str]]:
+        def _text_ratio_parser(
+            item: SourceDocumentJobItem, artifact: object
+        ) -> RawFundedActuarialInput:
+            # A text-extracted ratio scores 0.84, which is ordinary medium-priority review.
+            base = _parser(item, artifact)
+            return replace(
+                base,
+                text_blocks=("Funded ratio 78.4%",),
+                text_block_evidence_refs=(f"p.{page}",),
+                table_rows=tuple(row for row in base.table_rows if row["label"] != "Funded Ratio"),
+            )
+
+        ledger, _, artifacts = run_document_orchestration(
+            documents=documents,
+            parser=_text_ratio_parser,
+            state=DocumentOrchestrationState(),
+            run_id=f"stable-review-ids-p{page}",
+        )
+        assert ledger.status == "success"
+        published_refs = {
+            tuple(row["evidence_refs"])
+            for row in _artifact_rows(artifacts, "published_rows")
+            if row["metric_name"] == "funded_ratio"
+        }
+        assert published_refs == {(f"p.{page}",)}
+        return sorted(
+            (str(row["row_id"]), str(row["queue_id"]), str(row["priority"]))
+            for row in _artifact_rows(artifacts, "review_queue_rows")
+            if row["metric_name"] == "funded_ratio"
+        )
+
+    expected = [
+        (f"{source_id}:funded_ratio", f"extraction-review:{source_id}:funded_ratio", "medium")
+        for source_id in source_ids
+    ]
+    assert _review_ids(page=12) == expected
+    assert _review_ids(page=47) == expected

@@ -270,12 +270,16 @@ def _validate_job_items(
     return sorted_validated, errors
 
 
+def _funded_row_id(row: FundedActuarialStagingFact) -> str:
+    return f"{row.source_document_id}:{row.metric_name}"
+
+
 def _confidence_inputs(
     rows: Sequence[FundedActuarialStagingFact],
 ) -> list[ExtractionConfidenceInput]:
     return [
         ExtractionConfidenceInput(
-            row_id=f"{row.source_document_id}:{row.metric_name}",
+            row_id=_funded_row_id(row),
             plan_id=row.plan_id,
             plan_period=row.plan_period,
             metric_name=row.metric_name,
@@ -1052,7 +1056,9 @@ def run_document_orchestration(
         if funded_parse_ok:
             try:
                 funded_validation = validate_parser_outputs(
-                    rows=funded_rows, diagnostics=funded_diagnostics
+                    rows=funded_rows,
+                    diagnostics=funded_diagnostics,
+                    row_id_for=_funded_row_id,
                 )
                 funded_rows_for_publish = list(funded_validation.promotable_rows)
                 funded_publish_blocked = funded_validation.publish_blocked

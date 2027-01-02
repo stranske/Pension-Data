@@ -1428,3 +1428,68 @@ def test_inline_row_parenthetical_prefix_preserves_currency_and_cell_unit_preced
     assert aal.normalized_value == pytest.approx(expected_value)
     assert aal.as_reported_unit == expected_reported_unit
     assert aal.normalized_unit == expected_norm_unit
+
+
+@pytest.mark.parametrize(
+    ("line", "expected_value", "expected_reported_unit", "expected_norm_unit"),
+    [
+        # Scale after the amount: spaced, glued, plural and parenthetical.
+        ("AAL $4.6 mm", 4_600_000.0, "million_usd", "usd"),
+        ("AAL $4.6mm", 4_600_000.0, "million_usd", "usd"),
+        ("AAL $4.6 millions", 4_600_000.0, "million_usd", "usd"),
+        ("AAL $4.6millions", 4_600_000.0, "million_usd", "usd"),
+        ("AAL $612,345k", 612_345_000.0, "thousand_usd", "usd"),
+        ("AAL 4.6 ($mm)", 4_600_000.0, "million_usd", "usd"),
+        # Abbreviated parenthetical declarations before the amount.
+        ("AAL ($mm) 4.6", 4_600_000.0, "million_usd", "usd"),
+        ("AAL ($bn) 3.5", 3_500_000_000.0, "billion_usd", "usd"),
+        ("AAL ($bn) 4 mm", 4_000_000.0, "million_usd", "usd"),
+        # Currency after the amount, alone and with a scale on either side.
+        ("AAL 4,600,000 EUR", 4_600_000.0, "eur", "eur"),
+        ("AAL 4,600,000EUR", 4_600_000.0, "eur", "eur"),
+        ("AAL 4,600,000 CAD", 4_600_000.0, "cad", "cad"),
+        ("AAL $4,600,000 CAD", 4_600_000.0, "cad", "cad"),
+        ("AAL 4.6 mm EUR", 4_600_000.0, "million_eur", "eur"),
+        ("AAL 4.6 EUR in millions", 4_600_000.0, "million_eur", "eur"),
+        ("AAL 4,600,000 EUR 4,300,000 EUR", 4_600_000.0, "eur", "eur"),
+        # Units that belong to the neighboring column or to a plan name stay out.
+        ("AAL 4,600,000 4 mm EUR", 4_600_000.0, "usd", "usd"),
+        ("AAL 4,600,000 EUR 4 million", 4_600_000.0, "usd", "usd"),
+        ("AAL 4,600,000 £4 million", 4_600_000.0, "usd", "usd"),
+        ("AAL 4,600,000 (k)", 4_600_000.0, "usd", "usd"),
+        ("AAL (excludes $5 million) 4,600,000", 4_600_000.0, "usd", "usd"),
+    ],
+)
+def test_inline_row_keeps_units_adjacent_to_the_selected_amount(
+    line: str,
+    expected_value: float,
+    expected_reported_unit: str,
+    expected_norm_unit: str,
+) -> None:
+    """Every adjacent unit spelling survives parsing; neighboring cells contribute none."""
+    parsed = parse_pdf_to_funded_input(
+        PDFParserInput(
+            source_document_id="doc:inline-suffix",
+            source_url="https://example.org/inline-suffix.pdf",
+            effective_date="2024-06-30",
+            ingestion_date="2026-12-31",
+            default_money_unit_scale="usd",
+            pdf_bytes=_build_text_pdf([line]),
+            parser_backend="legacy",
+        )
+    )
+    assert parsed.raw is not None
+    facts, diagnostics = extract_funded_and_actuarial_metrics(
+        plan_id="TEST",
+        plan_period="FY2024",
+        raw=parsed.raw,
+    )
+    aal = next(fact for fact in facts if fact.metric_name == "aal_usd")
+    assert aal.extraction_method == "table_lookup"
+    assert aal.normalized_value == pytest.approx(expected_value)
+    assert aal.as_reported_unit == expected_reported_unit
+    assert aal.normalized_unit == expected_norm_unit
+    warned = any(
+        item.code == "non_usd_currency" and item.metric_name == "aal_usd" for item in diagnostics
+    )
+    assert warned is (expected_norm_unit != "usd")

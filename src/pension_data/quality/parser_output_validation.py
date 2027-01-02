@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
@@ -451,10 +451,11 @@ def _route_decisions(
     *,
     rows: Sequence[FundedActuarialStagingFact],
     findings: Sequence[ParserOutputValidationFinding],
+    row_id_for: Callable[[FundedActuarialStagingFact], str],
 ) -> tuple[ConfidenceRoutingDecision, ...]:
     confidence_inputs = [
         ExtractionConfidenceInput(
-            row_id=_row_id(row),
+            row_id=row_id_for(row),
             plan_id=row.plan_id,
             plan_period=row.plan_period,
             metric_name=row.metric_name,
@@ -649,8 +650,12 @@ def validate_parser_outputs(
     *,
     rows: Sequence[FundedActuarialStagingFact],
     diagnostics: Sequence[ExtractionDiagnostic] = (),
+    row_id_for: Callable[[FundedActuarialStagingFact], str] = _row_id,
 ) -> ParserOutputValidationResult:
-    """Validate parser outputs and route failures/low-confidence records for review."""
+    """Validate parser outputs and route failures/low-confidence records for review.
+
+    ``row_id_for`` names the decision for an actual row; validation failures keep their own IDs.
+    """
     findings: list[ParserOutputValidationFinding] = []
     for row in rows:
         findings.extend(_schema_findings(row))
@@ -665,7 +670,7 @@ def validate_parser_outputs(
     findings.extend(_diagnostic_findings(diagnostics, plan_id=plan_id, plan_period=plan_period))
     deduped_findings = _dedupe_findings(findings)
 
-    decisions = _route_decisions(rows=rows, findings=deduped_findings)
+    decisions = _route_decisions(rows=rows, findings=deduped_findings, row_id_for=row_id_for)
     review_queue_rows = tuple(
         build_extraction_review_queue(
             decisions,
