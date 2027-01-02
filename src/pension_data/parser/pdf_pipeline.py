@@ -97,7 +97,7 @@ _RATIO_PERCENT_TOKEN = r"[-+]?\d[\d,.]*\s*%"
 _FISCAL_YEAR_TOKEN = r"(?:fy\s*)?(?:19|20)\d{2}"
 _PARENTHETICAL_YEAR_RATIO_PATTERN = re.compile(
     rf"(?P<ratio>{_RATIO_PERCENT_TOKEN})\s+(?:for|in)\s+(?P<year>{_FISCAL_YEAR_TOKEN})\b"
-    rf"|\b(?P<year_first>{_FISCAL_YEAR_TOKEN})(?:\s*:\s*|\s+)(?P<ratio_after_year>{_RATIO_PERCENT_TOKEN})",
+    rf"|\b(?P<year_first>{_FISCAL_YEAR_TOKEN})(?:\s*[:=]\s*|\s+)(?P<ratio_after_year>{_RATIO_PERCENT_TOKEN})",
     re.IGNORECASE,
 )
 _ASSUMPTION_PERCENT_PATTERN = re.compile(
@@ -1643,13 +1643,41 @@ def _extract_year_header_line(columns: Sequence[str]) -> tuple[str, ...] | None:
     return None
 
 
+_COLUMN_HEADER_LABEL_PATTERN = re.compile(
+    r"(?:assumption|category|(?:(?:asset|membership)\s+)?class|component|description|employer"
+    r"|(?:employee\s+)?group|item|measure|metric|tier)s?"
+    r"|(?:(?:benefit|pension|retirement)\s+)?(?:fund|plan|system)s?(?:\s+names?)?",
+    re.IGNORECASE,
+)
+_COLUMN_HEADER_CELL_PATTERN = re.compile(
+    r"\b(?:actual|amount|budget|change|current|expected|percent|previous|prior|projected|target"
+    rf"|total|variance|{_FISCAL_YEAR_TOKEN})\b",
+    re.IGNORECASE,
+)
+_ABBREVIATED_TABLE_PERIOD_PATTERN = re.compile(
+    r"(?:fy\s*|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[ -])\d{2}",
+    re.IGNORECASE,
+)
+
+
+def _has_column_header_evidence(label: str, cells: Sequence[str]) -> bool:
+    return _COLUMN_HEADER_LABEL_PATTERN.fullmatch(label) is not None or any(
+        _COLUMN_HEADER_CELL_PATTERN.search(cell) is not None
+        or _TABLE_DATE_OR_PERIOD_HEADER_PATTERN.fullmatch(cell) is not None
+        or _ABBREVIATED_TABLE_PERIOD_PATTERN.fullmatch(cell) is not None
+        for cell in cells
+    )
+
+
 def _looks_like_unmapped_column_header(label: str, cells: Sequence[str]) -> bool:
     if not label or _looks_like_metric_label(label) or _looks_like_prose_table_label(label):
         return False
     if len(cells) == 1:
         return _parse_year_header_token(cells[0]) is not None
-    # Distinct text or date headings signal a new table. Placeholders and damaged cells
-    # can occur within an existing table and do not identify a new set of columns.
+    # Distinct headings signal a new table only when the label or a cell names a column
+    # dimension, role or date. Damaged cells can be distinct words within an existing table.
+    if not _has_column_header_evidence(label, cells):
+        return False
     return len({cell.casefold() for cell in cells}) >= 2 and all(
         not _looks_like_table_placeholder_cell(cell)
         and (
